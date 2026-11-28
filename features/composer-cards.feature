@@ -86,7 +86,7 @@ Feature: The open card in the composer
     When I press Return
     Then the transcript shows my message "Turn on the lint rule that sorts imports"
 
-  @composer.recap @quiet-thread @gpui-pending
+  @composer.recap @gpui-pending
   Scenario: A thread that has sat for a while says what it's for
     When I open the thread "Ship the beta to TestFlight"
     Then the recap box says "Gets the first beta out to testers."

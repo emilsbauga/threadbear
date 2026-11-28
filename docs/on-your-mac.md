@@ -1,5 +1,12 @@
 # What Threadbear does on your Mac
 
+The frozen Swift app's tests install a process-local Contacts denial before
+test discovery or execution (`app/Tests/ModalGuard`, with the native guard in
+`shared/test-support/contacts-sandbox.c`). It blocks Contacts stores and Contacts
+service lookups in the test process and its children. It does not change host
+settings or normal app launches, and is not a general personal-data sandbox.
+The guard's regression tests use only synthetic files and nonexistent services.
+
 Scripted GPUI test/debug copies on a Mac read `hideTestingWindows` from the
 installed app's `desktop-settings.json` once at launch. The General > Testing
 switch defaults to hiding their windows without disabling screenshots. The

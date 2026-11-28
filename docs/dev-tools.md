@@ -679,6 +679,15 @@ rollback covers a release that doesn't come up.
 
 ### Hidden Swift test windows
 
+The Swift app's test-only `ModalGuard` installs a process-local Contacts sandbox
+when its bundle loads, before discovery or tests. It denies Contacts stores and
+service lookups, including in child processes; it changes no machine settings.
+AppKit can otherwise ask these services while initializing native controls.
+The shared guard is verified using synthetic files and nonexistent service
+names, never real Contacts data. A rejected sandbox ends the test process.
+SwiftPM keeps its own manifest sandbox. This is a Contacts boundary, not
+isolation from all personal data.
+
 `app/Tools/dev-app.sh` runs a debug build in a temp bundle, against the
 mock runner or a dev runner, with invisible windows. Unit tests install the
 same process-local DesktopGuard before any test. `shot` draws hidden windows

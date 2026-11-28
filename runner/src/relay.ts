@@ -128,7 +128,7 @@ const LOGIN_NOTES_API = 78;
 const BUTTONS_API = 68;
 // A login or model change for a thread there (convex/relay.ts
 // commandArgs, version.ts 77): an older backend refuses the command.
-const SETTINGS_API = 77;
+const SETTINGS_API = 80;
 // An effort change for a thread there (convex/relay.ts commandArgs,
 // convex/sync.ts finishCommand, version.ts 112).
 const EFFORT_API = 112;

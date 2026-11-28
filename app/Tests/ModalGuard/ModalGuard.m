@@ -13,6 +13,7 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 #import "ModalGuard.h"
+#include "../../../shared/test-support/contacts-sandbox.h"
 @import DesktopGuard;
 
 static NSInteger TBRefuseModal(id self, SEL _cmd) {
@@ -33,6 +34,7 @@ static NSInteger TBRefuseWindowModal(id self, SEL _cmd, NSWindow *window) {
 
 @implementation TBModalGuard
 + (void)load {
+    if (TBInstallContactsTestSandbox() != 0) _exit(86);
     TBInstallDesktopGuard();
     method_setImplementation(class_getInstanceMethod([NSAlert class], @selector(runModal)), (IMP)TBRefuseModal);
     method_setImplementation(class_getInstanceMethod([NSSavePanel class], @selector(runModal)), (IMP)TBRefuseModal);
@@ -41,7 +43,8 @@ static NSInteger TBRefuseWindowModal(id self, SEL _cmd, NSWindow *window) {
 @end
 
 BOOL TBModalGuardInstalled(void) {
-    return method_getImplementation(class_getInstanceMethod([NSAlert class], @selector(runModal))) == (IMP)TBRefuseModal
+    return TBContactsTestSandboxInstalled()
+        && method_getImplementation(class_getInstanceMethod([NSAlert class], @selector(runModal))) == (IMP)TBRefuseModal
         && method_getImplementation(class_getInstanceMethod([NSSavePanel class], @selector(runModal))) == (IMP)TBRefuseModal
         && method_getImplementation(class_getInstanceMethod([NSApplication class], @selector(runModalForWindow:))) == (IMP)TBRefuseWindowModal;
 }

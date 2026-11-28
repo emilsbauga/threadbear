@@ -208,7 +208,7 @@ export const REMOVE_OWN_ROWS_API_VERSION = 92;
 // that moved to another login or is waiting for room says so on another Mac.
 export const LOGIN_NOTES_API_VERSION = 78;
 const HELD_NOTES = 200;
-export const INTAKE_API_VERSION = 96;
+export const INTAKE_API_VERSION = 114;
 // From this one sync:sharedThreads lists a runner's rows shared by link, which
 // it checks against its own threads on every start and every
 // SHARE_RECONCILE_MS (reconcileShares).
@@ -219,7 +219,7 @@ export const SHARE_RECONCILE_MS = 60 * 60_000;
 // From this one a runner key's archived threads stay in the sidebar table, so
 // those an older backend dropped go again, once (thread-index.ts resendArchived).
 export const ARCHIVED_INDEX_API_VERSION = 54;
-export const BACKLOG_API_VERSION = 96;
+export const BACKLOG_API_VERSION = 114;
 // From this one the main Mac reads and steers other runners' threads through
 // the backend (convex/relay.ts): commands can be `interrupt` or `call`, and a
 // pending approval carries its event's seq (docs/protocol/runners.md, "Other
@@ -422,7 +422,7 @@ export const FOLLOW_PROBLEM_API_VERSION = 67;
 // From this one a thread's row and its threadIndex row carry `recap`, the
 // librarian's recap for the recap box. An older backend's validator would
 // turn the row down, so it goes without.
-export const RECAP_API_VERSION = 96;
+export const RECAP_API_VERSION = 114;
 // From this one a heartbeat can carry `updateFailed`, a following machine's
 // failed update for the main Mac to fix (fix-update.ts), and the main key
 // reads it with the other runners' rows. An older backend's validator would

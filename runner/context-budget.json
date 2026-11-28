@@ -1,24 +1,24 @@
 {
   "claude": {
     "instructions": 3112,
-    "tools": 43138,
-    "total": 46250
+    "tools": 43065,
+    "total": 46177
   },
   "codex": {
     "instructions": 2286,
-    "tools": 43237,
-    "total": 45523
+    "tools": 43164,
+    "total": 45450
   },
   "pi": {
     "full": {
       "instructions": 3112,
-      "tools": 43685,
-      "total": 46797
+      "tools": 43612,
+      "total": 46724
     },
     "compact": {
       "instructions": 3309,
-      "tools": 1850,
-      "total": 5159
+      "tools": 2117,
+      "total": 5426
     }
   },
   "worktreeInstructions": 654,
@@ -26,7 +26,7 @@
     "add_button": 1947,
     "ask_secret": 1320,
     "create_project": 1335,
-    "create_thread": 2574,
+    "create_thread": 2559,
     "delete_schedule": 267,
     "delete_thread": 445,
     "end_turn": 10369,
