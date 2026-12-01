@@ -77,6 +77,23 @@ function makeRepo(): { repo: string; first: string; commit: (msg: string, file?:
   return { repo, first, commit };
 }
 
+test('syncClone rejects a missing commit ID and recovers on the next read', async () => {
+  if (process.platform === 'win32') return;
+  const { repo, first } = makeRepo();
+  const dir = path.join(tmpDir('tb-update-clone-'), 'src');
+  const bin = tmpDir('tb-update-git-');
+  const realGit = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
+  const originalPath = process.env.PATH;
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ncase "$*" in\n  *" rev-parse HEAD") exit 0 ;;\nesac\nexec '${realGit.replaceAll("'", "'\\''")}' "$@"\n`, { mode: 0o755 });
+  try {
+    process.env.PATH = `${bin}${path.delimiter}${originalPath}`;
+    await assert.rejects(syncClone(repo, 'runner/', dir), /Invalid main commit ID/);
+  } finally {
+    process.env.PATH = originalPath;
+  }
+  assert.equal((await syncClone(repo, 'runner/', dir)).commit, first);
+});
+
 test('syncClone brings a clone to main and reports its release tree; docs and tests do not change it', async () => {
   const { repo, first, commit } = makeRepo();
   const dir = path.join(tmpDir('tb-update-clone-'), 'src');
