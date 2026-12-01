@@ -21,6 +21,22 @@ test('bounded object verification accepts snapshots and merge history with their
   await verifyGitObjects(dir); verifyGitObjectsSync(dir, [base, 'HEAD'], true);
 });
 
+test('object verification reports the failed Git read instead of hiding its cause', async () => {
+  if (process.platform === 'win32') return;
+  const { dir } = repo();
+  const bin = tmpDir();
+  const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  const originalPath = process.env.PATH;
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ncase "$*" in\n  *" cat-file --batch") echo 'simulated object read failure' >&2; exit 1 ;;\nesac\nexec '${realGit.replaceAll("'", "'\\''")}' "$@"\n`, { mode: 0o755 });
+  try {
+    process.env.PATH = `${bin}${path.delimiter}${originalPath}`;
+    await assert.rejects(verifyGitObjects(dir), /simulated object read failure/);
+    assert.throws(() => verifyGitObjectsSync(dir), /simulated object read failure/);
+  } finally {
+    process.env.PATH = originalPath;
+  }
+});
+
 for (const kind of ['blob', 'tree', 'commit']) {
   test(`bounded object verification rejects a substituted ${kind} under its original filename`, async () => {
     const { dir, git } = repo();
