@@ -1,5 +1,4 @@
 # Agent guidance for threadbear
-
 Threadbear is Mike's own agent app: a runner driving the official Claude Code and Codex
 CLIs, and apps that talk to it. This file is the traps to avoid; each job's how-to is in
 the doc that owns it ("Doing X? Read Y"). Put detail there and link it, not here.

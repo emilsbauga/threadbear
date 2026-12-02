@@ -3,7 +3,7 @@ import Testing
 @testable import ThreadbearKit
 
 @Suite struct CoordinatorInboxTests {
-    @Test func quietCoordinatorsSortThroughNormalSections() {
+    @Test func coordinatorsKeepTheirSectionAcrossWaitStatesAndStars() {
         let now = Date.now
         let asleep = PhoneThread(threadId: "a", title: "A", lastActivityAt: now, waitState: "hibernating", coordinatorProjectId: "p_a")
         let asking = PhoneThread(threadId: "b", title: "Beta coordinator", needsYou: true, lastActivityAt: now, waitState: "card", coordinatorProjectId: "p_b")
@@ -11,15 +11,16 @@ import Testing
         let archived = PhoneThread(threadId: "c", title: "C", lastActivityAt: now, archivedAt: now, coordinatorProjectId: "p_c")
         let scheduled = PhoneThread(threadId: "d", title: "D", lastActivityAt: now, waitState: "scheduled", coordinatorProjectId: "p_d")
         let sections = InboxSections.build([asking, archived, asleep, starred, scheduled], now: now)
-        #expect(sections.starred.map(\.threadId) == ["s"])
-        #expect(sections.inbox.map(\.threadId) == ["b"])
-        #expect(sections.scheduled.map(\.threadId) == ["d"])
+        #expect(sections.coordinators.map(\.threadId) == ["a", "b", "d", "s"])
+        #expect(sections.starred.isEmpty)
+        #expect(sections.inbox.isEmpty)
+        #expect(sections.scheduled.isEmpty)
         #expect(sections.running.isEmpty)
         #expect(sections.needsYouCount == 1)
         #expect(!sections.isEmpty && !sections.isInboxZero)
-        #expect(ThreadSearch("Beta coordinator", sections: sections, hibernating: [], archived: []).inbox.map(\.threadId) == ["b"])
-        #expect(InboxSections.hibernating(scheduled: sections.scheduled, snoozed: [asleep], wakes: [:]).map(\.threadId) == ["a", "d"])
-        #expect(PhoneSection.allCases.first == .starred)
+        #expect(ThreadSearch("Beta coordinator", sections: sections, hibernating: [], archived: []).coordinators.map(\.threadId) == ["b"])
+        #expect(InboxSections.hibernating(scheduled: sections.scheduled, snoozed: [asleep], wakes: [:]).isEmpty)
+        #expect(PhoneSection.allCases.first == .coordinators)
     }
 
     @Test func malformedMetadataDoesNotDropTheThread() throws {

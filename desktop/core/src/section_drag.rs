@@ -222,14 +222,7 @@ mod tests {
 
     #[test]
     fn normalize_keeps_valid_order_drops_unknowns_and_appends_missing() {
-        let saved = s(&[
-            "running",
-            "coordinators",
-            "unknown",
-            "inbox",
-            "running",
-            "starred",
-        ]);
+        let saved = s(&["running", "unknown", "inbox", "running", "starred"]);
         assert_eq!(
             normalize_section_order(Some(&saved)),
             vec![
@@ -247,8 +240,14 @@ mod tests {
     #[test]
     fn move_section_reorders_visible_and_preserves_hidden_neighbours() {
         let full = DEFAULT_SECTION_ORDER.to_vec();
-        // Starred is hidden; drag Running above Inbox (visible index 0).
-        let visible = vec!["inbox", "running", "hibernating", "archived"];
+        // Starred is hidden; drag Running above Inbox (visible index 1).
+        let visible = vec![
+            "coordinators",
+            "inbox",
+            "running",
+            "hibernating",
+            "archived",
+        ];
         assert_eq!(
             move_section(&full, "running", &visible, 1),
             vec![

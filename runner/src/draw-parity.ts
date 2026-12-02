@@ -103,6 +103,7 @@ export const DRAWN: Record<string, DrawRow> = {
   'turn.review': { what: "Another lab's review ledger", ios: 'yes', android: 'yes', web: 'yes', sign: { ios: 'LabReviewText', android: 'LabReviewText', web: 'LabReviewLedger' } },
   'turn.looseEnds': { what: "Done card's loose ends", ios: 'yes', android: 'yes', web: 'yes' },
   'section.starred': { what: 'Starred section', ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'STARRED' } },
+  'section.coordinators': { what: 'Coordinators section', ios: 'yes', android: { no: 'This fork keeps a separate section; Android uses the ordinary thread sections.' }, web: 'yes', sign: { ios: 'coordinators', web: 'coordinators' } },
   'section.inbox': { what: 'Inbox section', ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'INBOX' } },
   'section.running': { what: 'Running section', ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'RUNNING' } },
   'section.hibernating': { what: 'Hibernating section', ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'HIBERNATING' } },

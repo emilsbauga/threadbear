@@ -21,7 +21,8 @@ import { ClockJumpWatch, JUMP_MS, MIN_GAP_MS, TICK_MS } from '../../src/clock-ju
 import { ConvexSync, convexSubscriber, UPDATE_FAILED_API_VERSION, type MinimalConvexClient } from '../../src/sync.ts';
 import { loadConfig, writeRunnerJson } from '../../src/config.ts';
 import { startOwnThread } from '../../src/own-threads.ts';
-import { buildThreadbearTools, threadbearMcpServer, type RemoteControl } from '../../src/threadbear-mcp.ts';
+import { buildThreadbearTools, type RemoteControl } from '../../src/threadbear-mcp.ts';
+import { threadbearMcpServer } from '../../src/adapters/claude/threadbear.ts';
 import { pickRunner, stillRunner } from '../../src/moves.ts';
 import { REAL_COPY_FILE, cloneRealHome } from '../../src/real-copy.ts';
 import { diffLines } from '../../src/diff.ts';
@@ -80,11 +81,9 @@ describe('awake-timer', () => {
     // machine so loaded that node isn't scheduled for longer than either
     // side's auth timeout (restart.test.ts failed this way under a load of
     // 60+, 6 Nov). The replies are in the sockets when it wakes.
-    // A second each side, not 200 ms: on a loaded check host the handshake's
-    // own socket round trips took longer than 200 ms of awake time, so it
-    // failed without any stall (emilsbauga's fork, 8 Nov). Each stall is still
-    // twice the timeout.
-    const authMs = 1000;
+    // Keep this fork's three-second handshake budget on loaded check hosts.
+    // Each event-loop stall is still twice the timeout.
+    const authMs = 3000;
     const stallMs = 2 * authMs;
     const { runner } = makeHarness();
     const server = new RpcServer({ host: '127.0.0.1', port: 0, token: 'tok', runner, log: nullLogger, methods: { ping: () => 'pong' }, authTimeoutMs: authMs });

@@ -80,7 +80,7 @@ export function measure() {
   // are upstream's, like the native CLI tools excluded above.
   const piDefs = tools('pi', true);
   const piTools = (compact: boolean) => piDefs.filter(t => !compact || t.name === 'end_turn').reduce((sum, t) => sum + bytes(JSON.stringify({ name: `mcp__threadbear__${t.name}`, description: compact ? COMPACT_END_DESCRIPTION : t.description, parameters: compact ? withoutDescriptions(jsonSchema(t)) : jsonSchema(t) })), 0);
-  const piInstructions = bytes(serverInstructions(SELF, { one: true, bulletReplies: true, pocket: true, projects: true }));
+  const piInstructions = bytes(serverInstructions(SELF, { one: true, bulletReplies: true, projects: true }));
   const piFull = piTools(false), piCompact = piTools(true), piCompactInstructions = piInstructions + bytes(COMPACT_GUIDANCE);
   return {
     claude: { instructions: claudeInstructions, tools: claudeTools.total, total: claudeInstructions + claudeTools.total },

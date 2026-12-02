@@ -9,6 +9,7 @@ import type { LandTarget } from '../../src/worktrees.ts';
 import { PATIENCE_MS } from './patience.ts';
 export { holdUntil } from './patience.ts';
 import { SHELL } from './platform.ts';
+const fixtureRoots = new Set<string>();
 
 // Commits need a name, and Alex's own git config (signing, hooks) mustn't
 // reach the temp repos. Each test file runs in its own process.
@@ -37,6 +38,7 @@ export const PATCH = (w: string) => `export default { worktree: ${w} };\n`;
 // A repo at <root>/proj on main, with a runner/ folder and the given patch.
 export function makeRepo(patch = PATCH(`{ setup: "echo setting up in $PWD; touch .setup-ran" }`)): { root: string; main: string } {
   const root = fs.realpathSync(tmpDir('tb-wt-'));
+  fixtureRoots.add(root);
   const main = path.join(root, 'proj');
   fs.mkdirSync(main);
   sh(main, 'git init -q -b main');
@@ -63,6 +65,10 @@ export function makeBranch(main: string, id8 = 'abcd1234'): LandTarget {
 // Checked against tmpDir()'s own folders rather than the temp dir, which can
 // hold a real checkout too.
 export function commit(dir: string, files: Record<string, string>, message: string): void {
+  const real = fs.realpathSync(dir);
+  if (![...fixtureRoots].some(root => real.startsWith(root + path.sep))) {
+    throw new Error(`Refusing test commit outside its fixture repositories: ${real}`);
+  }
   if (!isMadeTmp(dir)) throw new Error(`commit() is for this test's temp repos only, not ${dir || '(empty path)'}`);
   write(dir, files);
   sh(dir, `git add -A && git commit -qm "${message}"`);

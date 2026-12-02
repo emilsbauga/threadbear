@@ -153,6 +153,7 @@ pasted (`Desktop only for now.` for all three) is left out of this table.
 | Running section | `section.running` | Yes | Yes | Yes |
 | Hibernating section | `section.hibernating` | Yes | Yes | Yes |
 | Archived section | `section.archived` | Yes | Yes | Yes |
+| Coordinators section | `section.coordinators` | Yes | No: This fork keeps a separate section; Android uses the ordinary thread sections. | Yes |
 
 ## An inbox row's status (RowStatus, sidebar.rs)
 

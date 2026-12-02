@@ -182,6 +182,33 @@ test('clashes settled before go go in with the merge', () => {
   assert.equal(git(repo, 'status', '--porcelain'), '');
 });
 
+test('a prepared conflict may be settled by deleting the file', () => {
+  const root = tmpDir('tb-preview-delete-');
+  const repo = path.join(root, 'r');
+  fs.mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'base\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-qm', 'base');
+  git(repo, 'branch', 'release');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'mine\n');
+  git(repo, 'commit', '-qam', 'mine');
+  git(repo, 'checkout', '-q', 'release');
+  git(repo, 'rm', 'a.txt');
+  git(repo, 'commit', '-qm', 'remove');
+  const release = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'checkout', '-q', 'main');
+  const prep = path.join(root, 'prep');
+  const preview = spawnSync(SHELL[0], [shPath(SCRIPT), '--prepare', shPath(prep), release], { cwd: repo, encoding: 'utf8', env: ENV });
+  assert.equal(preview.status, 0, preview.stderr);
+  fs.unlinkSync(path.join(prep, 'files', 'a.txt'));
+  const merged = spawnSync(SHELL[0], [shPath(PREPARED), shPath(prep), '-m', 'Bring it in'], { cwd: repo, encoding: 'utf8', env: ENV });
+  assert.equal(merged.status, 0, merged.stderr + merged.stdout);
+  assert.ok(!fs.existsSync(path.join(repo, 'a.txt')));
+  assert.equal(git(repo, 'rev-parse', 'HEAD^2'), release);
+  assert.equal(git(repo, 'status', '--porcelain'), '');
+});
+
 // Daybreak 180, 24 Nov 2026: a refs/replace/ entry or info/grafts in the
 // checkout has git read another commit in place of the release's signed one,
 // so a merge would take an unsigned tree under the signed id. The preview,

@@ -1322,7 +1322,9 @@ test('runner: a view an active thread names outlives any number of newer ones; o
   h.runner.send(kept, 'back again');
   await tick();
   assert.equal(h.adapter.last.opts.resume, true);
-  assert.equal(h.adapter.last.sent.at(-1)!.text, 'back again', 'its folder is still there: nothing to say');
+  const delivered = h.adapter.last.sent.at(-1)!.text;
+  const recap = /^\[This thread's last turn ended \d+ (?:hours|days) ago, so the user may have lost track: open your reply with a line or two on what this thread is for and where it stands, then answer\.\]\n/;
+  assert.equal(delivered.replace(recap, ''), 'back again', 'its folder is still there: no vault news, with the fork recap allowed');
   for (const d of fs.readdirSync(vault.viewsDir)) ageView(path.join(vault.viewsDir, d), 2 * 60 * 60_000);
   vault.write('global/MEMORY.md', '- the latest');
   create('latest');

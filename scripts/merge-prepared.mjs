@@ -77,7 +77,7 @@ function apply(dir, msg) {
       if (!mode) throw new Error(`Settle ${f} by hand; prepared merge does not settle symlink or submodule conflicts.`);
       const file = walkPrepared(f, 'file');
       if (!file) {
-        b(['--literal-pathspecs', 'update-index', '--force-remove', '--', f]);
+        b(['update-index', '-z', '--index-info'], Buffer.from(`0 ${'0'.repeat(commit.length)}\t${f}\0`));
         continue;
       }
       const data = fs.readFileSync(file);

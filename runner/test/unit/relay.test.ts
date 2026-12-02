@@ -885,7 +885,7 @@ test('multi-field threads.update shields all requested fields upfront and cancel
 });
 
 test('same-login model pick on an older remote runner omitting result.model keeps the picked model', async () => {
-  const h = harness({ apiVersion: 77 });
+  const h = harness({ apiVersion: 80 });
   const p = h.relay.call(T, 'threads.update', { threadId: T, model: 'opus' });
   await new Promise((r) => setImmediate(r));
   h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done' });

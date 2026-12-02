@@ -1415,6 +1415,9 @@ export const THREAD_DOC_SHAPE = {
   archivedAt: 1,
   starredAt: 1,
   coordinatorProjectId: 1,
+  recap: 1,
+  backlogged: 1,
+  backlog: { text: 1, revision: 1, imageCount: 1 },
   costUsd: 1,
   projects: [{ id: 1, title: 1 }],
   working: 1,
@@ -1472,6 +1475,11 @@ export function threadSchemaFor(v: number, archived: boolean): { sid: string; sh
   const cached = threadSchemaMemo.get(key);
   if (cached) return cached;
   const out: Record<string, FieldShape> = { ...THREAD_DOC_SHAPE };
+  if (v < BACKLOG_API_VERSION) {
+    delete out.backlog;
+    delete out.backlogged;
+  }
+  if (v < RECAP_API_VERSION) delete out.recap;
   if (archived) {
     delete out.earliestSeq;
     delete out.links;

@@ -66,7 +66,9 @@ pub fn top_starter<'a>(
             return None;
         }
     }
-    top.filter(|s| !s.is_archived() && !s.is_coordinator() && s.backlog.is_none() && s.backlogged != Some(true))
+    top.filter(|s| {
+        !s.is_archived() && !s.is_coordinator() && s.backlog.is_none() && s.backlogged != Some(true)
+    })
 }
 
 /// Waits on Mike: the Inbox's reasons, less a thread that's just idle there
