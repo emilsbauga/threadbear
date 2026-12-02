@@ -17,7 +17,18 @@ drive Threadbear itself: `list_threads`, `read_thread`, `list_accounts`,
 and `list_projects`, `read_project`, `create_project`, `update_project`,
 `join_project` and `leave_project` (see Projects), and `pin` and
 `unpin` (see Highlights), `show_panel` (see Showing panels), and
-`wait_for_app_restart` (see App restarts).
+`wait_for_app_restart` (see App restarts). With the memoryVault experiment
+on, also `remember` (saves a topic to the memory vault: `scope` `repo`,
+`project` or `global`, `project`, `topic`, `type`, `hook`, `text`) and
+`propose_rule` (`scope` `global` or `project`, `project`, `topic`, an
+existing topic's name or a new lowercase one, for a global rule topic once
+a `RULES.md` is approved,
+`rule`, one line: only ever a proposal the user approves, which appends just that line; its answer says when he gets
+an Add or Skip card for it under the reply, which the runner adds, so the
+agent doesn't ask about it itself: needs-you.md, "Rule asks"; one already in
+the rules isn't proposed again), neither for coordinators or their helpers
+(runner/src/experiments/memoryVault.md has who reaches live memory and who
+only `memory-offers/`).
 `list_accounts` shows each account's provider, note and room left, then
 the pools with their logins and room, and which pool a new thread starts
 on; `create_thread` and `move_thread` take Codex accounts, and
@@ -50,6 +61,10 @@ would do) and waits for it, whatever the CLI's rules or Auto's classifier
 said about the tool: `update_thread` or `update_schedule` setting a mode
 above the target's (`ask` < `auto` < `full`), `create_thread` or a
 `new_thread` `schedule_message` with a mode above the caller's,
+`create_thread` or a `new_thread` `schedule_message` on another runner with
+a mode above Ask (that runner can't check the caller again once it has the
+request, so a lowering meanwhile couldn't stop it; a thread's own key is
+refused the same),
 `send_message`, `move_thread`, `schedule_message` or `update_thread`'s
 `title` to a thread with more access than the caller (a title reaches its
 agent and others', as in list_threads; `tb` refuses the
@@ -64,7 +79,25 @@ project as `{ title, id }` in its input, separately from any proposed new
 has now (`Runner.accessOf`): its mode, or more while a turn that had more is
 still running, as a Codex turn keeps the mode it started with. Setting the
 mode a thread or schedule already has is left out of the write, so it can't
-raise it back if it lands after the mode was lowered. Without a `permissionMode`, a thread such a
+raise it back if it lands after the mode was lowered. `schedule_message`,
+`create_thread` and `update_project` read the caller's mode again just
+before they make or change anything, and a caller lowered while one waited
+(on a folder, a card, a login) is refused; the schedule and the thread
+carry the mode the call was allowed at to the scheduler and the runner,
+which check it once more as they save, and a thread started on another
+runner is checked just before the request goes (Daybreak finding 222). With
+schedules in the backend, a thread's new schedule is checked again once the
+backend has it, and deleted if its maker was lowered meanwhile: it goes
+there paused, is resumed only after that check, and is checked once more
+after the resume (this runner doesn't run it until then; one for another
+runner has its first run a minute out at the soonest, so that check comes
+first). A save that fails takes it out again, or leaves it paused. Until
+that last check it's in `schedule-activating.json`, so a runner that
+restarts or takes over checks it before running it, and Run now and a run
+asked for from another runner wait for it too. An
+`update_project` with no card still sets the brief's ceiling to the
+caller's mode, so a thread raised later isn't told it at the start of its
+sessions (projects.md, "Brief ceilings"). Without a `permissionMode`, a thread such a
 caller starts or schedules gets the caller's mode, not `full`. A folder on a card is where it
 really leads, links followed, and that's the folder used; one that leads
 elsewhere by the time Mike answers is refused (full access callers keep
@@ -124,3 +157,51 @@ still gets the release this Mac runs now; a runner run from source, and any
 runner on Windows, gives its own `bin/`. Like every variable here, the
 value is from when the CLI started: `THREADBEAR_RUNNER_VERSION` is the
 version of the runner that started it, which may since have updated.
+
+## Agent plugins
+
+Experimental support for local [agent-plugins.org](https://agent-plugins.org/)
+v1.0.0 folders (`runner/src/agent-plugins.ts`, `agentPlugins` experiment). Off
+by default; turn on `experiments.agentPlugins` in `runner.json` (or Settings >
+General > Experiments) to show Settings > Plugins.
+
+- **`plugins.list`** `{}` -> `{ enabled: boolean, plugins: PluginView[] }`.
+  Each entry carries `id`, `dir`, `name`, optional `version` and
+  `description`, `enabled`, `valid`, `trustState` (`"not-needed"`,
+  `"untrusted"`, `"changed"`, `"trusted"`), `mcpCommands`, `skills`,
+  `mcpServers`, `ignoredExtensions`, `warnings` and `errors`.
+- **`plugins.add`** `{ dir }` -> `{ plugin, list }`. Validates `plugin.json`,
+  `skills/` and `mcp.json` under v1.0.0. Skills-only plugins start enabled;
+  plugins declaring MCP servers start disabled until trusted.
+- **`plugins.trust`** `{ id, enable? }` -> `PluginsListResponse`. Records a
+  SHA-256 digest over `mcp.json` and referenced local plugin files, and turns
+  the plugin on unless `enable` is `false`. Editing `mcp.json` or a bundled
+  script moves `trustState` to `"changed"` and stops MCP injection until
+  trusted again.
+- **`plugins.setEnabled`** `{ id, enabled }` -> `PluginsListResponse`. Refuses
+  enabling an invalid, untrusted or changed plugin.
+- **`plugins.remove`** `{ id }` -> `PluginsListResponse`. Unlinks managed
+  skill symlinks and removes the plugin from `agent-plugins.json`.
+- **`plugins.reload`** `{}` -> `PluginsListResponse`. Re-reads every plugin
+  folder from disk and re-syncs skill symlinks.
+- **Notification:** `plugins.updated` carries the same payload as
+  `plugins.list`.
+- **Access:** `plugins.list` is readable by thread callers (`rpc-gate.ts`).
+  All mutating `plugins.*` methods are refused to thread callers (even on Full
+  access) so only the user in Settings > Plugins can add, trust or toggle
+  plugins. Read-only project coordinators never receive plugin MCP servers.
+
+Restricted schedule updates include an expected authority snapshot (revision,
+thread, runner, folder, effective mode and check). Scheduler compares it inside its
+serialized mutation slot and rejects a concurrent change without applying any part
+of the requested update.
+
+The same serialization protects restricted delete/run requests and binds the target
+thread's current authority. A draining runner advertises `scheduleMutationGuard: 1`
+in its owner hello before forwarding schedule mutations; older drains wait until
+their current turn finishes instead of forwarding an unbound permission decision. It
+advertises `creationGuard: 1` too, before forwarding `threads.create`,
+`schedules.create` (both with `creatorMode`) or a `drain.projects`
+`create`, `update`, `editNotes` or `appendNote` (with the brief's
+`ceiling`); an older drain is refused those, so a kept turn on it can't make a
+thread or schedule past a lowering, or change a brief with no ceiling.

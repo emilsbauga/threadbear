@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import type { ImageRef } from './protocol.ts';
 import { conversionSide, convertImage, convertImageSync } from './images.ts';
 import { base64Bytes, writeBase64 } from './base64-stream.ts';
+import { copyRegular, openRegular } from './fsutil.ts';
 
 export type ImageInfo = { mediaType: string; width?: number; height?: number };
 
@@ -119,17 +120,20 @@ function* boxes(buf: Buffer, from: number, to: number, type: string): Generator<
 
 // Biggest image file accepted from the app.
 const MAX_IMAGE_BYTES = 100 * 1024 * 1024;
+// Biggest assembled video accepted from the phone (12 chunks of 10 MB).
+export const MAX_PHONE_VIDEO_BYTES = 120 * 1024 * 1024;
+export type PhoneVideoInput = { path: string; name?: string };
 
 export function readImageInfo(file: string): ImageInfo | null {
   let fd: number | null = null;
   try {
     // Only regular files: opening a named pipe (or a device) would block
-    // the runner until something writes to it.
-    const st = fs.statSync(file);
-    if (!st.isFile() || st.size > MAX_IMAGE_BYTES) return null;
-    fd = fs.openSync(file, 'r');
+    // the runner until something writes to it (openRegular).
+    const r = openRegular(file, MAX_IMAGE_BYTES);
+    if (!r) return null;
+    fd = r.fd;
     // JPEG size markers can sit after big EXIF blocks, so read generously.
-    const size = Math.min(fs.fstatSync(fd).size, 512 * 1024);
+    const size = Math.min(r.size, 512 * 1024);
     const buf = Buffer.alloc(size);
     fs.readSync(fd, buf, 0, size, 0);
     return sniffImage(buf);
@@ -145,10 +149,10 @@ export function readImageInfo(file: string): ImageInfo | null {
 export function readVideoInfo(file: string): ImageInfo | null {
   let fd: number | null = null;
   try {
-    const st = fs.statSync(file);
-    if (!st.isFile()) return null;
-    fd = fs.openSync(file, 'r');
-    const buf = Buffer.alloc(Math.min(st.size, 1024 * 1024));
+    const r = openRegular(file);
+    if (!r) return null;
+    fd = r.fd;
+    const buf = Buffer.alloc(Math.min(r.size, 1024 * 1024));
     fs.readSync(fd, buf, 0, buf.length, 0);
     return sniffVideo(buf);
   } catch {
@@ -243,8 +247,9 @@ function audioFramesAt(buf: Buffer, at: number): ImageInfo | null {
 export function readAudioInfo(file: string): ImageInfo | null {
   let fd: number | null = null;
   try {
-    if (!fs.statSync(file).isFile()) return null;
-    fd = fs.openSync(file, 'r');
+    const r = openRegular(file);
+    if (!r) return null;
+    fd = r.fd;
     const buf = Buffer.alloc(64 * 1024);
     const n = fs.readSync(fd, buf, 0, buf.length, 0);
     const head = buf.subarray(0, n);
@@ -312,11 +317,50 @@ export function copyImageInto(dir: string, src: string): ImageRef {
   }
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${crypto.randomUUID()}.${extForMediaType(info.mediaType)}`);
-  fs.copyFileSync(src, file);
+  copyRegular(src, file, MAX_IMAGE_BYTES);
   const ref: ImageRef = { path: file, mediaType: info.mediaType };
   if (info.width) ref.width = info.width;
   if (info.height) ref.height = info.height;
   return ref;
+}
+
+// Copies a validated video (MP4 or QuickTime) into a thread's media/ folder.
+// Extension comes strictly from the sniffed container type, never the client's name.
+export function copyVideoInto(dir: string, src: string, name?: string): ImageRef {
+  const st = fs.statSync(src);
+  if (!st.isFile() || st.size === 0 || st.size > MAX_PHONE_VIDEO_BYTES) throw new Error('Video file is empty or too big');
+  const info = readVideoInfo(src);
+  if (!info) throw new Error('Not a supported video');
+  const rawStem = (name ?? '').split(/[/\\]/).pop()?.replace(/\.[^.]+$/, '') ?? '';
+  const stem = rawStem.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'video';
+  const ext = info.mediaType === 'video/quicktime' ? 'mov' : 'mp4';
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${stem}-${crypto.randomUUID().slice(0, 8)}.${ext}`);
+  copyRegular(src, file, MAX_PHONE_VIDEO_BYTES);
+  const ref: ImageRef = { path: file, mediaType: info.mediaType };
+  if (info.width) ref.width = info.width;
+  if (info.height) ref.height = info.height;
+  return ref;
+}
+
+const VIDEO_MARKER = /\[Video (\d{1,3})\]/g;
+
+// Places each saved video's backticked local path where its first `[Video N]`
+// marker sits, or after the message text when unplaced (so the agent and Mac
+// file-chip renderer see it the same way as a dropped video on the Mac).
+export function placeVideoPaths(text: string, videos: ImageRef[]): string {
+  if (!videos.length) return text;
+  const placed = new Set<number>();
+  const replaced = text.replace(VIDEO_MARKER, (full, num: string) => {
+    const idx = Number(num) - 1;
+    if (idx < 0 || idx >= videos.length || placed.has(idx)) return full;
+    placed.add(idx);
+    return `\`${videos[idx]!.path}\``;
+  });
+  const unplaced = videos.filter((_, i) => !placed.has(i)).map((v) => `\`${v.path}\``);
+  if (!unplaced.length) return replaced;
+  const suffix = unplaced.join(' ');
+  return replaced.trim() ? `${replaced.trimEnd()}\n\n${suffix}` : suffix;
 }
 
 // copyImageInto for a thread's media.import (Daybreak finding 157), in two
@@ -421,17 +465,19 @@ function unreadable(src: string): string | undefined {
   const name = path.basename(src);
   let fd: number | null = null;
   try {
-    const st = fs.statSync(src);
+    // Open it rather than ask access(): macOS privacy settings can refuse
+    // the open of a file that access() says is readable. Without blocking,
+    // and the checks on what was opened: a named pipe would block the runner.
+    fd = fs.openSync(src, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+    const st = fs.fstatSync(fd);
     if (!st.isFile()) return `Not a file: ${name}`;
     if (st.size === 0) return `${name} is empty`;
     if (st.size > MAX_IMAGE_BYTES) return `${name} is too big to add (over 100 MB)`;
-    // Open it rather than ask access(): macOS privacy settings can refuse
-    // the open of a file that access() says is readable.
-    fd = fs.openSync(src, 'r');
     return undefined;
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') return `The file went away before it could be added: ${name}`;
+    if (code === 'EISDIR') return `Not a file: ${name}`;
     if (code === 'EACCES' || code === 'EPERM') return `Threadbear isn't allowed to read ${name}`;
     return `Couldn't read ${name}${code ? ` (${code})` : ''}`;
   } finally {
@@ -470,10 +516,10 @@ function convertImageInto(dir: string, src: string): ImageRef {
 function readHead(file: string): Buffer {
   let fd: number | null = null;
   try {
-    const st = fs.statSync(file);
-    if (!st.isFile() || st.size > MAX_IMAGE_BYTES) return Buffer.alloc(0);
-    fd = fs.openSync(file, 'r');
-    const buf = Buffer.alloc(Math.min(st.size, 64));
+    const r = openRegular(file, MAX_IMAGE_BYTES);
+    if (!r) return Buffer.alloc(0);
+    fd = r.fd;
+    const buf = Buffer.alloc(Math.min(r.size, 64));
     fs.readSync(fd, buf, 0, buf.length, 0);
     return buf;
   } catch {

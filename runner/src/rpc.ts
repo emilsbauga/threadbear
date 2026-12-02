@@ -10,6 +10,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import type { Runner, Notification, CliControl } from './runner.ts';
 import type { Logger } from './log.ts';
 import { ARCHIVE_VERDICTS, UNARCHIVE_VERDICTS, CLI_POLICIES, EFFORT_LEVELS, ErrorCode, PROVIDERS, RpcError, isEffortLevel, isPermissionMode, isProvider, isCliProvider } from './protocol.ts';
+import type { AskViews } from './rule-cards.ts';
 import type { Account, ArchiveVerdict, UnarchiveVerdict, ApprovalDecision, AskAnswer, CliPolicy, EffortLevel, ImageRef, PermissionMode, Provider, ShareAccess, ThreadStartedBy, ThreadSummary } from './protocol.ts';
 import { MAX_BYLINE } from './needs.ts';
 import { isMoved, mergeSummaries, type Bucket } from './handover.ts';
@@ -32,6 +33,10 @@ type Conn = {
   clientPid?: number;
   drainLink?: boolean;
   drainMutationGuard?: boolean;
+  drainScheduleGuard?: boolean;
+  // The draining runner sends the mode a creation was allowed at and a
+  // brief change's ceiling (Daybreak findings 219 and 222).
+  drainCreationGuard?: boolean;
   since: number;
   browserPanel?: boolean;
   authTimer?: AwakeTimer;
@@ -154,7 +159,7 @@ export type RelayHandler = {
   /** The runner a relayed request about the thread would reach, if any. */
   ownerOf?(threadId: string): string | undefined;
   call(threadId: string, method: string, params: Record<string, unknown>): Promise<unknown>;
-  create(runnerId: string, params: Record<string, unknown>): Promise<unknown>;
+  create(runnerId: string, params: Record<string, unknown>, beforeSend?: () => void): Promise<unknown>;
   listFolder(runnerId: string, path: string): Promise<unknown>;
   /** A picture pasted into one of another runner's messages, from the backend's file storage (relay.ts readFile); any other path is refused. */
   readFile?(runnerId: string, path: string, maxBytes?: number): Promise<unknown>;
@@ -727,6 +732,24 @@ export class RpcServer {
           if (drain) conn.drainLink = true;
           if (drain && !conn.drainMutationGuard) throw new RpcError(ErrorCode.notAllowed, 'This older runner cannot change or stop other threads safely. Wait for its turn to finish and move to the new runner.');
         }
+        if (['schedules.update', 'schedules.delete', 'schedules.run'].includes(method)) {
+          const drain = conn.drainLink || conn.ownerPids?.some((pid) => this.opts.isDrainingPid?.(pid));
+          if (drain && !conn.drainScheduleGuard) throw new RpcError(ErrorCode.notAllowed, 'This older runner cannot change or run schedules safely. Wait for its turn to finish and move to the new runner.');
+        }
+        // An older draining runner sends no creatorMode with a thread or a
+        // schedule a kept turn makes, and no ceiling with a change to a
+        // project's brief, so neither could be checked here.
+        if (method === 'threads.create' || method === 'threads.createDraft' || method === 'schedules.create' || method === 'drain.projects') {
+          const drain = conn.drainLink || conn.ownerPids?.some((pid) => this.opts.isDrainingPid?.(pid));
+          const old = Boolean(drain && !conn.drainCreationGuard);
+          if (old && (method !== 'drain.projects' || ['create', 'update', 'editNotes', 'appendNote'].includes(String(p.op)))) {
+            throw new RpcError(ErrorCode.notAllowed, 'This older runner cannot start threads, make schedules or change project briefs safely. Wait for its turn to finish and move to the new runner.');
+          }
+          // Its own copy of a project (a kept thread joining one) is told
+          // to its threads with no ceilings, so it gets the brief as Full
+          // threads are told it (projects.ts, Brief ceilings).
+          if (method === 'drain.projects') return { ...p, fullView: old };
+        }
         return p;
       }
       // Not a thread and not known to be the owner: the lookup never said
@@ -816,6 +839,8 @@ export class RpcServer {
           conn.drainHelloSeen = true;
           conn.drainLink = conn.owner === true && (conn.client === 'threadbear-drain' || Boolean(conn.ownerPids?.some((pid) => this.opts.isDrainingPid?.(pid))));
           conn.drainMutationGuard = conn.owner === true && conn.client === 'threadbear-drain' && p.threadMutationGuard === 1;
+          conn.drainScheduleGuard = conn.owner === true && conn.client === 'threadbear-drain' && p.scheduleMutationGuard === 1;
+          conn.drainCreationGuard = conn.owner === true && conn.client === 'threadbear-drain' && p.creationGuard === 1;
         }
         conn.browserPanel = conn.caller === undefined && p.browserPanel === true;
         // Only the Mac apps' own builds, the Swift app's and the GPUI app's,
@@ -867,7 +892,12 @@ export class RpcServer {
         }
         // On another runner (docs/protocol/runners.md, "Other runners' threads through the backend").
         if (typeof p.runnerId === 'string' && this.opts.relay) {
-          return this.opts.relay.create(p.runnerId, p).then((res) => {
+          // The thread asking, still at the mode the gate let this through
+          // at as it goes (Daybreak finding 222): the other Mac can't tell.
+          const by = p.startedBy && typeof p.startedBy === 'object' ? (p.startedBy as { threadId?: unknown }).threadId : undefined;
+          const creatorMode = isPermissionMode(p.creatorMode) ? p.creatorMode : p.creatorMode !== undefined ? 'ask' : undefined;
+          const beforeSend = typeof by === 'string' && creatorMode ? () => r.checkCreator(by, creatorMode) : undefined;
+          return this.opts.relay.create(p.runnerId, p, beforeSend).then((res) => {
             // Never one of this runner's own: its requests would come here.
             const id = (res as { thread?: { id?: unknown } }).thread?.id;
             if (typeof id === 'string' && r.has(id)) throw new RpcError(ErrorCode.other, "The other runner named one of this Mac's threads as the new one.");
@@ -892,6 +922,8 @@ export class RpcServer {
           title: optString(p, 'title'),
           ...(p.worktree === false ? { worktree: false } : {}),
           ...optStartedBy(p),
+          // The RPC gate's, for a thread's own key (Daybreak finding 222).
+          ...(p.creatorMode !== undefined ? { creatorMode: isPermissionMode(p.creatorMode) ? p.creatorMode : 'ask' } : {}),
           // Not to nest under the thread in startedBy (Nested threads).
           ...(p.detached === true ? { detached: true } : {}),
           ...optProjectIds(p),
@@ -938,7 +970,7 @@ export class RpcServer {
         return r.pressButton(reqString(p, 'threadId'), reqString(p, 'buttonId'));
       case 'threads.send':
         // `ceiling`: set by the RPC gate for a thread's own key (runner/ceiling.ts).
-        return r.send(reqString(p, 'threadId'), optString(p, 'text') ?? '', optImages(p) ?? [], { ...optAnswers(p), ...optSendOrigin(p), attachments: optAttachments(p), ...(isPermissionMode(p.ceiling) ? { ceiling: p.ceiling } : {}) });
+        return r.send(reqString(p, 'threadId'), optString(p, 'text') ?? '', optImages(p) ?? [], { ...optAnswers(p), ...optAskViews(p), attachments: optAttachments(p), ...optSendOrigin(p), ...(isPermissionMode(p.ceiling) ? { ceiling: p.ceiling } : {}) });
       case 'threads.edit':
         return r.editMessage(reqString(p, 'threadId'), reqNumber(p, 'seq'), optString(p, 'text') ?? '', optImages(p) ?? [], { stopBackground: p.stopBackground === true });
       case 'threads.interrupt':
@@ -976,7 +1008,7 @@ export class RpcServer {
           upd.archivedBy = p.archivedBy;
         }
         if (p.verdict !== undefined) {
-          // An unarchive takes its own: "Should have shown me" (quietInboxMine).
+          // An unarchive takes its own: "Should have shown me" (Quiet inbox).
           if (p.archived === false) {
             if (!UNARCHIVE_VERDICTS.includes(p.verdict as UnarchiveVerdict)) throw bad(`with archived: false, verdict must be one of ${UNARCHIVE_VERDICTS.join(', ')}`);
             upd.verdict = p.verdict as UnarchiveVerdict;
@@ -1028,8 +1060,11 @@ export class RpcServer {
         const backlog = r.backlog(threadId, optInt(p, 'afterSeq') ?? 0);
         conn.subs.add(threadId);
         // Opened: the done card's loose ends may have moved since (a land
-        // from a terminal, another thread's turn).
-        r.recheckLooseEnds(r.threads.get(threadId), true);
+        // from a terminal, another thread's turn), and an archived thread
+        // whose patches were deferred on list() loads them now.
+        const st = r.threads.get(threadId);
+        r.recheckLooseEnds(st, true);
+        if (st) r.warmPatches(st);
         return backlog;
       }
       case 'threads.unsubscribe':
@@ -1374,7 +1409,9 @@ function optStartedBy(p: Record<string, unknown>): { startedBy?: ThreadStartedBy
   const icon = words(o.icon, 60);
   const why = words(o.why, MAX_BYLINE);
   const threadId = words(o.threadId, 60);
-  return { startedBy: { kind: o.kind as ThreadStartedBy['kind'], label, ...(icon ? { icon } : {}), ...(threadId ? { threadId } : {}), ...(why ? { why } : {}) } };
+  const scheduledBy = words(o.scheduledBy, 60);
+  const editedBy = Array.isArray(o.editedBy) ? o.editedBy.map((x) => words(x, 60)).filter(Boolean).slice(0, 200) : [];
+  return { startedBy: { kind: o.kind as ThreadStartedBy['kind'], label, ...(icon ? { icon } : {}), ...(threadId ? { threadId } : {}), ...(scheduledBy ? { scheduledBy } : {}), ...(editedBy.length ? { editedBy } : {}), ...(why ? { why } : {}) } };
 }
 
 function optMode(p: Record<string, unknown>): PermissionMode | undefined {
@@ -1426,6 +1463,17 @@ function optAnswers(p: Record<string, unknown>): { answers?: AskAnswer[] } {
     return { action: r.action.slice(0, 500), answer: r.answer.slice(0, 4000) };
   });
   return answers.length ? { answers } : {};
+}
+
+// How a phone command's answers named their asks (rule-cards.ts AskViews),
+// passed on to a draining runner (handover.ts): only ever more cautious.
+function optAskViews(p: Record<string, unknown>): { askViews?: AskViews } {
+  const v = p.askViews;
+  if (!v || typeof v !== 'object') return {};
+  const list = (x: unknown) => (Array.isArray(x) ? x.filter((s): s is string => typeof s === 'string').slice(0, 20).map((s) => s.slice(0, 500)) : undefined);
+  const { partial, unclear } = v as Record<string, unknown>;
+  const views: AskViews = { ...(list(partial)?.length ? { partial: list(partial) } : {}), ...(list(unclear)?.length ? { unclear: list(unclear) } : {}) };
+  return views.partial || views.unclear ? { askViews: views } : {};
 }
 
 function optImages(p: Record<string, unknown>): ImageRef[] | undefined {

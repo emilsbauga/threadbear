@@ -48,20 +48,22 @@
 // Saying yes to it would trust whatever that name points at later. The
 // same for a command it runs by itself (setup, hooks) that's anything but
 // one hashed script and plain words (automaticCommand).
-import crypto from 'node:crypto';
-import fs from 'node:fs';
+import fs, { digestOf } from './trusted-fs.ts';
+import type { Stats } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { atomicWriteFileSync } from './fsutil.ts';
 import { claudeCommands, claudeCommandsKinds, type ClaudeCommands, type ClaudeOptions } from './claude-trust.ts';
 import type { Lane, TrustOffThread } from './trust-off-thread.ts';
-import { isBinary, looksRunnable, MAX_READ_BYTES, reachOf, reachOfCommand, Reads, type FollowOptions, type ScriptReach, type Writes, writeProblem } from './script-trust.ts';
+import { aheadFails, lookAhead, type AheadLook } from './look-ahead.ts';
+import { hashFileCached, isBinary, isStandardRuntimeBinary, looksRunnable, MAX_READ_BYTES, reachOf, reachOfCommand, Reads, type FollowOptions, type ScriptReach, type Writes, writeProblem } from './script-trust.ts';
 import { bareImport } from './tracked-packages.ts';
 import { fileShas, TrustedVersions, versionKey, type FileShas, type PatchChanges } from './patch-changes.ts';
 import { allowCommand } from './shell-allowlist.ts';
 import { clicksOnly, IS_WINDOWS, realPathSync } from './platform.ts';
 import { followOptions, isFile, MAX_PATH, namedPaths, PICTURES, realpath, repoTop, resolveHelper, SCANNED, scanModule, scriptScan, type ModuleScan } from './module-scan.ts';
-export { followOptions, MAX_PATH, namedPaths, scanModule, type ModuleScan };
+import { extractStaticPatchBindings, type PatchCommandBindings } from './patch-action-binding.ts';
+export { followOptions, MAX_PATH, namedPaths, scanModule, type ModuleScan, type PatchCommandBindings };
 
 export type TrustVerdict =
   // `files`: the local files its hash covered, real paths. Absent when the
@@ -74,7 +76,11 @@ export type TrustVerdict =
   // those bytes, not the folder's files as they are by then.
   // `edges`: each of those files' local import specifiers to the file the
   // hash took them to.
-  | { trusted: true; files?: string[]; blocked?: Record<string, string>; hash?: string; root?: string; code?: Map<string, Buffer>; edges?: Map<string, Map<string, string>> }
+  // `boundCommands`: statically recovered exact command strings & digests for
+  // the patch's actions, hooks and worktree commands (Daybreak 210).
+  // `bins`: user-owned executables on PATH hashed into the patch trust hash
+  // (Daybreak 209).
+  | { trusted: true; files?: string[]; bins?: string[]; blocked?: Record<string, string>; hash?: string; root?: string; code?: Map<string, Buffer>; edges?: Map<string, Map<string, string>>; boundCommands?: PatchCommandBindings }
   // `changes`: with 'changed', what differs from the version last trusted
   // there (patch-changes.ts), when that's on record.
   | { trusted: false; reason: 'new' | 'changed'; hash: string; helpers?: string[]; changes?: PatchChanges }
@@ -180,8 +186,10 @@ export interface PatchTrustStore extends PatchGate {
   // (Threadbear's own checkout): code-writes looks at those itself.
   loadsUnhashed(dir: string): boolean;
   // Whether `file` hashes to `hash` now, read afresh (no cache): checked
-  // just before a trusted hook or setup script runs.
-  verify(file: string, hash: string): boolean;
+  // just before a trusted hook, action or setup script runs. When
+  // `expectedAction` is given, also checks that the fresh static bindings
+  // match that action slot's exact command string and digest (Daybreak 210).
+  verify(file: string, hash: string, expectedAction?: { index: number; command: string; commandSha: string }): boolean;
   // The thread folder's Claude Code settings (claude-trust.ts), with
   // what lets tools run unasked counted too for a thread that asks first
   // (`grants`).
@@ -195,6 +203,13 @@ export interface PatchTrustStore extends PatchGate {
   // Several kinds of thread (grants or not) in one look, the folder read
   // once after the other with nothing between, as startSession's checks were.
   lookClaudeKinds?(cwd: string, grants: boolean[], lane?: Lane): Promise<ClaudeLook[]>;
+  // Looks at the folder ahead of a new thread's first message (its page
+  // opening), kept for that message's look while nothing it read changes
+  // (look-ahead.ts). `racy`: not kept, as the folder changed too lately.
+  lookAhead?(cwd: string): Promise<{ kept: boolean; racy?: boolean; why?: string }>;
+  // That look, for these kinds of thread, when it still holds: checked
+  // here and now, on the calling thread. Taken once either way.
+  takeAhead?(cwd: string, grants: boolean[]): ClaudeLook[] | undefined;
   trustClaude(cwd: string, hash: string): boolean;
   // An agent's verified Edit or Write to `file` in a Full access thread in
   // `cwd`, which wrote bytes hashing to `sha256` from a file hashing to
@@ -236,7 +251,8 @@ export const TRUST_ALL: PatchTrustStore = {
 // for checkClaude to judge against what's trusted at the time.
 // `skipped`: not looked at, as the folder was trusted whatever it held then;
 // checkClaude looks for itself if that has changed.
-export type ClaudeLook = { cwd: string; grants: boolean; found: ClaudeCommands | undefined; skipped?: true };
+// `ahead`: the look taken ahead, which still held (look-ahead.ts).
+export type ClaudeLook = { cwd: string; grants: boolean; found: ClaudeCommands | undefined; skipped?: true; ahead?: true };
 
 const UNVOUCHED_VERSION = 2;
 
@@ -264,6 +280,8 @@ export class PatchTrust implements PatchTrustStore {
   // `file` undefined keeps it in memory (tests). `always` are folders whose
   // patches are trusted whatever they hold.
   private offThread: TrustOffThread | undefined;
+  // Looks taken ahead of a new thread's first message, by folder (lookAhead).
+  private ahead = new Map<string, AheadLook>();
   // offThread: where lookClaude looks (the runner's trust worker); without
   // one, on the calling thread.
   constructor(opts: { file?: string; always?: string[]; claudeHome?: string; offThread?: TrustOffThread } = {}) {
@@ -460,7 +478,7 @@ export class PatchTrust implements PatchTrustStore {
       // when nothing of this patch is: an old branch's version, trusted
       // long ago, mustn't become the one a re-ask compares with.
       this.recordVersion(file, entry, true);
-      return { trusted: true, files: deps.map((d) => d.path), hash, root: entry.root, code: entry.code, edges: entry.edges, ...(entry.blocked ? { blocked: entry.blocked } : {}) };
+      return { trusted: true, files: [...deps.map((d) => d.path), ...(entry.bins ?? [])], hash, root: entry.root, code: entry.code, edges: entry.edges, ...(entry.boundCommands ? { boundCommands: entry.boundCommands } : {}), ...(entry.blocked ? { blocked: entry.blocked } : {}) };
     }
     const helpers = deps.map((d) => d.path);
     const patchHashes = (known ?? []).filter((h) => !h.startsWith(CLAUDE_PREFIX) && !h.startsWith(CHECK_PREFIX));
@@ -479,6 +497,34 @@ export class PatchTrust implements PatchTrustStore {
     if (this.alwaysFor(folderKeyOfDir(cwd), cwd)) return grants.map((g) => ({ cwd, grants: g, found: undefined, skipped: true }));
     const found = this.offThread ? await this.offThread.claudeCommands(cwd, this.claudeHome ?? os.homedir(), grants, lane) : claudeCommandsKinds(cwd, this.claudeHome, grants);
     return grants.map((g, i) => ({ cwd, grants: g, found: found[i] }));
+  }
+
+  takeAhead(cwd: string, grants: boolean[]): ClaudeLook[] | undefined {
+    const ahead = this.ahead.get(cwd);
+    if (!ahead) return undefined;
+    // Used once: a later CLI looks afresh.
+    this.ahead.delete(cwd);
+    if (aheadFails(cwd, this.claudeHome ?? os.homedir(), grants, ahead)) return undefined;
+    return grants.map((g) => ({ cwd, grants: g, found: undefined, ahead: true as const }));
+  }
+
+  async lookAhead(cwd: string): Promise<{ kept: boolean; racy?: boolean; why?: string }> {
+    this.load();
+    if (this.alwaysFor(folderKeyOfDir(cwd), cwd)) return { kept: false, why: 'trusted whatever it holds' };
+    const home = this.claudeHome ?? os.homedir();
+    // The message's look runs on the urgent lane, whose worker may not have
+    // loaded yet (it loads at its first call, about 40 ms).
+    this.offThread?.loadUrgent();
+    const reply = this.offThread ? await this.offThread.claudeAhead(cwd, home, [false, true]) : lookAhead(cwd, home, [false, true]);
+    if (!reply.ahead) {
+      this.ahead.delete(cwd);
+      return { kept: false, ...(reply.racy ? { racy: true } : {}), ...(reply.why ? { why: reply.why } : {}) };
+    }
+    this.ahead.delete(cwd);
+    this.ahead.set(cwd, reply.ahead);
+    // A few folders at most: one new-thread page is open at a time.
+    while (this.ahead.size > 4) this.ahead.delete(this.ahead.keys().next().value!);
+    return { kept: true };
   }
 
   checkClaude(cwd: string, opts: ClaudeOptions = {}, look?: ClaudeLook): ClaudeVerdict {
@@ -573,10 +619,15 @@ export class PatchTrust implements PatchTrustStore {
   // a row the backend (or another runner) wrote finds nothing here.
   checkApproved(command: string, cwd: string): { approved: boolean; hash: string; why?: string } {
     this.load();
-    const { hash, writes } = this.digestOf(command, cwd);
+    const { hash, legacyProblemHash, writes } = this.digestOf(command, cwd);
     if (this.checksHeld(cwd)) return { approved: false, hash, why: WINDOWS_CHECK };
     if (writes) return { approved: false, hash, why: writes };
-    return { approved: (this.folders.get(folderKeyOfDir(cwd)) ?? []).includes(CHECK_PREFIX + hash), hash };
+    const known = this.folders.get(folderKeyOfDir(cwd)) ?? [];
+    // A check previously approved with `problem: true` only because it read
+    // `$THREADBEAR_CHECK_STATE` keeps its approval once followable, provided
+    // the exact command, file set, file bytes and resolved bins are unchanged.
+    const approved = known.includes(CHECK_PREFIX + hash) || Boolean(legacyProblemHash && known.includes(CHECK_PREFIX + legacyProblemHash));
+    return { approved, hash };
   }
 
   // Windows, for now (platform.ts, clicksOnly): a check runs by itself, so
@@ -703,16 +754,21 @@ export class PatchTrust implements PatchTrustStore {
     const target = realpath(path.resolve(file)).toLowerCase();
     const same = (p: string) => p.toLowerCase() === target;
     // `unnamed`: a script it names that isn't there yet, which a write makes.
-    for (const h of this.hashes.values()) if (same(h.root) || h.deps.some((d) => same(d.path)) || h.unnamed.some(same)) return true;
+    for (const h of this.hashes.values()) if (same(h.root) || h.deps.some((d) => same(d.path)) || h.unnamed.some(same) || (h.bins ?? []).some(same)) return true;
     return false;
   }
 
-  verify(file: string, hash: string): boolean {
+  verify(file: string, hash: string, expectedAction?: { index: number; command: string; commandSha: string }): boolean {
     this.load();
     if (this.alwaysFor(folderKey(file), file)) return true;
     try {
       const fresh = patchHash(file);
-      return !fresh.incomplete && fresh.hash === hash;
+      if (fresh.incomplete || fresh.hash !== hash) return false;
+      if (expectedAction) {
+        const slot = fresh.boundCommands?.actions[expectedAction.index];
+        if (!slot || slot.text !== expectedAction.command || slot.sha !== expectedAction.commandSha) return false;
+      }
+      return true;
     } catch {
       return false;
     }
@@ -819,6 +875,8 @@ export type PatchHash = {
   // as its path) to the real path the hash followed it to.
   edges: Map<string, Map<string, string>>;
   looked: Reads;
+  bins?: string[];
+  boundCommands?: PatchCommandBindings;
   incomplete?: string;
   blocked?: Record<string, string>;
 };
@@ -830,7 +888,7 @@ export type PatchHash = {
 // with newlines let a folder named "lib.sh <hex>\nz" stand in for two files
 // (Gautam's scan, 6 Nov). A helper it imports that's missing counts as
 // missing, so adding it later changes the hash.
-export function patchHash(file: string): PatchHash {
+export function patchHash(file: string, patchOpts: { unhashed?: boolean } = {}): PatchHash {
   // Every file is read once, through `reads`: the bytes scanned are the
   // bytes hashed, and the patch's own code is imported from them
   // (patches.ts), never read from the folder again.
@@ -875,7 +933,16 @@ export function patchHash(file: string): PatchHash {
   const top = repoTop(realpath(folder));
   scan: while (queue.length) {
     const { from, text: src, shipped } = queue.shift()!;
-    const { specifiers, packages, strings, problem } = scanModule(src, from);
+    const { specifiers, packages, strings, problem, launches } = scanModule(src, from);
+    // Direct child-process / launcher imports in a project patch or its
+    // helpers bypass the mediated `sh` helper, action/hook revalidation and
+    // liveCommandProblem (Daybreak 205), so project patches fail closed.
+    // Unhashed home patches (`patchOpts.unhashed`) are the user's own config
+    // and may still use child_process (tracked by patchCommands).
+    if (!patchOpts.unhashed && launches && !incomplete) {
+      const name = from === root ? path.basename(root) : path.relative(path.dirname(root), from);
+      incomplete = `patch trust won't load ${name} line ${launches.line}: it starts other programs itself (\`${launches.code}\`), bypassing patch command checks. Use the patch's \`sh\` helper, actions or hooks instead.`;
+    }
     // A package the repo ships is followed for what it loads, not read
     // for commands: those are the patch's own.
     if (!shipped) for (const s of strings) if (commands.size < 2000 && /\S/.test(s) && s.length < 2000) commands.add(s);
@@ -946,12 +1013,30 @@ export function patchHash(file: string): PatchHash {
       }
     }
   }
+  // Statically extract and bind command-bearing fields (actions[].run,
+  // hooks[].run, worktree.setup/check/teardown) so runtime-read unhashed
+  // data cannot alter an approved patch's command after reload (Daybreak 210).
+  const boundCommands = extractStaticPatchBindings(root, code, edges);
+  if (!patchOpts.unhashed && boundCommands.problem && !incomplete) incomplete = boundCommands.problem;
+  // Feed statically resolved action commands (actions[].run only, not
+  // hooks/worktree setup) into `commands` so constant concatenation/templates
+  // like `'./scripts/' + 'deploy.sh'` still hash their target scripts (Codex #8).
+  for (const s of boundCommands.resolvedActionCommands) {
+    if (commands.size < 2000 && /\S/.test(s) && s.length < 2000) commands.add(s);
+  }
   // What each named script runs, reads and sources, followed through
   // shells, package scripts and imports: a trusted `./setup.sh` that runs
   // `./helper.sh` ran a changed helper unasked (Daybreak verify-fix,
   // 5 Nov). Its own bound, so a big script doesn't stop the patch loading.
   const opts = { folder: realpath(folder), top, scanJs: scriptScan, resolveImport: resolve, namedPaths, reads };
   let blocked: Record<string, string> | undefined;
+  const resolvedBins = new Set<string>();
+  const home = os.homedir();
+  const noteBins = (bins?: string[]) => {
+    for (const b of bins ?? []) {
+      if (!isStandardRuntimeBinary(b, home)) resolvedBins.add(b);
+    }
+  };
   for (const script of named) {
     if (!isInside(script, top) || PICTURES.includes(path.extname(script).toLowerCase())) continue;
     const reach = reachOf(script, opts);
@@ -960,6 +1045,7 @@ export function patchHash(file: string): PatchHash {
       seen.add(f);
       deps.push({ path: f });
     }
+    noteBins(reach.resolvedBins);
     for (const m of reach.missing) unnamed.add(m);
     if (reach.problem) (blocked ??= {})[script] = reach.problem;
   }
@@ -976,6 +1062,7 @@ export function patchHash(file: string): PatchHash {
         seen.add(f);
         deps.push({ path: f });
       }
+      noteBins(reach.resolvedBins);
       for (const m of reach.missing) if (unnamed.size < 2000) unnamed.add(m);
       // A Windows network or device path could be a file of the repo's
       // under another name, and can't be hashed: the patch can't be trusted
@@ -1006,6 +1093,15 @@ export function patchHash(file: string): PatchHash {
       return [path.relative(dir, d.path), h];
     })
     .sort(([a, x], [b, y]) => (a < b ? -1 : a > b ? 1 : x < y ? -1 : x > y ? 1 : 0));
+  // User-owned PATH executables resolved by patch commands/hooks (Codex #5):
+  // hashed into the patch digest and watched via `reads.watch` so editing
+  // `~/bin/cat` invalidates the cached hash and asks again.
+  const bins = [...resolvedBins].sort();
+  const binPairs: [string, string][] = [];
+  for (const b of bins) {
+    reads.watch(b);
+    binPairs.push([b, isFile(b) ? (hashFileCached(b) ?? 'missing') : 'missing']);
+  }
   // A path with a newline or another control character in it is refused,
   // not hashed: nothing real needs one, and it's how version 2's encoding
   // was fooled (below).
@@ -1015,14 +1111,15 @@ export function patchHash(file: string): PatchHash {
   // be trusted.
   const huge = [...reads.tooBig][0];
   if (huge) incomplete ??= `patch trust can't read ${path.relative(path.dirname(root), huge)}: it's over ${MAX_READ_BYTES / 1024 / 1024} MB.`;
-  const extra = { ...(incomplete ? { incomplete } : {}), ...(blocked ? { blocked } : {}) };
-  const hash = sha256(Buffer.from(JSON.stringify([HASH_TAG, own, pairs])));
+  const extra = { ...(incomplete ? { incomplete } : {}), ...(blocked ? { blocked } : {}), ...(bins.length ? { bins } : {}) };
+  const payload = binPairs.length ? [HASH_TAG, own, pairs, binPairs] : [HASH_TAG, own, pairs];
+  const hash = sha256(stringify(payload));
   // Kept to tell whether a cached hash still holds; the bytes only for
   // the code that's imported.
   reads.bytes.clear();
   reads.texts.clear();
   reads.parsed.clear();
-  return { hash, own, root, deps, unnamed: missing, code, edges, looked: reads, ...extra };
+  return { hash, own, root, deps, unnamed: missing, code, edges, looked: reads, boundCommands, ...extra };
 }
 
 
@@ -1104,18 +1201,25 @@ export function actionCommandProblem(command: string, folder: string, files: str
 // repo too, each followed from its own folder and repo (checkDigest, and the
 // commands of a patch that loads without a hash). `missing`: files it names
 // that aren't there yet.
-function followOutside(command: string, label: string, start: FollowOptions, reads: Reads): { files: Set<string>; missing: Set<string>; problem?: string; writeProblem?: string } {
+function followOutside(command: string, label: string, start: FollowOptions, reads: Reads): { files: Set<string>; missing: Set<string>; resolvedBins: Set<string>; problem?: string; writeProblem?: string; usedCheckState?: boolean } {
   const files = new Set<string>();
   const missing = new Set<string>();
+  const resolvedBins = new Set<string>();
   const seen = new Set<string>();
-  const queue: { file: string; dir: string }[] = [];
+  const queue: { file: string; dir: string; searchPath?: string }[] = [];
   let problem: string | undefined;
+  let anyCheckStateTainted = false;
+  let anyShellArith = false;
+  let checkStateReadProblem: string | undefined;
   // Each reach's writes, held against all of their runs at the end: a
   // script outside the repo that writes one the check runs (Daybreak 153).
   const writes: Writes = { written: [], reached: [], pending: [], deps: [], exported: [], cleared: [] };
   let wrote: string | undefined;
-  const take = (reach: ScriptReach) => {
+  const take = (reach: ScriptReach, currentPath?: string) => {
     wrote ??= reach.writeProblem;
+    if (reach.checkStateTainted) anyCheckStateTainted = true;
+    if (reach.hasShellArith) anyShellArith = true;
+    if (reach.checkStateReadProblem) checkStateReadProblem ??= reach.checkStateReadProblem;
     if (reach.writes) {
       writes.written.push(...reach.writes.written);
       writes.reached.push(...reach.writes.reached);
@@ -1130,13 +1234,17 @@ function followOutside(command: string, label: string, start: FollowOptions, rea
     }
     for (const f of reach.files) files.add(f);
     for (const f of reach.missing) missing.add(f);
-    for (const { file, dirs } of reach.outside ?? []) for (const dir of dirs) queue.push({ file, dir });
+    for (const f of reach.resolvedBins ?? []) resolvedBins.add(f);
+    for (const { file, dirs, searchPaths } of reach.outside ?? []) {
+      const paths = searchPaths?.length ? searchPaths : [currentPath];
+      for (const dir of dirs) for (const sp of paths) queue.push({ file, dir, ...(sp !== undefined ? { searchPath: sp } : {}) });
+    }
     problem ??= reach.problem;
   };
-  take(reachOfCommand(command, label, { ...start, outside: true }));
+  take(reachOfCommand(command, label, { ...start, outside: true }), start.searchPath);
   while (queue.length) {
-    const { file: script, dir } = queue.shift()!;
-    const key = `${script}\0${dir}`;
+    const { file: script, dir, searchPath } = queue.shift()!;
+    const key = `${script}\0${dir}\0${searchPath ?? ''}`;
     if (seen.has(key)) continue;
     seen.add(key);
     if (seen.size > MAX_HELPERS) {
@@ -1145,14 +1253,18 @@ function followOutside(command: string, label: string, start: FollowOptions, rea
     }
     files.add(script);
     // The script's own repo bounds what's followed as part of it, from the
-    // folder it runs in: its `./x` is there, not beside it.
-    take(reachOf(script, { ...followOptions(path.dirname(script), reads), folder: dir, outside: true, launches: start.launches, ...(start.strict ? { strict: true } : {}) }));
+    // folder it runs in: its `./x` is there, not beside it. Preserve any
+    // caller-assigned PATH across the queue boundary (Codex R2 #5).
+    const sp = searchPath ?? start.searchPath;
+    take(reachOf(script, { ...followOptions(path.dirname(script), reads), folder: dir, outside: true, launches: start.launches, ...(start.checkState && !anyCheckStateTainted ? { checkState: true } : {}), ...(sp !== undefined ? { searchPath: sp } : {}), ...(start.strict ? { strict: true } : {}) }), sp);
   }
+  if ((anyCheckStateTainted || anyShellArith) && checkStateReadProblem) problem ??= checkStateReadProblem;
+  if (start.checkState && !anyCheckStateTainted) writes.checkState = true;
   const cross = writeProblem(writes, start.top);
   if (cross?.definite) wrote ??= cross.problem;
   else if (cross) problem ??= cross.problem;
   if (wrote) problem = wrote;
-  return { files, missing, ...(problem ? { problem } : {}), ...(wrote ? { writeProblem: wrote } : {}) };
+  return { files, missing, resolvedBins, ...(problem ? { problem } : {}), ...(wrote ? { writeProblem: wrote } : {}), ...(checkStateReadProblem && !anyCheckStateTainted && !anyShellArith ? { usedCheckState: true } : {}) };
 }
 
 // What a schedule's check runs, for binding its approval to (a card, or an
@@ -1169,16 +1281,16 @@ function followOutside(command: string, label: string, start: FollowOptions, rea
 // A check no one can approve, said to whoever made it, owner included.
 export class CheckRefused extends Error {}
 
-export type CheckDigest = { hash: string; files: string[]; problem?: string; writes?: string };
+export type CheckDigest = { hash: string; legacyProblemHash?: string; files: string[]; bins?: string[]; problem?: string; writes?: string };
 // What a card was put up for (threadbear-mcp.ts, checkGuard): the digest and
 // folder as it went up, neither when they couldn't be read here.
 export type CheckCard = { hash?: string; folder?: string };
 const CHECK_TAG = 'threadbear-check-1';
 
 export function checkDigest(command: string, cwd: string, commandOnly = false): CheckDigest {
-  if (commandOnly) return { hash: sha256(Buffer.from(JSON.stringify([CHECK_TAG, command, []]))), files: [] };
+  if (commandOnly) return { hash: sha256(stringify([CHECK_TAG, command, []])), files: [] };
   const reads = new Reads();
-  const start = followOptions(cwd, reads);
+  const start = { ...followOptions(cwd, reads), checkState: true };
   const followed = followOutside(command, 'the check', start, reads);
   const files = followed.files;
   let problem = followed.problem;
@@ -1198,11 +1310,30 @@ export function checkDigest(command: string, cwd: string, commandOnly = false): 
       return [name(f), bytes ? sha256(bytes) : 'missing'];
     })
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  // Intentionally allowed user-owned executables resolved via PATH (Daybreak
+  // 209): hashed via fingerprint-cached SHA-256 so binaries don't trip
+  // MAX_READ_BYTES while any modification invalidates the check approval.
+  const binPairs = [...followed.resolvedBins]
+    .filter((b) => !files.has(b))
+    .map((b): [string, string] => [name(b), isFile(b) ? (hashFileCached(b) ?? 'missing') : 'missing'])
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const huge = [...reads.tooBig][0];
   if (huge) problem ??= `the check reaches ${huge}, over ${MAX_READ_BYTES / 1024 / 1024} MB, more than patch trust reads.`;
   // Whether it stopped, not its wording: the bytes say what changed, and a
   // reworded message shouldn't hold every such check.
-  return { hash: sha256(Buffer.from(JSON.stringify([CHECK_TAG, command, pairs, Boolean(problem)]))), files: pairs.map(([f]) => f), ...(problem ? { problem } : {}), ...(followed.writeProblem ? { writes: followed.writeProblem } : {}) };
+  const payload = binPairs.length ? [CHECK_TAG, command, pairs, Boolean(problem), binPairs] : [CHECK_TAG, command, pairs, Boolean(problem)];
+  const legacyProblemHash =
+    !problem && followed.usedCheckState
+      ? sha256(stringify(binPairs.length ? [CHECK_TAG, command, pairs, true, binPairs] : [CHECK_TAG, command, pairs, true]))
+      : undefined;
+  return {
+    hash: sha256(stringify(payload)),
+    ...(legacyProblemHash ? { legacyProblemHash } : {}),
+    files: pairs.map(([f]) => f),
+    ...(binPairs.length ? { bins: binPairs.map(([f]) => f) } : {}),
+    ...(problem ? { problem } : {}),
+    ...(followed.writeProblem ? { writes: followed.writeProblem } : {}),
+  };
 }
 
 // Why a check a thread that asks first wants approved on a card can't be,
@@ -1216,7 +1347,7 @@ export function checkDigest(command: string, cwd: string, commandOnly = false): 
 export function checkCardProblem(command: string, cwd: string): string | undefined {
   const reads = new Reads();
   const start = followOptions(cwd, reads);
-  return followOutside(command, 'the check', { ...start, strict: true }, reads).problem ?? checkDigest(command, cwd).problem;
+  return followOutside(command, 'the check', { ...start, strict: true, checkState: true }, reads).problem ?? checkDigest(command, cwd).problem;
 }
 
 // Every file a schedule's check reaches from `cwd`, as checkDigest follows
@@ -1230,9 +1361,9 @@ export function checkCardProblem(command: string, cwd: string): string | undefin
 // after it are in `files` all the same. `top`: the repo it runs in.
 export function checkReach(command: string, cwd: string): { files: string[]; problem?: string; top: string } {
   const reads = new Reads();
-  const start = followOptions(cwd, reads);
+  const start = { ...followOptions(cwd, reads), checkState: true };
   const followed = followOutside(command, 'the check', start, reads);
-  const files = new Set([...followed.files, ...followed.missing]);
+  const files = new Set([...followed.files, ...followed.missing, ...followed.resolvedBins]);
   if (followed.problem) {
     for (const word of command.split(/[\s'"`;&|()<>=]+/)) {
       if (!word || word.length > MAX_PATH || !word.includes('/')) continue;
@@ -1251,7 +1382,7 @@ export function checkReach(command: string, cwd: string): { files: string[]; pro
 export function commandFiles(command: string, folder: string): { files: string[]; problem?: string } {
   const real = realpath(folder);
   const reach = reachOfCommand(command, 'the command', { folder: real, top: repoTop(real), scanJs: scriptScan, resolveImport: resolveHelper, namedPaths });
-  return { files: [...reach.files, ...reach.missing], ...(reach.problem ? { problem: reach.problem } : {}) };
+  return { files: [...reach.files, ...reach.missing, ...(reach.resolvedBins ?? [])], ...(reach.problem ? { problem: reach.problem } : {}) };
 }
 
 // commandFiles, and the scripts it runs outside the folder's repo too, each
@@ -1284,7 +1415,7 @@ export function liveCommandProblem(command: string, folder: string, files: strin
   const real = realpath(folder);
   const top = repoTop(real);
   const label = `\`${command.length > 80 ? command.slice(0, 80) + '...' : command}\``;
-  const opts = { folder: real, top, scanJs: scriptScan, resolveImport: resolveHelper, namedPaths };
+  const opts = { folder: real, top, scanJs: scriptScan, resolveImport: resolveHelper, namedPaths, checkPath: true };
   const allowed = allowCommand(command, label, { ...opts, live: true });
   const reach = reachOfCommand(command, label, opts);
   const reached = [...allowed.files, ...reach.files];
@@ -1292,6 +1423,9 @@ export function liveCommandProblem(command: string, folder: string, files: strin
   // whatever it's called (`node scripts/report.svg`; Muse's review, 7 Nov).
   const missed = allowed.ran.find((f) => !files.includes(f)) ?? reached.find((f) => !files.includes(f) && !PICTURES.includes(path.extname(f).toLowerCase()));
   if (missed) return `runs ${path.relative(real, missed)}, which patch trust didn't hash: write the command in the patch as plain text, so trusting the patch covers what it runs.`;
+  const home = os.homedir();
+  const missedBin = (reach.resolvedBins ?? []).find((b) => !isStandardRuntimeBinary(b, home) && !files.includes(b));
+  if (missedBin) return `runs ${missedBin}, a user-owned program on PATH which patch trust didn't hash: write the command in the patch as plain text so trusting the patch covers it.`;
   const stuck = reached.find((f) => Object.hasOwn(blocked, f) && blocked[f]);
   if (stuck) return `runs ${path.relative(real, stuck)}, and patch trust can't follow everything that runs: ${blocked[stuck]}`;
   return allowed.problem ?? reach.problem;
@@ -1299,8 +1433,15 @@ export function liveCommandProblem(command: string, folder: string, files: strin
 
 const WINDOWS_CHECK = "On Windows, for now, a schedule's check doesn't run in a repo's folder, as it would run by itself: following what it runs there still has gaps. Give the schedule a folder outside any repo, or no check.";
 
-function sha256(data: Buffer): string {
-  return crypto.createHash('sha256').update(data).digest('hex');
+// JSON's own, taken as the runner starts: a patch could put its own on
+// JSON and serialize a changed file's digest as the old one (the verify-fix
+// scan of Daybreak 220). A toJSON a patch adds to Object.prototype still
+// reaches it, as JavaScript's own objects are shared (docs/protocol/trust.md).
+const stringify = JSON.stringify;
+
+// Through trusted-fs.ts's one-shot hash, which a patch can't reach into.
+function sha256(data: Buffer | string): string {
+  return digestOf('sha256', data);
 }
 
 // The hash of a file's bytes now, or undefined when it can't be read.
@@ -1349,7 +1490,7 @@ export function folderKeyOfDir(dir: string): string {
 // trusted checkout (Gautam's scan, 6 Nov).
 function worktreeTop(dir: string): string | undefined {
   for (let d = dir; ; d = path.dirname(d)) {
-    let st: fs.Stats | undefined;
+    let st: Stats | undefined;
     try {
       st = fs.lstatSync(path.join(d, '.git'));
     } catch {

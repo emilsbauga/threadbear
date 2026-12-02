@@ -12,7 +12,7 @@ import { api } from '../../convex/_generated/api';
 import { go, threadPath } from './route';
 import { ago } from './format';
 import { MenuChoice, Pop } from './menu';
-import { wakeLine, ARCHIVE_FIRST, ARCHIVE_STEP, archived, archiveShown, build, clampWidth, hibernating, isFiltering, neighbour, NO_FILTER, passes, placeChoices, placesOf, readFolded, readOrder, readWidth, shows, SIDEBAR_DEFAULT, wakesOf, type Filter, type InboxOrder, type SectionKey } from './sections';
+import { wakeLine, ARCHIVE_FIRST, ARCHIVE_STEP, archived, archiveShown, build, clampWidth, hibernating, isFiltering, neighbour, NO_FILTER, passes, placeChoices, placesOf, readFolded, readOrder, readWidth, shows, showsWorking, SIDEBAR_DEFAULT, wakesOf, type Filter, type InboxOrder, type SectionKey } from './sections';
 import * as Icon from './icons';
 
 export type Row = NonNullable<ReturnType<typeof useQuery<typeof api.phone.threads>>>[number];
@@ -83,8 +83,8 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
   // the first one drawn has it.
   const seen = new Set<string>();
   const keep = (rows: Row[]) => rows.filter((r) => shows(r, q, filter, selected) && !seen.has(r.threadId) && seen.add(r.threadId));
-  const coordinators = keep(split.coordinators);
   const starred = keep(split.starred);
+  const coordinators = keep(split.coordinators);
   const backlog = keep(split.backlog);
   const inInbox = keep(split.inbox);
   const running = keep(split.running);
@@ -336,7 +336,7 @@ function Rows({ rows, selected, focusList }: { rows: Row[]; selected?: string; f
             {/* Its place, as on the Mac and the phone, with the last thing
                 Mike said to it on hover. While it works, what it's doing. */}
             <span className="sub" title={r.asked ? `You: ${r.asked}` : undefined}>
-              {r.working && busy(r) ? r.working : (wakeLine(r, placesOf(r), Date.now()) ?? placesOf(r).join(', '))}
+              {r.working && showsWorking(r) ? r.working : (wakeLine(r, placesOf(r), Date.now()) ?? placesOf(r).join(', '))}
             </span>
           </a>
         </li>
@@ -347,7 +347,7 @@ function Rows({ rows, selected, focusList }: { rows: Row[]; selected?: string; f
 
 // The time at the right of a row, or the status instead of it, as the Mac.
 function When({ row: r }: { row: Row }) {
-  if (busy(r) && !r.needsYou) {
+  if (showsWorking(r)) {
     return (
       <span className="when running" title="Working">
         <span className="spinner" />

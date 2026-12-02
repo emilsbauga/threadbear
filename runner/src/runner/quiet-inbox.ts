@@ -15,20 +15,32 @@ import type { Runner, ThreadState } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import type { LooseEnd } from '../protocol.ts';
 import { sentByAgent } from '../protocol.ts';
+import { turnVisualOrPinWhy } from './inbox-guess.ts';
 
 export const HELPER_ARCHIVED_NOTE = 'Archived: another thread started this one, and it finished with nothing left for you.';
 
 export const quietInboxPart = {
   // After a turn that finished for good (completeTurn's `finished`, with no
   // review of it to come). `next`: whether it suggested follow-ups, which
-  // are Mike's to tick or leave.
+  // are Mike's to tick or leave. Its callers don't wait for it, so a throw
+  // (an archive refused, a write that failed) is logged here: uncaught, it
+  // would restart the runner.
   async settleQuietly(this: Runner, st: ThreadState, next: boolean): Promise<void> {
+    try {
+      await this.settleQuietlyNow(st, next);
+    } catch (e) {
+      this.log.warn("couldn't put a finished helper thread away", { threadId: st.rec.id, error: String(e) });
+    }
+  },
+
+  async settleQuietlyNow(this: Runner, st: ThreadState, next: boolean): Promise<void> {
     const { rec, rt } = st;
     // Cheap checks first, so a thread that can't be archived this way
     // never runs git.
     if (next || !this.helperNobodyTouched(st)) return;
     const seq = this.looseEndsCard(st);
     if (seq === undefined) return;
+    if (turnVisualOrPinWhy(this, st, seq, '')) return;
     let ends: LooseEnd[];
     try {
       // The done card's own check of this card, if it's going (looseEnds).
@@ -52,7 +64,7 @@ export const quietInboxPart = {
       rt.quietOnceChildrenDone = seq;
       return;
     }
-    if (!this.helperNobodyTouched(st)) return;
+    if (!this.helperNobodyTouched(st) || rec.panelRequest) return;
     this.emit(st, { type: 'system.note', text: HELPER_ARCHIVED_NOTE });
     this.update({ threadId: rec.id, archived: true, archivedBy: 'threadbear', noted: true });
     this.log.info('quiet inbox: archived a finished helper thread', { threadId: rec.id, startedBy: rec.startedBy?.threadId });

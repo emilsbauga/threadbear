@@ -101,6 +101,29 @@ test('a thread moves whole: its log, its queue and its Claude session carry on i
   assert.ok(s.notes.some((n) => n.method === 'thread.deleted' && (n.params as { threadId: string }).threadId === id));
 });
 
+test("a move that failed or was cancelled unfreezes the thread at once, while its note still shows", async () => {
+  const s = machine([{ id: 'claude-main', provider: 'claude', title: 'S login', email: 'alex@example.com', configDir: tmpDir() }]);
+  const id = s.runner.create({ text: 'Fix the tests', accountId: 'claude-main' }).thread.id;
+  const cli = s.adapter.last;
+  cli.init();
+  cli.text('m1:0', 'On it.');
+  cli.result('completed');
+  await tick();
+  s.runner.setMoving(id, { moveId: 'ab12cd34ef56', to: 'T1', toName: 'cloud', state: 'packing' });
+  s.runner.send(id, 'and the docs too');
+  await tick();
+  assert.equal(s.runner.threads.get(id)!.rec.queue.length, 1, 'held while it moves');
+  // Mike pressed Cancel: the note stays a minute, the thread is his again now.
+  s.runner.setMoving(id, { moveId: 'ab12cd34ef56', to: 'T1', toName: 'cloud', state: 'cancelled', note: 'Cancelled.' });
+  await tick();
+  assert.equal(s.runner.get(id).moving?.state, 'cancelled', 'the note shows');
+  assert.equal(s.runner.threads.get(id)!.rec.queue.length, 0, 'the queued message went');
+  assert.ok(s.adapter.last.sent.some((m) => m.text.includes('and the docs too')));
+  s.runner.send(id, 'and one more');
+  await tick();
+  assert.ok(s.adapter.last.sent.some((m) => m.text.includes('and one more')), 'a new message goes too');
+});
+
 test("with no transcript to carry, the next turn starts afresh with the handoff note", async () => {
   const work = tmpDir('tb-move-work-');
   const s = machine([{ id: 'claude-main', provider: 'claude', title: 'S', configDir: tmpDir() }]);
@@ -645,4 +668,28 @@ test('a move placed whole is known after a restart, and placing again after a pa
   await t.runner.placeMove(r, entries);
   assert.equal(fs.existsSync(earlier), false, "the earlier placing's transcript went");
   assert.equal((await t.runner.adoptMoved(r)).adopted, true, 'placed again, whole');
+});
+
+test('moved event logs are bounded before JSON parsing and failed staging is removed', async () => {
+  const work = tmpDir('tb-move-log-budget-');
+  const s = machine([{ id: 'claude-main', provider: 'claude', title: 'S', configDir: tmpDir() }]);
+  const t = machine([{ id: 'claude-1', provider: 'claude', title: 'T', configDir: tmpDir() }]);
+  const id = s.runner.create({ text: 'hello', accountId: 'claude-main', cwd: work }).thread.id;
+  s.adapter.last.init(); s.adapter.last.result('completed'); await tick();
+  const r = row(id, { info: (await s.runner.describeForMove(id, 0))! });
+  const plan = await t.runner.planMove(r);
+  assert.ok(!('problem' in plan));
+  if ('problem' in plan) return;
+  r.plan = plan;
+  const packed = await s.runner.packForMove(id, r);
+  for (const [data, error] of [
+    [Buffer.from('[' + '{},'.repeat(10_001) + '{}]\n'), /too complex/],
+    [Buffer.alloc(1024 * 1024 + 1, 32), /too big/],
+  ] as const) {
+    const entries = packed.entries.filter((e) => e.path !== 'thread/events.ndjson');
+    entries.push({ path: 'thread/events.ndjson', data });
+    await assert.rejects(t.runner.placeMove(r, entries), error);
+    assert.equal(fs.existsSync(path.join(t.home, 'moves', r.moveId)), false);
+    assert.equal(t.runner.threads.has(id), false);
+  }
 });

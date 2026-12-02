@@ -9,8 +9,8 @@ public enum PhoneSection: String, Sendable, CaseIterable {
 
     public var title: String {
         switch self {
-        case .coordinators: "Coordinators"
         case .starred: "Starred"
+        case .coordinators: "Coordinators"
         case .backlog: "Backlog"
         case .inbox: "Inbox"
         case .running: "Running"
@@ -21,8 +21,8 @@ public enum PhoneSection: String, Sendable, CaseIterable {
 
     public var icon: String {
         switch self {
-        case .coordinators: "folder"
         case .starred: "star"
+        case .coordinators: "folder"
         case .backlog: "tray.full"
         case .inbox: "tray"
         case .running: "bolt"
@@ -94,8 +94,8 @@ public struct SectionFolds: Sendable, Equatable {
 public struct InboxSections: Sendable, Equatable {
     /// Oldest star first, so they stay put. Hibernating ones too: the runner
     /// keeps them in the inbox list for this (backend API 27).
-    public var coordinators: [PhoneThread] = []
     public var starred: [PhoneThread] = []
+    public var coordinators: [PhoneThread] = []
     public var backlog: [PhoneThread] = []
     public var inbox: [PhoneThread] = []
     public var running: [PhoneThread] = []
@@ -123,13 +123,9 @@ public struct InboxSections: Sendable, Equatable {
             case .starred: sections.starred.append(thread)
             case .inbox: sections.inbox.append(thread)
             case .running: sections.running.append(thread)
-            case .hibernating: if !isSnoozed(thread, now: now) { sections.scheduled.append(thread) }
+            case .hibernating: if thread.wait == .scheduled || (thread.wait == nil && !isSnoozed(thread, now: now)) { sections.scheduled.append(thread) }
             case .archived: break
             }
-        }
-        sections.coordinators.sort {
-            let (a, b) = ($0.coordinatorProjectId ?? "", $1.coordinatorProjectId ?? "")
-            return a != b ? a < b : $0.threadId < $1.threadId
         }
         sections.starred.sort {
             let (a, b) = ($0.starredAt ?? .distantFuture, $1.starredAt ?? .distantFuture)
@@ -140,6 +136,10 @@ public struct InboxSections: Sendable, Equatable {
             return a != b ? a < b : newestFirst($0, $1)
         }
         sections.backlog.sort(by: newestFirst)
+        sections.coordinators.sort {
+            let (a, b) = ($0.coordinatorProjectId ?? "", $1.coordinatorProjectId ?? "")
+            return a != b ? a < b : newestFirst($0, $1)
+        }
         sections.running.sort(by: newestFirst)
         sections.scheduled.sort {
             let (a, b) = (wakes[$0.threadId]?.nextRunAt ?? .distantFuture, wakes[$1.threadId]?.nextRunAt ?? .distantFuture)
@@ -180,10 +180,10 @@ public struct InboxSections: Sendable, Equatable {
     /// agent put away to wait on its own work (other threads, landing, an
     /// app restart) is under Running though it's snoozed.
     public static func section(_ thread: PhoneThread, now: Date, wakes: [String: PhoneSchedule] = [:]) -> PhoneSection {
+        if thread.archivedAt == nil && thread.wait != .archived && thread.coordinatorProjectId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false { return .coordinators }
         if thread.archivedAt == nil && (thread.backlog != nil || thread.backlogged == true) { return .backlog }
         guard let state = thread.wait else { return legacySection(thread, now: now, wakes: wakes) }
         if state == .archived || thread.archivedAt != nil { return .archived }
-        if thread.coordinatorProjectId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false { return .coordinators }
         if thread.starredAt != nil { return .starred }
         return state.section
     }
@@ -199,8 +199,11 @@ public struct InboxSections: Sendable, Equatable {
     /// takes a starred thread from all of these, whatever it's doing.
     public static func legacySection(_ thread: PhoneThread, now: Date, wakes: [String: PhoneSchedule] = [:]) -> PhoneSection {
         if thread.archivedAt != nil { return .archived }
-        if thread.coordinatorProjectId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false { return .coordinators }
         if thread.starredAt != nil { return .starred }
+        return legacyUnpinnedSection(thread, now: now, wakes: wakes)
+    }
+
+    private static func legacyUnpinnedSection(_ thread: PhoneThread, now: Date, wakes: [String: PhoneSchedule]) -> PhoneSection {
         if isSnoozed(thread, now: now) { return .hibernating }
         // A question or approval goes in the inbox even while background
         // work runs: the thread is stuck until he answers. So does a
@@ -244,6 +247,16 @@ public struct InboxSections: Sendable, Equatable {
         thread.pendingApproval != nil || thread.status == .waiting
     }
 
+    /// Whether opening or viewing this thread has unread or attention state that
+    /// `markSeen` can clear. Approvals (`needsAnswer` / `.card`) wait on an
+    /// answer, and already-read design reviews (`reviewWaiting` / `.review`)
+    /// keep `needsYou` true until answered so they must not send `markSeen`
+    /// again once read unless a "Woke up" mark (`woke`) is still showing.
+    public static func shouldMarkSeen(_ thread: PhoneThread) -> Bool {
+        guard !needsAnswer(thread), thread.wait != .card else { return false }
+        return thread.unread || thread.woke != nil || (thread.needsYou && !thread.reviewWaiting && thread.wait != .review)
+    }
+
     /// A hibernating row's "Until \"Convex I/O\" finishes", put first on
     /// its second line; nil while it's awake or waits only for a time.
     public static func wakeLine(_ thread: PhoneThread, now: Date) -> String? {
@@ -268,6 +281,47 @@ public struct InboxSections: Sendable, Equatable {
     }
 
     public var isEmpty: Bool { coordinators.isEmpty && starred.isEmpty && backlog.isEmpty && inbox.isEmpty && running.isEmpty && scheduled.isEmpty }
+}
+
+/// Decides whether the next live thread snapshot should send `markSeen`: once
+/// per unread/attention episode, never looping when `needsYou` stays true
+/// after `markSeen` (for example a pending design review or a coordinator's
+/// prior review), while still marking new unread replies on sticky-`needsYou`
+/// threads.
+public struct MarkSeenGate: Sendable, Equatable {
+    private var sentUnread = false
+    private var sentWoke = false
+    private var sentNeedsYou = false
+    public init() {}
+
+    public mutating func shouldSend(for thread: PhoneThread?) -> Bool {
+        guard let thread, !InboxSections.needsAnswer(thread), thread.wait != .card else {
+            sentUnread = false
+            sentWoke = false
+            sentNeedsYou = false
+            return false
+        }
+        let wantsUnread = thread.unread
+        let wantsWoke = thread.woke != nil
+        let wantsNeedsYou = thread.needsYou && !thread.reviewWaiting && thread.wait != .review
+        var send = false
+        if wantsUnread {
+            if !sentUnread { send = true; sentUnread = true }
+        } else {
+            sentUnread = false
+        }
+        if wantsWoke {
+            if !sentWoke { send = true; sentWoke = true }
+        } else {
+            sentWoke = false
+        }
+        if wantsNeedsYou {
+            if !sentNeedsYou { send = true; sentNeedsYou = true }
+        } else {
+            sentNeedsYou = false
+        }
+        return send
+    }
 }
 
 /// The search at the top of the inbox, as the Mac sidebar's

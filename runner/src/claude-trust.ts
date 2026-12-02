@@ -16,16 +16,17 @@
 //
 // Trust itself is kept with the patches' (patch-trust.ts), per folder,
 // under the same folder key, so a worktree counts as its main checkout.
-import crypto from 'node:crypto';
-import fs from 'node:fs';
+import fs, { digestOf } from './trusted-fs.ts';
+import type { Dirent } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { followOptions } from './module-scan.ts';
 import type { PermissionMode } from './protocol.ts';
 import { untrustedGitSync } from './safe-git.ts';
-import { dirKey, looksRunnable, reachOf, reachOfCommand, Reads, trustedProgramDirs } from './script-trust.ts';
+import { dirKey, hashFileCached, inspectPathEntry, isStandardRuntimeBinary, looksRunnable, reachOf, reachOfCommand, Reads, trustedProgramDirs } from './script-trust.ts';
 import { allowCommand } from './shell-allowlist.ts';
 import { IS_WINDOWS, realPath } from './platform.ts';
+import { recording } from './look-record.ts';
 
 // The id the folder's entry has in a thread's `patches`.
 export const CLAUDE_PATCH_ID = 'claude-settings';
@@ -131,6 +132,9 @@ export type ClaudeCommands = {
   files: string[];
   // Files the commands reach, inside the repo (absolute), hashed too.
   named: string[];
+  // User-owned PATH executables resolved by commands/hooks (outside standard
+  // runtime binaries), hashed and guarded against Ask/Auto edits (Codex #5).
+  bins?: string[];
   hash: string;
   // Each of those files by the hash of the bytes the hash was made from,
   // so an agent's edit can be matched to exactly what it wrote.
@@ -214,14 +218,20 @@ function commandsOf(cwd: string, home: string, opts: ClaudeOptions, findMarkdown
   }
   // Nothing found, unless the look for nested skills couldn't finish:
   // then what it missed can't be vouched for either.
-  if (!files.length) return incomplete ? { files: [], named: [], hash: sha256(Buffer.from(incomplete)), read: {}, incomplete } : undefined;
+  if (!files.length) return incomplete ? { files: [], named: [], hash: sha256(incomplete), read: {}, incomplete } : undefined;
   if (grants) incomplete ??= threadbearGrant(parts);
   const follow = reachedFiles(parts, dir, files);
   incomplete ??= follow.problem;
   // Relative to the folder, so a worktree and its main checkout agree.
   const real = realpath(dir);
-  const lines = follow.files
-    .map((f) => {
+  // Compiled standard JS runtimes in well-known runtime install folders
+  // (isStandardRuntimeBinary) aren't hashed into Claude's trust digest so
+  // existing hook hashes stay stable and trustClaudeEdit still recognises
+  // repo-only edits; any other user-owned executable (including shell script
+  // wrappers or `~/.local/bin/node`, Codex #6) IS hashed and guarded.
+  const bins = follow.resolvedBins.filter((f) => !isStandardRuntimeBinary(f, home));
+  const lines = [
+    ...follow.files.map((f) => {
       const h = sha256(readOr(f));
       shas[shown(f, real, dir)] ??= h;
       // A path with a space, a newline, a quote or a backslash in it goes
@@ -229,19 +239,24 @@ function commandsOf(cwd: string, home: string, opts: ClaudeOptions, findMarkdown
       // each line still reads only one way; plain ones as they always did.
       const rel = path.relative(real, f);
       return `${/^[^\s"\\]+$/.test(rel) ? rel : JSON.stringify(rel)} ${h}`;
-    })
-    .sort();
+    }),
+    ...bins.map((f) => {
+      const h = hashFileCached(f) ?? 'missing';
+      return `bin:${/^[^\s"\\]+$/.test(f) ? f : JSON.stringify(f)} ${h}`;
+    }),
+  ].sort();
   // Joined with newlines, and still only one way to read it: stableJson
   // escapes every newline, and each line is a path with no space or
   // newline (or one as JSON), a space and 64 hex. (Patch trust's version 2
   // joined paths that could hold newlines, and was fooled: Gautam's scan,
   // 6 Nov. Moving this to its JSON form too would ask about every
   // folder's Claude settings again for nothing.)
-  const hash = sha256(Buffer.from(['threadbear-claude-1', stableJson(parts), ...lines].join('\n')));
+  const hash = sha256(['threadbear-claude-1', stableJson(parts), ...lines].join('\n'));
   const words = grants ? grantWords(parts) : [];
   return {
     files,
     named: follow.files.map((f) => shown(f, real, dir)),
+    ...(bins.length ? { bins } : {}),
     hash,
     read: shas,
     ...(words.length ? { grants: words } : {}),
@@ -366,7 +381,7 @@ function walkMarkdown(root: string): string[] {
   for (let seen = 0; queue.length; seen++) {
     if (seen >= MAX_WALK) throw new TooBig(root);
     const d = queue.shift()!;
-    let entries: fs.Dirent[];
+    let entries: Dirent[];
     try {
       entries = fs.readdirSync(d, { withFileTypes: true });
     } catch {
@@ -399,11 +414,17 @@ function nestedSkills(dir: string, depth = 0): { files: string[]; problem?: stri
     try {
       // Not plain git: the folder's own .git/config could name an fsmonitor
       // program, and this runs before the folder is trusted.
-      return untrustedGitSync(dir, args);
+      const out = untrustedGitSync(dir, args);
+      recording?.git.push({ dir, args, ok: true });
+      return out;
     } catch {
+      recording?.git.push({ dir, args, ok: false });
       return undefined;
     }
   };
+  // A look taken ahead (look-ahead.ts) can't see what git reads, so it
+  // looks at what's on disk first: the listing only ever picks from that.
+  const disk = recording && depth === 0 ? onDisk(dir) : undefined;
   // One listing of the tracked files (with their modes) and the untracked
   // ones, each line tagged with which it is (`-t`: `?` untracked, a letter
   // for tracked), and the skill files picked from it here. It was three
@@ -433,6 +454,10 @@ function nestedSkills(dir: string, depth = 0): { files: string[]; problem?: stri
       else if (m[1] === '120000') links.add(path.join(dir, m[2]));
       if (isSkillFile(m[2])) listed.add(m[2]);
     }
+    if (recording && disk) {
+      if (disk.why) recording.refuse(disk.why);
+      else if ([...disk.skills].some((f) => !listed.has(f)) || [...disk.links].some((f) => !links.has(path.join(dir, f)))) recording.refuse("a skill file or link on disk isn't in git's listing, and a change to what git ignores could bring it in");
+    }
     const files = [...listed].map((f) => path.join(dir, f)).filter(isFile);
     for (const l of links) {
       if (!isLink(l) || !isDir(l)) continue;
@@ -460,8 +485,215 @@ function nestedSkills(dir: string, depth = 0): { files: string[]; problem?: stri
   // (through a link into a repo), or as git itself says (a repo shaped
   // like a bare one, with no .git); either is enough.
   if (inCheckout(realpath(dir)) || git('rev-parse', '--is-inside-work-tree') !== undefined) return { files: [], problem: "git couldn't list the folder's files, so Threadbear can't tell which skills Claude would load." };
-  // Not a git checkout: look through the folders.
+  // Not a git checkout: look through the folders. Taken ahead, only while
+  // no folder above could be a repository git finds by itself (one shaped
+  // like a bare one has a HEAD): then git's failing isn't a passing fault.
+  if (recording) {
+    for (let d = realpath(dir); ; d = path.dirname(d)) {
+      if (fs.existsSync(path.join(d, 'HEAD'))) recording.refuse(`${d} has a HEAD, so git may find a repository there`);
+      if (path.dirname(d) === d) break;
+    }
+  }
   return walkForSkills(dir, false);
+}
+
+// Why a git index (formats 2 to 4, SHA-1) is one a look taken ahead
+// doesn't follow, if it is: a split index (`link`), a sparse one
+// (`sdir`), one with a directory entry, or one this can't read through
+// to its checksum.
+export function indexOddity(b: Buffer): string | undefined {
+  if (b.length < 12 || b.toString('latin1', 0, 4) !== 'DIRC') return "isn't one this can read";
+  const version = b.readUInt32BE(4);
+  if (version < 2 || version > 4) return `is version ${version}`;
+  const count = b.readUInt32BE(8);
+  let at = 12;
+  for (let i = 0; i < count; i++) {
+    if (at + 62 > b.length) return 'is cut short';
+    const mode = b.readUInt32BE(at + 24);
+    if ((mode & 0o170000) === 0o040000) return 'has a directory entry';
+    const flags = b.readUInt16BE(at + 60);
+    let p = at + 62 + (flags & 0x4000 ? 2 : 0);
+    if (version === 4) {
+      // A varint (how much of the previous name to drop), then the rest of
+      // the name, NUL-ended.
+      for (let k = 0; ; k++) {
+        if (p >= b.length || k > 8) return 'is cut short';
+        if (!(b[p++] & 0x80)) break;
+      }
+      const end = b.indexOf(0, p);
+      if (end < 0) return 'is cut short';
+      at = end + 1;
+    } else {
+      const end = b.indexOf(0, p);
+      if (end < 0) return 'is cut short';
+      // Padded with NULs to a multiple of eight from the entry's start.
+      at = at + Math.ceil((end + 1 - at) / 8) * 8;
+    }
+  }
+  // Extensions, each a four-byte name and size, then a SHA-1 checksum (a
+  // SHA-256 repository isn't taken: onDisk), ending exactly there.
+  const end = b.length - 20;
+  while (at + 8 <= end) {
+    const name = b.toString('latin1', at, at + 4);
+    const size = b.readUInt32BE(at + 4);
+    if (name === 'link' || name === 'sdir') return name === 'link' ? 'is split' : 'is sparse';
+    at += 8 + size;
+  }
+  return at === end ? undefined : "doesn't end where it should";
+}
+
+// At most this many folders are looked through for a look taken ahead.
+const MAX_AHEAD_DIRS = 1000;
+
+// For a look taken ahead, in a checkout: the skill files and links on disk
+// under `dir`, every folder but .git's (ignored ones too), each folder
+// read through fs so its times are recorded before its entries are. If
+// every one is in git's listing, nothing git reads (its config, what it
+// ignores, its index) can add a file to what the look found without a
+// folder here changing: a new file changes its folder's times. Stated
+// first: where git finds the repository, and its HEAD, index and config,
+// so a change there looks again too, as git may answer differently.
+function onDisk(dir: string): { skills: Set<string>; links: Set<string>; why?: string } {
+  const skills = new Set<string>();
+  const links = new Set<string>();
+  let found = false;
+  for (let d = realpath(dir); ; d = path.dirname(d)) {
+    // What git ignores here applies below: noted, so an edit looks again.
+    fs.existsSync(path.join(d, '.gitignore'));
+    const dotGit = path.join(d, '.git');
+    // Git takes a folder shaped like a bare repository (a HEAD in it) on
+    // its way up too, after a .git there: noted, so one made later shows.
+    if (!fs.existsSync(dotGit) && fs.existsSync(path.join(d, 'HEAD'))) return { skills, links, why: `${d} has a HEAD, so git may take it for a repository` };
+    if (fs.existsSync(dotGit)) {
+      found = true;
+      // A worktree's or submodule's .git is a file naming its git folder,
+      // and a worktree's git folder names its common one. Read only when
+      // there's one way to read it (no spaces around it, which git keeps,
+      // and no going into a folder and back out, which git does through
+      // links; leading `..`s, a worktree's `../..`, are fine), from the
+      // real folder it's in.
+      const named = (from: string, text: string, prefix: string): string | undefined => {
+        const line = text.replace(/\n$/, '');
+        if (!line.startsWith(prefix) || line.includes('\n')) return undefined;
+        const v = line.slice(prefix.length);
+        if (!v || v !== v.trim() || /(^|\/)(?!\.\.(\/|$))[^/]+\/(.*\/)?\.\.(\/|$)/.test(v)) return undefined;
+        return path.resolve(realpath(from), v);
+      };
+      let gitDir: string | undefined = dotGit;
+      if (!isDir(dotGit)) {
+        try {
+          gitDir = named(d, fs.readFileSync(dotGit, 'utf8'), 'gitdir: ');
+        } catch {
+          gitDir = undefined;
+        }
+      }
+      if (!gitDir) return { skills, links, why: `${dotGit} names its git folder in a way a look taken ahead doesn't follow` };
+      let common: string | undefined = gitDir;
+      if (fs.existsSync(path.join(gitDir, 'commondir'))) {
+        try {
+          common = named(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8'), '');
+        } catch {
+          common = undefined;
+        }
+      }
+      if (!common) return { skills, links, why: `${gitDir} names its common folder in a way a look taken ahead doesn't follow` };
+      // Only a git folder git itself would take (a HEAD naming a branch or
+      // a commit, objects and refs): one it wouldn't, it looks past, to a
+      // repository further up that isn't followed here.
+      let head = '';
+      try {
+        head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8');
+      } catch {
+        // No HEAD: not taken, below.
+      }
+      if (!/^(ref: refs\/\S+|[0-9a-f]{40}|[0-9a-f]{64})\s*$/.test(head) || !isDir(path.join(common, 'objects')) || !isDir(path.join(common, 'refs'))) return { skills, links, why: `${dotGit} isn't a git folder git would take, so it may look past it` };
+      // Both folders' own entries: a file made, renamed or removed there (a
+      // lock renamed over the index or config, config.worktree, objects)
+      // shows. A split index's shared part is a file of its own, not
+      // followed here.
+      for (const g of new Set([gitDir, common])) {
+        let entries: string[] = [];
+        try {
+          entries = fs.readdirSync(g);
+        } catch {
+          // Unreadable: git fails there too, and its stat is noted.
+        }
+        if (entries.some((f) => f.toLowerCase().startsWith('sharedindex.'))) return { skills, links, why: `${g} has a split index` };
+      }
+      fs.existsSync(path.join(gitDir, 'config.worktree'));
+      // The index itself, read for what it is: a split or sparse one reads
+      // more than itself (a shared index, tree objects), whatever the
+      // config now says.
+      let index: Buffer | undefined;
+      try {
+        index = fs.readFileSync(path.join(gitDir, 'index'));
+      } catch {
+        // None (a repository with nothing added) or unreadable, noted.
+      }
+      const odd = index && indexOddity(index);
+      if (odd) return { skills, links, why: `${gitDir}'s index ${odd}, which a look taken ahead doesn't follow` };
+      // The config git reads there, each file noted, so an edit git would
+      // fail on looks again; one that brings in more (an include), or makes
+      // the listing read elsewhere (a sparse or split index, a partial
+      // clone, another work tree), isn't followed here.
+      for (const config of new Set([path.join(gitDir, 'config'), path.join(common, 'config'), path.join(gitDir, 'config.worktree')])) {
+        let text: string;
+        try {
+          text = fs.readFileSync(config, 'utf8');
+        } catch {
+          continue;
+        }
+        const odd = /\b(include|includeif|sparse|sparsecheckout|splitindex|partialclone|promisor|excludesfile|refstorage|reftable|objectformat)\b|\bworktree\s*=/i.exec(text);
+        if (odd) return { skills, links, why: `${config} sets ${odd[0]}, which a look taken ahead doesn't follow` };
+      }
+      fs.existsSync(path.join(common, 'info', 'exclude'));
+      break;
+    }
+    if (path.dirname(d) === d) break;
+  }
+  // Not a checkout by its .git (git may still find a bare-shaped one): no
+  // walk, and a listing that works anyway isn't one this can follow.
+  if (!found) return { skills, links, why: "git found a repository with no .git folder or file, which a look taken ahead doesn't follow" };
+  const queue = [''];
+  for (let seen = 0; queue.length; seen++) {
+    if (seen >= MAX_AHEAD_DIRS) return { skills, links, why: `the folder has more than ${MAX_AHEAD_DIRS} folders, more than a look taken ahead goes through` };
+    const rel = queue.shift()!;
+    let entries: Dirent[];
+    try {
+      entries = fs.readdirSync(path.join(dir, rel), { withFileTypes: true });
+    } catch {
+      return { skills, links, why: `${path.join(dir, rel)} couldn't be read` };
+    }
+    for (const e of entries) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      // Without case: a Mac's disk opens .GIT for .git, as git does.
+      const lower = e.name.toLowerCase();
+      if (lower === '.git') {
+        // The folder's own .git, by that name only; another spelling at the
+        // top is one thing to git on a Mac's disk and another on Linux's.
+        if (!rel && e.name === '.git') continue;
+        if (!rel) return { skills, links, why: `${path.join(dir, e.name)} is spelled unlike .git` };
+        // A repository of its own inside, which git doesn't list into.
+        return { skills, links, why: `${path.join(dir, rel)} is a repository of its own` };
+      }
+      // An ignore file: noted, as an edit to it changes what git lists
+      // (all of it can't be more than what's on disk, but enough could be
+      // more than git's listing has room for, which fails a fresh look).
+      if (lower === '.gitignore') fs.existsSync(path.join(dir, r));
+      if (e.isSymbolicLink()) links.add(r);
+      else if (e.isDirectory()) {
+        queue.push(r);
+        continue;
+      } else if (!e.isFile() && !e.isFIFO() && !e.isSocket() && !e.isBlockDevice() && !e.isCharacterDevice()) {
+        // Node lstats an entry the filesystem doesn't type (XFS without
+        // ftype), so this shouldn't be; one it still can't tell could be
+        // a folder not gone through.
+        return { skills, links, why: `couldn't tell what ${path.join(dir, r)} is` };
+      }
+      if (isSkillFile(r)) skills.add(r);
+    }
+  }
+  return { skills, links };
 }
 
 // Whether `dir` or a folder above it has a .git (a folder, or a file for a
@@ -491,7 +723,7 @@ function walkForSkills(root: string, self: boolean): { files: string[]; problem?
     const real = realpath(d);
     if (seenDirs.has(real)) continue;
     seenDirs.add(real);
-    let entries: fs.Dirent[];
+    let entries: Dirent[];
     try {
       entries = fs.readdirSync(d, { withFileTypes: true });
     } catch {
@@ -572,7 +804,7 @@ export function frontmatter(text: string): string | undefined {
 // (`python -m x`, a command in a variable), or names a folder in an
 // environment variable (`PATH=./bin`): a stored hash can't vouch for what
 // that would run.
-function reachedFiles(parts: Record<string, unknown>, dir: string, sources: string[]): { files: string[]; problem?: string } {
+function reachedFiles(parts: Record<string, unknown>, dir: string, sources: string[]): { files: string[]; resolvedBins: string[]; problem?: string } {
   const reads = new Reads();
   const base = followOptions(dir, reads);
   // The repo's top bounds what's the repo's to change, and so hashed. An
@@ -599,20 +831,23 @@ function reachedFiles(parts: Record<string, unknown>, dir: string, sources: stri
   const opts = { ...base, top, resolveImport, strict: true };
   const real = opts.folder;
   const out = new Set<string>();
+  const resolvedBins = new Set<string>();
   const vars = { CLAUDE_PROJECT_DIR: real };
-  const take = (files: string[], why?: string, label?: string) => {
+  const take = (files: string[], why?: string, label?: string, bins?: string[]) => {
     for (const f of files) if (isInside(f, opts.top)) out.add(f);
+    for (const b of bins ?? []) resolvedBins.add(b);
     if (why) problem ??= `${label ? `${label} ` : ''}${why}`;
   };
   // Each held to the short list of shell (shell-allowlist.ts), as a live
   // patch command is, and followed by the pattern follower too for the
   // files it reaches: both must pass.
-  const command = (cmd: string, label: string) => {
+  const command = (cmd: string, label: string, searchPath?: string) => {
     const shown = `\`${cmd.length > 120 ? `${cmd.slice(0, 120)}...` : cmd}\``;
-    const a = allowCommand(cmd, label, opts, vars);
-    const r = reachOfCommand(cmd, label, opts, vars);
+    const callOpts = searchPath !== undefined ? { ...opts, searchPath } : opts;
+    const a = allowCommand(cmd, label, callOpts, vars);
+    const r = reachOfCommand(cmd, label, callOpts, vars);
     const why = a.problem ?? r.problem;
-    take([...a.files, ...r.files], why && (why.startsWith(label) ? `${label} (${shown})${why.slice(label.length)}` : `${label} (${shown}) ${why}`));
+    take([...a.files, ...r.files], why && (why.startsWith(label) ? `${label} (${shown})${why.slice(label.length)}` : `${label} (${shown}) ${why}`), undefined, r.resolvedBins);
   };
   const word = (raw: string, inEnv: boolean) => {
     if (!raw || raw.startsWith('~')) return;
@@ -643,7 +878,7 @@ function reachedFiles(parts: Record<string, unknown>, dir: string, sources: stri
     if (looksRunnable(t)) {
       // By the path as named, as a shell's $0 is (script-trust.ts).
       const r = reachOf(target, opts);
-      take(r.files, r.problem, path.relative(real, t));
+      take(r.files, r.problem, path.relative(real, t), r.resolvedBins);
     }
   };
   const words = (s: string, inEnv: boolean) => {
@@ -671,10 +906,28 @@ function reachedFiles(parts: Record<string, unknown>, dir: string, sources: stri
   // any case (Path) and the list is split by `;`.
   const envPath = (name: string | undefined, value: string, rel: string) => {
     if (name === undefined || (IS_WINDOWS ? name.toUpperCase() : name) !== 'PATH') return;
-    const dirs = trustedProgramDirs(os.homedir(), opts.top);
-    const odd = value.split(path.delimiter).find((e) => !path.isAbsolute(e) || !dirs.has(dirKey(e)));
-    if (odd !== undefined) problem ??= `${rel} puts \`${odd || 'the current folder'}\` on PATH, which isn't a folder programs are installed in (the system's, Homebrew's, ~/.local/bin and the like), so a hook's program could be slipped in there.`;
+    const home = os.homedir();
+    const dirs = trustedProgramDirs(home, opts.top);
+    for (const e of value.split(path.delimiter)) {
+      const check = inspectPathEntry(e, { home, top: opts.top, strict: true });
+      if (!check.ok || !dirs.has(dirKey(check.dir))) {
+        problem ??= `${rel} puts \`${e || 'the current folder'}\` on PATH, which isn't a folder programs are installed in (the system's, Homebrew's, ~/.local/bin and the like), so a hook's program could be slipped in there.`;
+        return;
+      }
+    }
   };
+  // Claude merges `env` across `.claude/settings.json` and
+  // `.claude/settings.local.json` (later wins), so compute the merged PATH
+  // first and apply it to hooks and commands in every settings/frontmatter
+  // source (Codex review #4).
+  let mergedEnvPath: string | undefined;
+  for (const rel of SETTINGS_FILES) {
+    const part = parts[rel];
+    if (!isObject(part) || !isObject(part.env)) continue;
+    for (const [k, v] of Object.entries(part.env)) {
+      if (typeof v === 'string' && (IS_WINDOWS ? k.toUpperCase() : k) === 'PATH') mergedEnvPath = v;
+    }
+  }
   for (const [rel, part] of Object.entries(parts)) {
     if (!isObject(part)) continue;
     // Every string, for the files it names.
@@ -689,10 +942,10 @@ function reachedFiles(parts: Record<string, unknown>, dir: string, sources: stri
     walkStrings(part, (s, keys) => {
       const key = keys[keys.length - 1];
       const top = keys[0];
-      if (key === 'command' && keys.includes('hooks')) command(s, `A hook in ${rel}`);
-      else if (key === 'command' && (top === 'statusLine' || top === 'subagentStatusLine' || top === 'fileSuggestion')) command(s, `${top} in ${rel}`);
-      else if (keys.length === 1 && COMMAND_KEYS.includes(top as (typeof COMMAND_KEYS)[number]) && top.match(/Helper|Export|Refresh/)) command(s, `${top} in ${rel}`);
-      else if (key === 'headersHelper') command(s, `A headersHelper in ${rel}`);
+      if (key === 'command' && keys.includes('hooks')) command(s, `A hook in ${rel}`, mergedEnvPath);
+      else if (key === 'command' && (top === 'statusLine' || top === 'subagentStatusLine' || top === 'fileSuggestion')) command(s, `${top} in ${rel}`, mergedEnvPath);
+      else if (keys.length === 1 && COMMAND_KEYS.includes(top as (typeof COMMAND_KEYS)[number]) && top.match(/Helper|Export|Refresh/)) command(s, `${top} in ${rel}`, mergedEnvPath);
+      else if (key === 'headersHelper') command(s, `A headersHelper in ${rel}`, mergedEnvPath);
     });
     if (isObject(part.mcpServers)) {
       for (const [name, s] of Object.entries(part.mcpServers)) {
@@ -701,7 +954,13 @@ function reachedFiles(parts: Record<string, unknown>, dir: string, sources: stri
         // Its files are followed from the folder; one that starts somewhere
         // else would load others of the same names.
         if (s.cwd !== undefined) problem ??= `MCP server ${name} in ${rel} sets its own cwd, so Threadbear can't tell which files its command and args name.`;
-        command([s.command, ...args].map(shellQuote).join(' '), `MCP server ${name} in ${rel}`);
+        let serverPath = mergedEnvPath;
+        if (isObject(s.env)) {
+          for (const [k, v] of Object.entries(s.env)) {
+            if (typeof v === 'string' && (IS_WINDOWS ? k.toUpperCase() : k) === 'PATH') serverPath = v;
+          }
+        }
+        command([s.command, ...args].map(shellQuote).join(' '), `MCP server ${name} in ${rel}`, serverPath);
       }
     }
     if (isObject(part.frontmatter)) {
@@ -709,17 +968,21 @@ function reachedFiles(parts: Record<string, unknown>, dir: string, sources: stri
         const name = key.toLowerCase().replace(/[-_]/g, '');
         if (typeof block !== 'string' || !FRONTMATTER_RUNS.has(name)) continue;
         // An MCP server's command runs with its args, not through a shell.
-        const cmds = name === 'mcpservers' ? yamlServers(block) : yamlCommands(block);
-        if (name === 'mcpservers' && /^\s*cwd\s*:/m.test(block)) problem ??= `${rel} has an MCP server that sets its own cwd, so Threadbear can't tell which files its command and args name.`;
-        if (!cmds) problem ??= `${rel} has ${key} whose commands Threadbear can't read: write each as \`command: ...\` on its own line${name === 'mcpservers' ? ', and its args as a plain list' : ''}.`;
-        for (const c of cmds ?? []) command(c, `A ${key} command in ${rel}`);
-        // An MCP server's env, as a settings file's.
         if (name === 'mcpservers') {
+          const servers = yamlServers(block);
+          if (/^\s*cwd\s*:/m.test(block)) problem ??= `${rel} has an MCP server that sets its own cwd, so Threadbear can't tell which files its command and args name.`;
+          if (!servers) problem ??= `${rel} has ${key} whose commands Threadbear can't read: write each as \`command: ...\` on its own line, and its args as a plain list.`;
           for (const [k, v] of yamlEnvBlocks(block)) {
             words(v, true);
             envPath(k, v, rel);
             if (STARTUP_VARS.has(k) && !path.isAbsolute(v.replace(/\$\{?CLAUDE_PROJECT_DIR\}?/g, real))) problem ??= `${rel} sets ${k} to \`${v}\`, a file a shell reads from wherever it starts, so Threadbear can't tell which one it is.`;
           }
+          // Pair each MCP server with its own env.PATH (Codex R2 #6).
+          for (const s of servers ?? []) command(s.command, `A ${key} command in ${rel}`, s.envPath ?? mergedEnvPath);
+        } else {
+          const cmds = yamlCommands(block);
+          if (!cmds) problem ??= `${rel} has ${key} whose commands Threadbear can't read: write each as \`command: ...\` on its own line.`;
+          for (const c of cmds ?? []) command(c, `A ${key} command in ${rel}`, mergedEnvPath);
         }
       }
     }
@@ -732,9 +995,9 @@ function reachedFiles(parts: Record<string, unknown>, dir: string, sources: stri
         ? `${rel} has frontmatter Threadbear can't read key by key (a flow mapping, a quoted key, an anchor or alias). Write it as plain YAML, one key to a line.`
         : `${rel} isn't plain JSON, so Threadbear can't tell what it would run.`;
     }
-    if (out.size > MAX_NAMED) return { files: [...out], problem: `its commands reach more than ${MAX_NAMED} files, more than Threadbear hashes.` };
+    if (out.size > MAX_NAMED) return { files: [...out], resolvedBins: [...resolvedBins], problem: `its commands reach more than ${MAX_NAMED} files, more than Threadbear hashes.` };
   }
-  return { files: [...out].sort(), ...(problem ? { problem } : {}) };
+  return { files: [...out].sort(), resolvedBins: [...resolvedBins].sort(), ...(problem ? { problem } : {}) };
 }
 
 // The `command:` values in a frontmatter block (hooks, or an agent's MCP
@@ -854,7 +1117,7 @@ function yamlCommands(block: string): string[] | undefined {
 // `command:` with the `args:` beside it (a one-line `[a, b]` list or `- a`
 // lines), as a shell would be handed them. Undefined when either can't be
 // read line by line.
-function yamlServers(block: string): string[] | undefined {
+function yamlServers(block: string): { command: string; envPath?: string }[] | undefined {
   const cmds = yamlCommands(block);
   if (!cmds) return undefined;
   const lines = block.split(/\r?\n/);
@@ -865,7 +1128,7 @@ function yamlServers(block: string): string[] | undefined {
     const m = /^(\s*-[ \t]+)/.exec(l);
     return m ? m[1].length : indent(l);
   };
-  const out: string[] = [];
+  const out: { command: string; envPath?: string }[] = [];
   let n = 0;
   for (let i = 0; i < lines.length; i++) {
     if (!/^\s*(?:-\s+)?command[ \t]*:/.test(lines[i])) continue;
@@ -884,7 +1147,11 @@ function yamlServers(block: string): string[] | undefined {
     let last = i;
     for (let j = i + 1; j < lines.length; j++) {
       const l = lines[j];
-      if (l.trim() === '' || indent(l) > col) continue;
+      if (l.trim() === '') continue;
+      if (indent(l) > col) {
+        last = j;
+        continue;
+      }
       if (keyCol(l) !== col || item(l)) break;
       last = j;
     }
@@ -907,7 +1174,11 @@ function yamlServers(block: string): string[] | undefined {
         }
       } else return undefined;
     }
-    out.push([cmds[n++], ...args].map(shellQuote).join(' '));
+    let envPath: string | undefined;
+    for (const [ek, ev] of yamlEnvBlocks(lines.slice(first, last + 1).join('\n'))) {
+      if ((IS_WINDOWS ? ek.toUpperCase() : ek) === 'PATH') envPath = ev;
+    }
+    out.push({ command: [cmds[n++], ...args].map(shellQuote).join(' '), ...(envPath !== undefined ? { envPath } : {}) });
   }
   return out;
 }
@@ -917,10 +1188,11 @@ function yamlEnvBlocks(block: string): [string, string][] {
   const lines = block.split(/\r?\n/);
   const out: [string, string][] = [];
   for (let i = 0; i < lines.length; i++) {
-    const m = /^(\s*)env[ \t]*:(.*)$/.exec(lines[i]);
+    const m = /^(\s*(?:-[ \t]+)?)env[ \t]*:(.*)$/.exec(lines[i]);
     if (!m) continue;
+    const baseIndent = m[1].length;
     if (m[2].trim()) out.push(['', m[2].trim()]);
-    for (let j = i + 1; j < lines.length && (lines[j].trim() === '' || lines[j].search(/\S/) > m[1].length); j++) {
+    for (let j = i + 1; j < lines.length && (lines[j].trim() === '' || lines[j].search(/\S/) > baseIndent); j++) {
       const kv = /^\s*([\w.-]+)[ \t]*:[ \t]*(.*)$/.exec(lines[j]);
       if (kv) out.push([kv[1], kv[2].trim().replace(/^"([^"\\]*)"$|^'([^']*)'$/, '$1$2')]);
       else if (lines[j].trim()) out.push(['', lines[j].trim()]);
@@ -1094,10 +1366,12 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+// JSON's own, taken as the runner starts (patch-trust.ts says why).
+const stringify = JSON.stringify;
 function stableJson(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(stableJson).join(',')}]`;
-  if (isObject(v)) return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stableJson(v[k])}`).join(',')}}`;
-  return JSON.stringify(v) ?? 'null';
+  if (isObject(v)) return `{${Object.keys(v).sort().map((k) => `${stringify(k)}:${stableJson(v[k])}`).join(',')}}`;
+  return stringify(v) ?? 'null';
 }
 
 function isFile(p: string): boolean {
@@ -1134,6 +1408,7 @@ function readOr(file: string): Buffer {
   }
 }
 
-function sha256(data: Buffer): string {
-  return crypto.createHash('sha256').update(data).digest('hex');
+// Through trusted-fs.ts's one-shot hash, which a patch can't reach into.
+function sha256(data: Buffer | string): string {
+  return digestOf('sha256', data);
 }

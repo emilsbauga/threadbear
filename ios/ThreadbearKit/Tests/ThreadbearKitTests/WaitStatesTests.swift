@@ -59,7 +59,7 @@ import Testing
             // it, Hibernating from it only when not snoozed (a schedule's),
             // else from the snoozed list, and Archived from the den.
             let built = InboxSections.build([row], now: now)
-            let lists: [(PhoneSection, [PhoneThread])] = [(.backlog, built.backlog), (.starred, built.starred), (.inbox, built.inbox),
+            let lists: [(PhoneSection, [PhoneThread])] = [(.coordinators, built.coordinators), (.backlog, built.backlog), (.starred, built.starred), (.inbox, built.inbox),
                                                           (.running, built.running), (.hibernating, built.scheduled)]
             let found = lists.filter { !$0.1.isEmpty }.map(\.0)
             switch section {

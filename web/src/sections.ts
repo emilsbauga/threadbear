@@ -81,6 +81,15 @@ export function stillWorking(r: ThreadRow): boolean {
   return state !== undefined && WAIT_SECTION[state] === 'running';
 }
 
+// Whether a sidebar or list row shows as working (spinner and its `working`
+// subtitle): matches the Running wait states when present, else falls back to
+// status/working for older runners before 23 Nov.
+export function showsWorking(r: ThreadRow): boolean {
+  const state = waitStateOf(r);
+  if (state !== undefined) return WAIT_SECTION[state] === 'running';
+  return (isBusy(r) || r.working !== undefined) && !r.needsYou && !needsAnswer(r) && !reviewWaiting(r) && !legacyWaitingOnMike(r);
+}
+
 // How much a state wants Mike, lowest first, as the runner's urgencyOf: 0
 // stuck on him (a card, a review), 1 asking him after a failed or stopped
 // turn, 2 asking him (read or not: Mike, 23 Nov) or out of usage, 3 done
@@ -197,9 +206,9 @@ export function wakesOf(schedules: ScheduleRow[]): Map<string, number> {
 // so is one put away waiting on its own work (onThreads, landing,
 // appRestart), which goes under Running though it has a snooze.
 export function build<T extends ThreadRow>(rows: T[], now: number, wakes: Map<string, number>, order: InboxOrder) {
-  const coordinators: T[] = [];
   const starred: T[] = [];
   const backlog: T[] = [];
+  const coordinators: T[] = [];
   const inbox: T[] = [];
   const running: T[] = [];
   const scheduled: T[] = [];
@@ -222,7 +231,6 @@ export function build<T extends ThreadRow>(rows: T[], now: number, wakes: Map<st
     else if (section === 'scheduled') scheduled.push(r);
   }
   // Oldest star first, so they stay put while Mike goes back and forth.
-  coordinators.sort((a, b) => a.coordinatorProjectId!.localeCompare(b.coordinatorProjectId!) || a.threadId.localeCompare(b.threadId));
   starred.sort((a, b) => a.starredAt!.localeCompare(b.starredAt!) || a.threadId.localeCompare(b.threadId));
   if (order === 'needsYou') inbox.sort((a, b) => urgency(a) - urgency(b) || newestFirst(a, b));
   // A card waiting on Mike (ask_secret, a question, a permission) goes first
@@ -230,6 +238,7 @@ export function build<T extends ThreadRow>(rows: T[], now: number, wakes: Map<st
   else if (order === 'newest') inbox.sort((a, b) => cardFirst(a, b) || newestFirst(a, b));
   else inbox.sort((a, b) => cardFirst(a, b) || newestFirst(b, a));
   running.sort(newestFirst);
+  coordinators.sort((a, b) => a.coordinatorProjectId!.localeCompare(b.coordinatorProjectId!) || a.threadId.localeCompare(b.threadId));
   return { coordinators, starred, backlog: backlog.sort(newestFirst), inbox, running, scheduled };
 }
 

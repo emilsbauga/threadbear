@@ -49,8 +49,8 @@ pub struct AwaitingApp {
     pub commit: Option<String>,
 }
 
-/// Archived by the quiet inbox for Mike's own threads (`quietlyArchived`,
-/// experiment quietInboxMine): when, and the model's one line on why he
+/// Archived by Quiet inbox for your own threads (`quietlyArchived`,
+/// `Settings.quietInbox`): when, and the model's one line on why you
 /// didn't need to see it.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct QuietlyArchived {
@@ -1002,8 +1002,8 @@ fn sections_with<'a, T: Borrow<ThreadSummary> + Clone + 'a>(
     sections
 }
 
-/// Which section a thread goes under: "coordinators", "starred", "inbox",
-/// "running", "hibernating" or "archived" (`sections_ordered`'s rules, for counting one
+/// Which section a thread goes under: "starred", "inbox", "running",
+/// "hibernating" or "archived" (`sections_ordered`'s rules, for counting one
 /// without building them all).
 pub fn section_of(t: &ThreadSummary, now_ms: i64, wakes: &HashMap<String, Wake>) -> &'static str {
     if t.is_archived() || t.wait_state() == Some("archived") {

@@ -252,6 +252,8 @@ pub(crate) struct LocalPage {
     /// here (live_pages::pane_view), not the file's own preview.
     pub live: bool,
     publication: Publication,
+    /// Its saved rows, when it has tables (page_data.rs).
+    pub data: crate::page_data::PageData,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -318,10 +320,14 @@ enum PublishAction {
 }
 
 impl LocalPage {
-    /// The digest its scripts run for, while they're allowed.
+    /// The digest its scripts run for, while they're allowed, and only with
+    /// Chromium sandboxed: they're whoever wrote the page's
+    /// (web_runtime::pages_may_run).
     pub(crate) fn scripts_for(&self) -> Option<&str> {
         match &self.scan {
-            Some((true, digest)) if self.allowed => Some(digest),
+            Some((true, digest)) if self.allowed && crate::web_runtime::pages_may_run() => {
+                Some(digest)
+            }
             _ => None,
         }
     }
@@ -789,6 +795,7 @@ impl SidePane {
                     url: None,
                     visibility: Visibility::Private,
                 },
+                data: Default::default(),
             };
             self.files.open.insert(
                 panel_id.to_owned(),
@@ -807,6 +814,7 @@ impl SidePane {
                 url: None,
                 visibility: Visibility::Private,
             },
+            data: Default::default(),
         };
         self.files.open.insert(
             panel_id.to_owned(),
@@ -974,6 +982,27 @@ impl SidePane {
                 let FileBody::Page(page) = &mut open.body else {
                     return;
                 };
+                // The Data view follows the web copy: gone or replaced, it
+                // starts again from what the runner says now.
+                if let Ok(answer) = &result {
+                    let url = answer["url"].as_str().map(str::to_owned);
+                    let tables =
+                        answer["available"] == true && answer["hasTables"] == true && url.is_some();
+                    let known = answer["available"] != true || answer.get("hasTables").is_some();
+                    if known && (!tables || page.data.url != url) {
+                        // The count of requests carries on, so no answer to
+                        // one made before can pass for one made after.
+                        let generation = page.data.generation + 1;
+                        page.data = Default::default();
+                        page.data.generation = generation;
+                    }
+                    if known {
+                        page.data.has_tables = tables;
+                        page.data.url = url;
+                    }
+                }
+                let load_counts = page.data.has_tables;
+                let reload_rows = page.data.showing;
                 page.publication = match result {
                     Ok(answer) if answer["available"] == true => {
                         let url = answer["url"].as_str().map(str::to_owned);
@@ -999,6 +1028,9 @@ impl SidePane {
                         copied: false,
                     },
                 };
+                if load_counts {
+                    this.load_page_tables(&panel_id, opened, reload_rows, cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -1204,7 +1236,10 @@ impl SidePane {
                 .child(open_button)
                 .child(self.artifact_visibility_menu(thread_id, opened, visibility, working, cx));
 
-            let copy_thread = thread_id.to_owned();
+            // `thread_id` here is the file panel's key (`panel_key`), so the
+            // check is the file panel's, as change_publication's is: the
+            // thread's preview map never has it, and the press did nothing.
+            let copy_panel = thread_id.to_owned();
             row = row.child(
                 PushButton::new(
                     "hl-page-copy-link",
@@ -1215,16 +1250,16 @@ impl SidePane {
                     cx,
                     cx.listener(move |this, _, _, cx| {
                         if !this
-                            .previews
-                            .get(&copy_thread)
-                            .is_some_and(|preview| preview.opened == opened)
+                            .file_panels
+                            .get(&copy_panel)
+                            .is_some_and(|meta| meta.opened == opened)
                         {
                             return;
                         }
                         let Some(open) = this
                             .files
                             .open
-                            .get_mut(&copy_thread)
+                            .get_mut(&copy_panel)
                             .filter(|file| file.opened == opened)
                         else {
                             return;
@@ -1246,6 +1281,7 @@ impl SidePane {
                     }),
                 ),
             );
+            row = row.children(self.page_data_button(&page.data, thread_id, opened, cx));
         } else {
             let sync_thread = thread_id.to_owned();
             row = row.child(
@@ -1337,14 +1373,27 @@ impl SidePane {
                         gpui_kit::Role::Image,
                     ))
                     .child(div().flex_1())
-                    .child(
+                    .child(if crate::web_runtime::pages_may_run() {
                         crate::push_button::PushButton::new(
                             "hl-page-run",
                             words::RUN_THEM,
                             words::RUN_THEM_TIP,
                         )
-                        .render(cx, run),
-                    ),
+                        .render(cx, run)
+                    } else {
+                        // Chromium isn't sandboxed in this copy: say when
+                        // they can run instead of offering to.
+                        crate::highlights::tipped_as(
+                            div()
+                                .id("hl-page-scripts-later")
+                                .text_size(px(style::size::SMALL))
+                                .text_color(p.faint)
+                                .child("Can't run yet"),
+                            crate::web_runtime::not_sealed_words(),
+                            gpui_kit::Role::Image,
+                        )
+                        .into_any_element()
+                    }),
             )
             .child(div().h(px(1.)).w_full().bg(p.hairline))
             .into_any_element()
@@ -1464,6 +1513,10 @@ impl SidePane {
                 OpenFile::new(path.clone(), opened, FileBody::Loading),
             );
             cx.notify();
+        } else if let Some(open) = self.files.open.get_mut(panel_id) {
+            // This read takes in what changed while it was hidden: only a
+            // change from now on (kept through show_read) reads again.
+            open.changed_away = false;
         }
         let client = self.client.clone();
         let panel_id = panel_id.to_owned();
@@ -1594,10 +1647,26 @@ impl SidePane {
         message: String,
         cx: &mut Context<Self>,
     ) {
-        self.files.open.insert(
-            thread_id.to_owned(),
-            OpenFile::new(path.to_owned(), opened, FileBody::Failed { message }),
-        );
+        // A read that failed (the file gone for a moment: an agent's
+        // checkout, or rm then write) keeps the folder watch, as show_read
+        // does, and a re-read the file's return has already booked, so the
+        // file coming back reads again. Dropped, the preview stayed on the
+        // error for good. One on this Mac that never had a watch (its first
+        // read failed) gets one.
+        let previous = self.files.open.remove(thread_id).filter(|f| f.path == path);
+        let mut open = OpenFile::new(path.to_owned(), opened, FileBody::Failed { message });
+        if let Some(previous) = previous {
+            open._file_watch = previous._file_watch;
+            open._reread = previous._reread;
+            open.changed_away = previous.changed_away;
+        }
+        // Any kind: what it is shows only once its bytes do (an extensionless
+        // README is text by its contents).
+        let local = self.file_panels.get(thread_id).is_some_and(|p| !p.remote);
+        if local && open._file_watch.is_none() {
+            open._file_watch = self.watch_file(thread_id, path, cx);
+        }
+        self.files.open.insert(thread_id.to_owned(), open);
         cx.notify();
     }
 
@@ -1708,7 +1777,15 @@ impl SidePane {
                 had_edit = previous.edit.is_some();
                 open.edit = previous.edit;
             }
-            open._file_watch = previous._file_watch;
+            // Not for a file that turned out to open in its own app: one a
+            // failed first read watched would be read again at every write.
+            if text || is_picture {
+                open._file_watch = previous._file_watch;
+            }
+            // A re-read a newer change booked while this read was out, or
+            // one put off as the panel was hidden (reread_file).
+            open._reread = previous._reread;
+            open.changed_away = previous.changed_away;
             open.lines_shown = previous.lines_shown;
             open.line_marks = previous.line_marks;
         }
@@ -2332,6 +2409,29 @@ impl SidePane {
                         .justify_center()
                         .child(Spinner::new().with_size(px(14.)).color(p.secondary))
                         .into_any_element()
+                } else if page.data.showing {
+                    let title = Path::new(path)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "page".to_owned());
+                    let public = matches!(
+                        &page.publication,
+                        Publication::Ready {
+                            visibility: Visibility::Public,
+                            ..
+                        } | Publication::Working {
+                            visibility: Visibility::Public,
+                            ..
+                        }
+                    );
+                    self.page_data_view(
+                        &page.data,
+                        &panel_key,
+                        open.opened,
+                        &crate::page_data::PageInfo { title, public },
+                        p,
+                        cx,
+                    )
                 } else {
                     let main = self
                         .app

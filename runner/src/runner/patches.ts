@@ -18,12 +18,15 @@ import { CLAUDE_PATCH_ID, claudeCommands, claudeOptions, settingsCommands, setti
 import { canonicalPath, runsAsCodeByName, type CodeWrite } from '../code-writes.ts';
 import type { PatchInfo } from '../protocol.ts';
 import { plainLine, waitingWhy } from '../patch-changes.ts';
-import { actionRunProblem, automaticTrust, isInside, EMPTY_PATCH_SET, PATCH_EXTENSIONS, patchDirs, projectRoots, hookApplies, loadPatchSet, applyLive, hasLive, projectPanels, renderListPanel, renderPanel, toggleListPanel, NoSwitches, runCommand, PATCH_SH_MAX_BYTES, type CommandOutcome, type PanelRender, type PatchSet, type PatchThread, type ProjectFolder, projectPatchFiles } from '../patches.ts';
+import { automaticTrust, isBoundAction, isInside, EMPTY_PATCH_SET, PATCH_EXTENSIONS, patchDirs, projectRoots, hookApplies, loadPatchSet, applyLive, hasLive, projectPanels, renderListPanel, renderPanel, toggleListPanel, NoSwitches, runCommand, verifiedActionCommand, PATCH_SH_MAX_BYTES, type CommandOutcome, type LiveRunOptions, type PanelRender, type PatchSet, type PatchThread, type ProjectFolder, projectPatchFiles } from '../patches.ts';
+import { realpath, repoTop } from '../module-scan.ts';
+import { trustBoundEnv } from '../script-trust.ts';
+import { plainShell } from '../system-tools.ts';
 import { liveCommandEnv } from '../shell-allowlist.ts';
 import { SCAN_SHOWN_MS, codeOfUnhashedPatch, commandShown, shellWords, type CodeScan, type UnsureWhy } from '../unhashed-scan.ts';
 import type { EditsAsk } from '../trust-off-thread.ts';
 export { codeOfUnhashedPatch, commandShown, shellWords, type UnsureWhy };
-import fs from 'node:fs';
+import fs from '../trusted-fs.ts';
 import os from 'node:os';
 import path from 'node:path';
 import type { ThreadState, Turn } from '../runner.ts';
@@ -111,6 +114,15 @@ export const patchesPart = {
     return rt.patches.set;
   },
 
+  // Loads patches on demand when a client opens a thread whose patches were
+  // deferred (archived threads skipped by list()). Pushes a fresh summary right
+  // away if synchronous built-in panels appear before refreshPatches finishes.
+  warmPatches(this: Runner, st: ThreadState): void {
+    const had = Boolean(st.rt.patches);
+    const set = this.patchSet(st);
+    if (!had && (set.panels.length || set.actions.length || set.patches.length)) this.markSummaryDirty(st);
+  },
+
   // Reads the folder's patches again; a change sends a new summary, and a
   // patch file that has appeared or broken since the last read is said in
   // the transcript (not on the first read, which would say it at startup).
@@ -120,7 +132,9 @@ export const patchesPart = {
     // threadPatchesIdle spinning on it. readPatches marks the entry
     // refreshing before its first await.
     const started = st.rt.patches && !st.rt.patches.refreshing ? st.rt.patches : undefined;
-    const read = this.readPatches(st);
+    // Every caller leaves it to run, so a failure after its loads (an event
+    // append on a full disk) is a warning here, not an unhandled rejection.
+    const read = this.readPatches(st).catch((e: unknown) => this.log.warn('could not finish reading the patches', { threadId: st.rec.id, error: String(e) }));
     if (started?.refreshing) started.read = read;
     this.patchReads.add(read);
     void read.finally(() => this.patchReads.delete(read));
@@ -166,7 +180,7 @@ export const patchesPart = {
       const claude = rec.provider === 'claude' ? await this.claudePatchInfo(cwd, claudeOptions(rec)) : undefined;
       if (claude) base = { ...base, patches: [...base.patches, claude] };
       base = await this.withEditsAsk(base, cwd);
-      set = await applyLive(base, { cwd, threadId: rec.id, thread: this.patchThread(rec), run: (command, dir) => this.runLiveCommand(rec.id, command, dir), verify: (file, hash) => this.patchTrust.verify(file, hash) });
+      set = await applyLive(base, { cwd, threadId: rec.id, thread: this.patchThread(rec), run: (command, dir, opts) => this.runLiveCommand(rec.id, command, dir, opts), verify: (file, hash) => this.patchTrust.verify(file, hash) });
       const pressesBefore = entry.presses ?? 0;
       const borrowed = await this.borrowedPanelSet(st);
       if (borrowed.length) set = { ...set, panels: [...set.panels, ...borrowed] };
@@ -198,18 +212,18 @@ export const patchesPart = {
     // The projects changed meanwhile: read again.
     if (entry.key !== key) {
       entry.at = -Infinity;
-      this.markDirty(st);
+      this.markSummaryDirty(st);
       return;
     }
     // What the files give is said in the transcript; live state (a chip
-    // coming and going) only moves the summary.
+    // coming and going) only moves the summary, never thread.json.
     if (entry.loaded && JSON.stringify(entry.base) !== JSON.stringify(base)) this.notePatchChanges(st, entry.base, base);
     const changed = JSON.stringify(entry.set) !== JSON.stringify(set);
     entry.base = base;
     entry.set = set;
     entry.live = hasLive(base);
     entry.loaded = true;
-    if (changed) this.markDirty(st);
+    if (changed) this.markSummaryDirty(st);
     if (entry.live) this.armLivePoll();
   },
 
@@ -246,7 +260,7 @@ export const patchesPart = {
       const panel = theirs.panels.find((p) => p.id === panelId && p.kind === 'url');
       if (!panel) return undefined;
       const one = { ...EMPTY_PATCH_SET, panels: [panel], patches: theirs.patches.filter((p) => p.id === panel.patch) };
-      const live = await applyLive(one, { cwd, threadId: rec.id, thread: this.patchThread(rec), run: (command, dir) => this.runLiveCommand(rec.id, command, dir), verify: (file, hash) => this.patchTrust.verify(file, hash) });
+      const live = await applyLive(one, { cwd, threadId: rec.id, thread: this.patchThread(rec), run: (command, dir, opts) => this.runLiveCommand(rec.id, command, dir, opts), verify: (file, hash) => this.patchTrust.verify(file, hash) });
       return live.panels[0];
     } catch (e) {
       this.log.warn('could not read a panel button\'s panel', { threadId: rec.id, cwd, error: String(e) });
@@ -310,8 +324,8 @@ export const patchesPart = {
   // one run serves them all for LIVE_SHARE_MS, and a poll that comes round
   // while it's still going joins it. Live state is about the folder (what
   // a tool says about the files there), not about one thread.
-  runLiveCommand(this: Runner, threadId: string, command: string, cwd: string): Promise<CommandOutcome> {
-    const key = `${cwd}\u0000${command}`;
+  runLiveCommand(this: Runner, threadId: string, command: string, cwd: string, opts?: LiveRunOptions): Promise<CommandOutcome> {
+    const key = `${cwd}\u0000${opts?.sanitizePath ? 's' : ''}\u0000${command}`;
     const hit = this.liveRuns.get(key);
     if (hit && (hit.doneAt === undefined || this.clock.now() - hit.doneAt < LIVE_SHARE_MS)) return hit.out;
     // Finished runs past their share go now, not at the next turn's end: a
@@ -320,7 +334,7 @@ export const patchesPart = {
     // review, 13 Nov).
     const now = this.clock.now();
     for (const [k, run] of this.liveRuns) if (run.doneAt !== undefined && now - run.doneAt >= LIVE_SHARE_MS) this.liveRuns.delete(k);
-    const entry: { doneAt?: number; out: Promise<CommandOutcome> } = { out: this.runPatchCommand(threadId, command, cwd) };
+    const entry: { doneAt?: number; out: Promise<CommandOutcome> } = { out: this.runPatchCommand(threadId, command, cwd, opts) };
     this.liveRuns.set(key, entry);
     void entry.out.then(
       () => (entry.doneAt = this.clock.now()),
@@ -335,19 +349,27 @@ export const patchesPart = {
   // folder, with the thread's variables, like an action.
   // Each with liveCommandEnv's git settings, which turn off what a repo's
   // own .git/config could make git run (shell-allowlist.ts).
-  runPatchCommand(this: Runner, threadId: string, command: string, cwd: string) {
-    const env = { ...process.env, ...threadEnv(threadId, this.cfg.home) };
-    return runCommand(command, { cwd, env: { ...env, ...liveCommandEnv(env) }, shell: this.actionShell, timeoutMs: this.actionTimeoutMs, killGroup: true, maxBytes: PATCH_SH_MAX_BYTES });
+  // Trust-bound project patches (opts.sanitizePath) avoid login-shell PATH
+  // modification and run with a sanitized PATH (Daybreak 209).
+  runPatchCommand(this: Runner, threadId: string, command: string, cwd: string, opts?: LiveRunOptions) {
+    const env = opts?.sanitizePath
+      ? trustBoundEnv((runnerPath) => threadEnv(threadId, this.cfg.home, runnerPath), { home: os.homedir(), top: opts.top ?? repoTop(realpath(cwd)) })
+      : { ...process.env, ...threadEnv(threadId, this.cfg.home) };
+    const shell = opts?.sanitizePath ? (this.actionShell ?? plainShell()) : this.actionShell;
+    return runCommand(command, { cwd, env: { ...env, ...liveCommandEnv(env) }, shell, timeoutMs: this.actionTimeoutMs, killGroup: true, maxBytes: PATCH_SH_MAX_BYTES });
   },
 
   // Reads live state again for the inbox's threads that have any, every
   // LIVE_POLL_MS while there are some. Hibernating and Den threads wait
-  // until they're back (patchSet reads again on the next summary).
+  // until they're back (patchSet reads again on the next summary). Kept
+  // threads on a draining runner keep polling their live state via
+  // markSummaryDirty (never rewriting thread.json) until handed over or
+  // the drain is lost.
   armLivePoll(this: Runner): void {
-    if (this.liveTimer || this.stopping) return;
+    if (this.liveTimer || this.stopping || this.drainLost()) return;
     this.liveTimer = this.clock.setTimeout(() => {
       this.liveTimer = undefined;
-      if (this.stopping) return;
+      if (this.stopping || this.drainLost()) return;
       let any = false;
       for (const st of this.threads.values()) {
         if (!st.rt.patches?.live || st.rt.deleted || this.bucket(st.rec) !== 'inbox') continue;
@@ -489,7 +511,7 @@ export const patchesPart = {
         }
       }
       const found = claudeCommands(cwd, home);
-      if (found && [...found.files, ...found.named].some(same)) return true;
+      if (found && [...found.files, ...found.named, ...(found.bins ?? [])].some(same)) return true;
       // What a schedule's check on this runner reaches: it runs by itself,
       // and its approval is a digest taken just before the shell opens the
       // files, so an edit made after it (or between two runs) would run
@@ -710,7 +732,7 @@ export const patchesPart = {
       cwd: st.rec.cwd,
       threadId,
       thread: this.patchThread(st.rec),
-      run: (command: string, cwd: string) => this.runPatchCommand(threadId, command, cwd),
+      run: (command: string, cwd: string, opts?: LiveRunOptions) => this.runPatchCommand(threadId, command, cwd, opts),
       verify: (file: string, hash: string) => this.patchTrust.verify(file, hash),
     };
   },
@@ -818,11 +840,14 @@ export const patchesPart = {
           continue;
         }
       }
-      const cwd = hook.folder ?? st.rec.cwd;
+      const cwd = (Object.hasOwn(hook, 'folder') && typeof hook.folder === 'string' ? hook.folder : undefined) ?? st.rec.cwd;
+      const env = hook.exec
+        ? trustBoundEnv((runnerPath) => threadEnv(st.rec.id, this.cfg.home, runnerPath), { home: os.homedir(), top: repoTop(realpath(cwd)) })
+        : { ...process.env, ...threadEnv(st.rec.id, this.cfg.home) };
       const outcome = await runCommand(hook.exec ?? hook.command, {
         cwd,
-        env: { ...process.env, ...threadEnv(st.rec.id, this.cfg.home) },
-        shell: this.actionShell,
+        env,
+        shell: hook.exec ? (this.actionShell ?? plainShell()) : this.actionShell,
         timeoutMs: this.actionTimeoutMs,
         background: this.backgroundJobs,
         // An archive's cleanup and a handover wait for this, so it has to
@@ -913,18 +938,30 @@ export const patchesPart = {
     if (running.has(actionId)) throw new RpcError(ErrorCode.busy, `${action.title} is already running.`);
     // It runs from the folder, so what the patch's hash covered must still
     // be what's there as it starts, read afresh, however long ago the patch
-    // was last looked at; what changed then asks in Patches.
-    const refused = actionRunProblem(action, set.patches.find((p) => p.id === action.patch), (file, hash) => this.patchTrust.verify(file, hash), (dir) => this.patchTrust.loadsUnhashed(dir));
-    if (refused) {
+    // was last looked at; what changed then asks in Patches. verifiedActionCommand
+    // returns the exact verified string once so no prototype accessor can alter
+    // it between check and execution (Daybreak 210).
+    const checked = verifiedActionCommand(action, set.patches.find((p) => p.id === action.patch), (file, hash, expected) => this.patchTrust.verify(file, hash, expected), (dir) => this.patchTrust.loadsUnhashed(dir));
+    if ('refused' in checked) {
       this.rereadAllPatches();
-      throw new RpcError(ErrorCode.other, `Didn't run ${action.title}: ${refused}`);
+      throw new RpcError(ErrorCode.other, `Didn't run ${action.title}: ${checked.refused}`);
     }
+    const verifiedCmd = checked.command;
     running.add(actionId);
     try {
-      const outcome = await runCommand(action.command ?? '', {
-        cwd: action.folder ?? st.rec.cwd,
-        env: { ...process.env, ...threadEnv(threadId, this.cfg.home) },
-        shell: this.actionShell,
+      const actionCwd = (Object.hasOwn(action, 'folder') && typeof action.folder === 'string' ? action.folder : undefined) ?? st.rec.cwd;
+      // Trusted-by-hash project actions run with a sanitized PATH and without
+      // a login shell so `.zprofile` cannot prepend a repository bin directory
+      // after trust analysis (Codex R2 #7), from the environment as it was
+      // before any patch ran (Daybreak 221).
+      const bound = isBoundAction(action);
+      const env = bound
+        ? trustBoundEnv((runnerPath) => threadEnv(threadId, this.cfg.home, runnerPath), { home: os.homedir(), top: repoTop(realpath(actionCwd)) })
+        : { ...process.env, ...threadEnv(threadId, this.cfg.home) };
+      const outcome = await runCommand(verifiedCmd, {
+        cwd: actionCwd,
+        env,
+        shell: bound ? (this.actionShell ?? plainShell()) : this.actionShell,
         // Landing waits for the repo lock as well as the remote check
         // queue. The ordinary ten-minute action limit can kill it before
         // validation has even started.
@@ -936,7 +973,7 @@ export const patchesPart = {
         actionId,
         patch: action.patch,
         title: action.title,
-        command: action.command ?? '',
+        command: verifiedCmd,
         ok: outcome.ok,
         text: outcome.text,
         truncated: outcome.truncated,

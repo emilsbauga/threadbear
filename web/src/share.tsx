@@ -6,6 +6,7 @@
 // this browser is signed in as Mike the page also has ShareControl, so he
 // can stop sharing it or share it again.
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { BudgetedPicture } from './budgeted-picture';
 import { useConvex, useMutation, useQuery } from 'convex/react';
 import { useLiveQuery } from './live';
 import { api } from '../../convex/_generated/api';
@@ -356,18 +357,24 @@ function useActiveTurn(count: number): number {
 }
 
 export function CopyButton({ text, label, className = 'btn' }: { text: () => string; label: string; className?: string }) {
-  const [copied, setCopied] = useState(false);
+  // In-app browsers can refuse the clipboard: say so, rather than nothing.
+  const [copied, setCopied] = useState<'Copied' | "Couldn't copy">();
   return (
     <button
       className={className}
       onClick={async () => {
-        await navigator.clipboard.writeText(text());
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
+        let said: 'Copied' | "Couldn't copy" = 'Copied';
+        try {
+          await navigator.clipboard.writeText(text());
+        } catch {
+          said = "Couldn't copy";
+        }
+        setCopied(said);
+        setTimeout(() => setCopied(undefined), 1500);
       }}
     >
       <Icon.Link />
-      {copied ? 'Copied' : label}
+      {copied ?? label}
     </button>
   );
 }
@@ -431,7 +438,7 @@ export function ShareControl({ token, threadId, share, onSharePage, preview }: {
               </span>
               <span className="t">{preview.title}</span>
               {preview.description ? <span className="d">{preview.description}</span> : null}
-              {preview.image ? <img src={preview.image} alt="" /> : null}
+              {preview.image ? <BudgetedPicture src={preview.image} alt="" /> : null}
             </div>
           </>
         ) : null}

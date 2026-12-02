@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { LIVE_PAGES_LINE, buildThreadbearTools, guidePath, serverInstructions, type ThreadControl } from '../../src/threadbear-mcp.ts';
+import { buildThreadbearTools, guidePath, serverInstructions, type ThreadControl } from '../../src/threadbear-mcp.ts';
 import { z } from 'zod';
 import { NAMESPACE_DESCRIPTION, toolGuidance, type ToolDefinition } from '../../src/adapters/codex/tools.ts';
 import { jsonSchema } from '../../src/agent-tools.ts';
@@ -38,8 +38,8 @@ function norm(s: string): string {
 }
 const bytes = (s: string) => Buffer.byteLength(norm(s), 'utf8');
 
-// Every optional tool on (schedules, projects, app restarts, the Pocket,
-// secrets): the most a thread gets. Nothing is called while building.
+// Every optional tool on (schedules, projects, app restarts, secrets): the most
+// a thread gets. Nothing is called while building.
 function stub<T extends object>(): T {
   return new Proxy({}, { get: () => () => undefined }) as T;
 }
@@ -48,7 +48,6 @@ function tools(provider: 'claude' | 'codex' | 'pi', oneReply: boolean): ToolDefi
     provider,
     oneReply: () => oneReply,
     bulletReplies: () => true,
-    pocket: () => stub(),
   }) as unknown as ToolDefinition[];
 }
 
@@ -73,7 +72,7 @@ export function measure() {
   const claudeTools = toolBytes(tools('claude', true));
   const codexDefs = tools('codex', true);
   const codexTools = toolBytes(codexDefs);
-  const claudeInstructions = bytes(serverInstructions(SELF, { one: true, bulletReplies: true, pocket: true, projects: true }));
+  const claudeInstructions = bytes(serverInstructions(SELF, { one: true, bulletReplies: true, projects: true }));
   // The namespace's own description goes with the tools (dynamicToolSpecs).
   const codexInstructions = bytes(toolGuidance(codexDefs)) + bytes(NAMESPACE_DESCRIPTION);
   const worktree = bytes(worktreeInstructions({ repo: 'repo', path: '/repo-threads/slot-1', branch: 'thread/00000000', mainCheckout: '/repo', base: '0000000' }));
@@ -110,14 +109,4 @@ test('the context budget: what agents are handed every turn matches context-budg
   };
   walk(now, saved, '');
   assert.deepEqual(changes, [], `What every agent is handed changed size:\n  ${changes.join('\n  ')}\nIf that's meant, run \`npm run context-budget\` in runner/ and commit context-budget.json with the change.`);
-});
-
-// The livePages experiment's line (experiments/livePages.md) is only for
-// threads on a runner with it on, so it's outside the budget above; kept
-// short all the same.
-test('the live pages line goes to agents only with the experiment on', () => {
-  const o = { one: true, bulletReplies: true, pocket: true, projects: true };
-  assert.ok(!serverInstructions(SELF, o).includes(LIVE_PAGES_LINE));
-  assert.ok(serverInstructions(SELF, { ...o, livePages: true }).includes(LIVE_PAGES_LINE));
-  assert.ok(bytes(LIVE_PAGES_LINE) < 400);
 });
