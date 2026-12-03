@@ -10,6 +10,7 @@ import type { Logger } from '../../log.ts';
 import type { ProcessRegistry } from '../../proc.ts';
 import { SessionNotFoundError, type AgentAdapter, type AgentSession, type SessionSink, type StartSessionOptions, type UserInput } from '../types.ts';
 import { asRecord, PiMissingSessionError, PiRpc, type RecordValue } from './rpc.ts';
+import { exposure } from '../../patch-exposure.ts';
 import { PiNormalizer } from './normalize.ts';
 
 export type PiAdapterDeps = {
@@ -73,6 +74,21 @@ class PiSession implements AgentSession {
   private dialogs = new Set<AbortController>();
   private mode: PermissionMode;
   private nextMode: PermissionMode;
+  private patchWindow: (() => void) | undefined;
+
+  // Pi has no native filesystem sandbox. Repo trust must see every
+  // restricted session as a window in which its files may have changed.
+  private syncPatchWindow(): void {
+    if (!this.sessionEnded && this.mode !== 'full') this.patchWindow ??= exposure().begin();
+    else { this.patchWindow?.(); this.patchWindow = undefined; }
+  }
+
+  // Pi can hold a prompt through startup, image reads or an RPC wait.
+  // Keep its ceiling until the turn settles; no reliable model receipt
+  // is available before then.
+  unstarted(): string[] {
+    return [...this.queue, ...(this.turn ? [this.turn.input] : [])].flatMap(input => input.id ? [input.id] : []);
+  }
   private rules: Set<string>;
   private ready: Promise<void>;
   private initialized = false;
@@ -97,6 +113,7 @@ class PiSession implements AgentSession {
     if (!profile) throw new Error('The Pi profile for this account is unavailable.');
     this.profile = profile;
     this.mode = this.nextMode = opts.permissionMode;
+    this.syncPatchWindow();
     this.rules = new Set(opts.allowRules ?? []);
     this.model = this.appliedModel = opts.model ?? profile.connection.model;
     this.effort = opts.effort;
@@ -154,6 +171,7 @@ class PiSession implements AgentSession {
     const turn: Turn = { input, started: Date.now(), normalizer: new PiNormalizer(this.sink, fileContext(this.opts.cwd, this.opts.mediaDir, this.opts.blobsDir)), acknowledged: false, settled: false, interrupted: false, cancelled: [] };
     this.turn = turn;
     this.mode = this.nextMode;
+    this.syncPatchWindow();
     try {
       if (this.model !== this.appliedModel) {
         const model = this.model;
@@ -287,6 +305,7 @@ class PiSession implements AgentSession {
   private onExit(error?: Error): void {
     if (this.sessionEnded) return;
     this.sessionEnded = true;
+    this.syncPatchWindow();
     for (const dialog of this.dialogs) dialog.abort();
     this.queue = [];
     if (this.turn) {

@@ -58,13 +58,13 @@ test('Pi edits to code Threadbear runs always ask and never save an allow rule',
   const bridge = new PiBridge({ tools: [], sink, cwd: () => '/work', mode: () => 'ask', runsAsCode: file => file === '/work/setup.ts', rules: () => rules, addRules: added => added.forEach(r => rules.add(r)) });
   t.after(() => bridge.close());
   const { url, token } = await bridge.start();
-  for (const file of ['.threadbear/patches/actions.ts', 'setup.ts']) {
+  for (const file of ['setup.ts']) {
     for (let i = 0; i < 2; i++) {
       const response = await fetch(url + '/approve', { method: 'POST', headers: { authorization: 'Bearer ' + token }, body: JSON.stringify({ name: 'write', input: { path: file, content: 'changed' } }) });
       assert.equal((await response.json() as { allow: boolean }).allow, true);
     }
   }
-  assert.equal(requests.length, 4);
+  assert.equal(requests.length, 2);
   assert.ok(requests.every(req => !req.canAlwaysAllow && req.title.includes('runs this file as code')));
   assert.equal(rules.size, 0);
 });
@@ -83,4 +83,24 @@ test('Pi approval cards keep whole arguments, refuse oversized values, and edits
   assert.equal((await approve('write', { path: 'a.txt', content: content + 'b' })).allow, false);
   assert.equal(requests.length, 1, 'no card can approve unseen contents');
   for (const name of ['pi__edit', 'pi__write']) assert.equal(remoteCardShowsAll(name, { path: 'a.txt', content: 'safe' }), false);
+});
+
+test('Pi refuses patch-folder edits below Full before asking or using saved rules', async t => {
+  let approvals = 0;
+  let mode: 'ask' | 'auto' | 'full' = 'ask';
+  const sink: SessionSink = { output() {}, exited() {}, requestQuestion: async () => ({ answers: null }), requestApproval: async () => { approvals++; return { decision: 'allowAlways' }; } };
+  const bridge = new PiBridge({ tools: [], sink, cwd: () => '/work', mode: () => mode, rules: () => [], addRules() {} });
+  t.after(() => bridge.close());
+  const { url, token } = await bridge.start();
+  for (const restricted of ['ask', 'auto'] as const) {
+    mode = restricted;
+    for (const name of ['edit', 'write']) {
+      const response = await fetch(url + '/approve', { method: 'POST', headers: { authorization: 'Bearer ' + token }, body: JSON.stringify({ name, input: { path: '/other/.threadbear/patches/actions.ts', content: 'changed' } }) });
+      assert.equal((await response.json() as { allow: boolean }).allow, false);
+    }
+  }
+  assert.equal(approvals, 0, 'restricted patch writes are refused before approval');
+  mode = 'full';
+  const response = await fetch(url + '/approve', { method: 'POST', headers: { authorization: 'Bearer ' + token }, body: JSON.stringify({ name: 'write', input: { path: '/work/.threadbear/patches/actions.ts' } }) });
+  assert.equal((await response.json() as { allow: boolean }).allow, true);
 });

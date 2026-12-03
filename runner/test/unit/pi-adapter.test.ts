@@ -8,8 +8,23 @@ import { SessionNotFoundError, type AdapterOutput, type SessionSink } from '../.
 import { nullLogger } from '../../src/log.ts';
 import type { PiProfile } from '../../src/protocol.ts';
 import { tmpDir } from '../helpers/fakes.ts';
+import { Exposure, setExposure } from '../../src/patch-exposure.ts';
 
 const fixture = fileURLToPath(new URL('../fixtures/pi-rpc.mjs', import.meta.url));
+
+test('Pi keeps patch trust exposed below Full and closes the window on exit', async t => {
+  let now = 100_000;
+  const record = new Exposure({ now: () => now });
+  const previous = setExposure(record);
+  t.after(() => { setExposure(previous); });
+  const h = setup(t);
+  assert.equal(record.covers(now), true);
+  now += 10_000;
+  await h.session.end({ hard: true });
+  assert.equal(record.covers(now), true, 'changes during the restricted session remain covered');
+  now += 10_000;
+  assert.equal(record.covers(now), false, 'exit closes the window for later trusted edits');
+});
 // Allow fixture startup and RPC delivery while other test processes are busy.
 async function until(check: () => boolean, timeout = 15_000) {
   const end = Date.now() + timeout;
@@ -33,10 +48,12 @@ test('Pi streams stable blocks, waits for acknowledgment and settles before comp
   h.session.send({ id: 'm1', text: 'settled-before-ack\u2028literal', images: [] });
   await until(() => h.outputs.some(o => o.kind === 'event' && o.event.type === 'assistant.text'));
   assert.equal(h.results().length, 0, 'a final event cannot complete the prompt before acknowledgment');
+  assert.deepEqual(h.session.unstarted?.(), ['m1'], 'the pending prompt keeps its authority ceiling through acknowledgment');
   fs.writeFileSync(path.join(h.profile.configDir, 'release-ack'), 'ready');
   await until(() => h.results().length === 1);
   assert.deepEqual(h.results()[0].answered, ['m1']);
   assert.equal(h.results()[0].outcome, 'completed');
+  assert.deepEqual(h.session.unstarted?.(), [], 'settled input releases its pending authority ceiling');
   assert.ok(fs.existsSync(path.join(h.profile.configDir, 'ack-marker')), 'settled event must not complete an unacknowledged prompt');
   const delta = h.outputs.find(o => o.kind === 'delta' && o.delta.type === 'assistant.text.delta');
   const final = h.outputs.find(o => o.kind === 'event' && o.event.type === 'assistant.text');

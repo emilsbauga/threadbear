@@ -1,6 +1,5 @@
 import http from 'node:http';
-import path from 'node:path';
-import { runsAsCodeByName, codeWriteNote, type CodeWrite } from '../../code-writes.ts';
+import { agentPath, agentPaths, inPatchFolder, PATCH_FOLDER_REFUSED, runsAsCodeByName, codeWriteNote, type CodeWrite } from '../../code-writes.ts';
 import crypto from 'node:crypto';
 import { AgentTools, jsonSchema, type ToolDefinition } from '../../agent-tools.ts';
 import { toolTitle, cardInput, tooLongForCard } from '../../tools.ts';
@@ -68,8 +67,12 @@ export class PiBridge {
   }
   private async approve(name: string, input: Record<string, unknown>, id: string, signal: AbortSignal): Promise<{ allow: boolean; reason?: string }> {
     if (this.options.mode() === 'full' || ['read', 'ls', 'find', 'grep', 'tool_search'].includes(name)) return { allow: true };
+    if (['edit', 'write'].includes(name) && typeof input.path === 'string'
+      && agentPaths(this.options.cwd(), input.path).some(file => inPatchFolder(file))) {
+      return { allow: false, reason: PATCH_FOLDER_REFUSED };
+    }
     const rule = `pi-native:${name}:${crypto.createHash('sha256').update(JSON.stringify([this.options.cwd(), input])).digest('hex')}`;
-    const file = typeof input.path === 'string' ? path.resolve(this.options.cwd(), input.path) : undefined;
+    const file = typeof input.path === 'string' ? agentPath(this.options.cwd(), input.path) : undefined;
     const codeWrite = file && ['edit', 'write'].includes(name) ? runsAsCodeByName(file) || (this.options.runsAsCode?.(file) ?? false) : false;
     if (!codeWrite && [...this.options.rules()].includes(rule)) return { allow: true };
     const card = cardInput(input, 'all');

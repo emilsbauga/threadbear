@@ -474,30 +474,20 @@ what it did before.
 
 ## The recap box
 
-Coming back to a thread after a while, you often can't remember what it was
-for. The librarian writes a recap ahead of time, as part of the look it
-already takes after a turn: `ThreadSummary.recap`, a sentence on what the
-thread is for and then the bullets from its note on where it stands
-(`brief` in the thread's record), one per line starting `- `. A note from
-before this has only the bullets. It's in the summary only with the
-`recapBox` experiment on, and goes to the phone, the website and other
-runners with the rest of the row (backend API 96 in this fork).
+The librarian prepares `ThreadSummary.recap` after a turn: a sentence on
+the thread's purpose, then the record's `brief` bullets, each starting `- `.
+Older recaps have only bullets. The `recapBox` experiment enables the summary
+field, mirrored to phone, web and other runners from this fork's API 127.
 
-Each app shows it in a box above the message box when all of these hold,
-and they all use the same rule:
+Every app shows the box above the composer when a recap exists, the thread
+is idle and unarchived, `lastActivityAt` is at least 12 hours ago, and the box
+wasn't dismissed for that timestamp. Dismissal (×) is per thread and device;
+sending a message ends it by advancing `lastActivityAt`.
 
-- there is a `recap`
-- `status` is `idle` and the thread isn't archived
-- `lastActivityAt` is 12 hours ago or more
-- it wasn't dismissed for this `lastActivityAt`
+After 12 hours without a turn, a user message asks the agent to open with the
+thread's purpose (`user.message`, above). The runner omits that hint when the
+box already showed the purpose, so it isn't repeated.
 
-Dismissing is the app's own (× on the box), remembered per thread on that
-device. Sending a message ends it, as `lastActivityAt` moves.
-
-A message the user types at a thread that hasn't had a turn for 12 hours
-reaches the agent after a line asking it to open with what the thread is for
-(`user.message`, above). When the box was up and said what the thread is
-for, the runner leaves that line off, so the recap isn't said twice.
 ## Searching Agent Archive
 
 With the `archive` experiment on (docs/experiments.md) and Agent Archive
