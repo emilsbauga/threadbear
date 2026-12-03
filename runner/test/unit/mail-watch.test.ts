@@ -1,4 +1,4 @@
-// The email watcher (experiment mailWatch, mail-watch.ts and runner/mail.ts):
+// The email watcher (mail-watch.ts and runner/mail.ts):
 // new emails wake the threads waiting on them, are kept for the threads
 // they're about, are acted on when a standing decision covers them, or go
 // on a pile that comes as one thread at set times.
@@ -12,7 +12,7 @@ import type { Logger } from '../../src/log.ts';
 import { SessionNotFoundError } from '../../src/adapters/types.ts';
 import type { ModelResult } from '../../src/models/index.ts';
 import { HELD_MAIL_HEAD } from '../../src/runner/mail.ts';
-import { MailWatch, SORT_SYSTEM, UNTRUSTED, digestText, dueSlot, isBuildEmail, parseEmails, quoted, readSort, type Email, type MailThread, type MailWatchSettings } from '../../src/mail-watch.ts';
+import { MailWatch, SORT_SYSTEM, UNTRUSTED, digestText, dueSlot, isBuildEmail, mailWatchSettings, mailWatchStatus, migrateMailWatchSetting, parseEmails, quoted, readSort, setMailWatchEnabled, type Email, type MailThread, type MailWatchSettings } from '../../src/mail-watch.ts';
 
 const quietLog = { info() {}, warn() {}, error() {}, debug() {} } as unknown as Logger;
 
@@ -24,7 +24,7 @@ function fakeClock(start = Date.parse('2026-11-20T01:30:00Z')) {
 }
 
 // A watcher over a fake host, mailbox and model.
-function watcher(opts: { emails?: Email[][]; answers?: string[]; settings?: MailWatchSettings; threads?: MailThread[]; check?: boolean; on?: boolean; decisions?: string; home?: string; run?: () => Promise<string> } = {}) {
+function watcher(opts: { emails?: Email[][]; answers?: string[]; settings?: MailWatchSettings; threads?: MailThread[]; check?: boolean; decisions?: string; home?: string; run?: () => Promise<string> } = {}) {
   const home = opts.home ?? tmpDir();
   const userHome = tmpDir();
   const clock = fakeClock();
@@ -48,7 +48,6 @@ function watcher(opts: { emails?: Email[][]; answers?: string[]; settings?: Mail
     clock,
     log: quietLog,
     timeZone: 'Australia/Perth',
-    on: () => opts.on ?? true,
     looks: () => true,
     settings: () => ({ command: 'fetch', ...(decisionsFile ? { decisions: [decisionsFile] } : {}), ...opts.settings }),
     run: opts.run ?? (async () => JSON.stringify(mailbox.shift() ?? [])),
@@ -152,11 +151,67 @@ test('mailWatch: a failing command is noted and nothing else happens', async () 
   assert.equal(t.state().failures, 1);
 });
 
-test('mailWatch: off, or without a command, it does nothing at all', async () => {
-  const off = watcher({ on: false, emails: [[PETER]] });
-  assert.equal(await off.w.look(), undefined);
+test('mailWatch: paused (enabled: false), or without a command, it does nothing at all', async () => {
+  const paused = watcher({ emails: [[PETER]], settings: { enabled: false } });
+  assert.equal(await paused.w.look(), undefined);
   const none = watcher({ emails: [[PETER]], settings: { command: '' } });
   assert.equal(await none.w.look(), undefined);
+});
+
+test('mailWatch: old experiments.mailWatch=false stays off before and after startup migration, keeping other settings', async () => {
+  // Paused under the old experiment switch with a configured command.
+  const home = tmpDir();
+  const cfgPath = path.join(home, 'runner.json');
+  fs.writeFileSync(
+    cfgPath,
+    JSON.stringify({
+      experiments: { mailWatch: false, archive: true },
+      mailWatch: { command: 'fetch', everyMinutes: 10, digestAt: ['08:00'] },
+    }),
+  );
+  // Even before migration runs, mailWatchSettings/mailWatchStatus keep it off.
+  assert.equal(mailWatchSettings(home)?.enabled, false);
+  assert.deepEqual(mailWatchStatus(home), { configured: true, on: false });
+  const before = watcher({ home, emails: [[PETER]], settings: mailWatchSettings(home) });
+  assert.equal(await before.w.look(), undefined);
+  assert.equal(before.calls.length, 0);
+
+  // Startup migration carries enabled: false onto mailWatch and drops experiments.mailWatch.
+  migrateMailWatchSetting(home);
+  const migrated = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  assert.deepEqual(migrated.experiments, { archive: true });
+  assert.deepEqual(migrated.mailWatch, { command: 'fetch', everyMinutes: 10, digestAt: ['08:00'], enabled: false });
+  assert.deepEqual(mailWatchStatus(home), { configured: true, on: false });
+
+  // An active old experiment drops its key and keeps the watcher running.
+  const activeHome = tmpDir();
+  const activeCfg = path.join(activeHome, 'runner.json');
+  fs.writeFileSync(activeCfg, JSON.stringify({ experiments: { mailWatch: true }, mailWatch: { command: 'fetch' } }));
+  migrateMailWatchSetting(activeHome);
+  const activeJson = JSON.parse(fs.readFileSync(activeCfg, 'utf8'));
+  assert.equal(activeJson.experiments, undefined);
+  assert.deepEqual(activeJson.mailWatch, { command: 'fetch' });
+  assert.deepEqual(mailWatchStatus(activeHome), { configured: true, on: true });
+
+  // No command configured: migration drops the old flag without creating an empty mailWatch object.
+  const emptyHome = tmpDir();
+  const emptyCfg = path.join(emptyHome, 'runner.json');
+  fs.writeFileSync(emptyCfg, JSON.stringify({ experiments: { mailWatch: false } }));
+  migrateMailWatchSetting(emptyHome);
+  assert.deepEqual(JSON.parse(fs.readFileSync(emptyCfg, 'utf8')), {});
+
+  // setMailWatchEnabled preserves existing settings on pause/resume, and removes mailWatch on remove.
+  setMailWatchEnabled(home, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).mailWatch, { command: 'fetch', everyMinutes: 10, digestAt: ['08:00'], enabled: true });
+  setMailWatchEnabled(home, false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).mailWatch, { command: 'fetch', everyMinutes: 10, digestAt: ['08:00'], enabled: false });
+  setMailWatchEnabled(home, false, { remove: true });
+  assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).mailWatch, undefined);
+
+  setMailWatchEnabled(emptyHome, false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(emptyCfg, 'utf8')).mailWatch, { enabled: false });
+  setMailWatchEnabled(emptyHome, false, { remove: true });
+  assert.equal(JSON.parse(fs.readFileSync(emptyCfg, 'utf8')).mailWatch, undefined);
 });
 
 // THREADBEAR-2G (20 Nov 2026): a runner handing over to a new release kept
@@ -215,7 +270,6 @@ test('mailWatch: a look given up on at handover changes nothing after', async ()
       clock: { now: () => Date.parse('2026-11-20T08:05:00Z'), setTimeout: (fn: () => void) => ((fire = fn), { cancel() {} }) },
       log: { ...quietLog, warn: (m: string) => void warned.push(m) } as unknown as Logger,
       timeZone: 'Australia/Perth',
-      on: () => true,
       looks: () => true,
       settings: () => ({ command: 'fetch', decisions: [path.join(userHome, 'MEMORY.md')] }),
       run: () => new Promise((resolve) => (printed = resolve)),
@@ -280,7 +334,6 @@ test('mailWatch: a given-up look whose save fails still lets the handover go on'
     clock: { now: () => Date.parse('2026-11-20T08:05:00Z'), setTimeout: (fn: () => void) => ((fire = fn), { cancel() {} }) },
     log: { ...quietLog, warn: (_m: string, f: object) => void warned.push(f) } as unknown as Logger,
     timeZone: 'Australia/Perth',
-    on: () => true,
     looks: () => true,
     settings: () => ({ command: 'fetch' }),
     run: () => new Promise(() => {}),
@@ -656,7 +709,6 @@ async function until(check: () => boolean, what: string): Promise<void> {
 
 function harness() {
   const home = tmpDir();
-  fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify({ experiments: { mailWatch: true } }));
   return makeHarness(home);
 }
 

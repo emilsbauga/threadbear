@@ -2256,6 +2256,38 @@ test('retired parts: projects.create and projects.update take a parentId and ign
   assert.doesNotMatch(projects.brief(rec(h, thread.id))!, /Parts:|a part of/);
 });
 
+// ------------------------------------------------- Notion boards, retired
+
+// Projects could name a Notion task board (`notion`) until 2 Dec 2026, when
+// project tasks replaced them: one saved by an older runner loads without
+// it, and old callers that still send one are heard and ignored.
+test('retired Notion boards: a saved notion is dropped on load, and projects.update and update_project ignore one', async () => {
+  const home = tmpDir();
+  const at = { createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z', createdBy: 'mike', folders: [], goals: '', state: '', notes: '' };
+  fs.writeFileSync(path.join(home, 'projects.json'), JSON.stringify({ projects: [
+    { ...at, id: 'p_board', title: 'Board', notion: 'https://www.notion.so/abc', briefCeiling: 'auto', briefKept: { full: { title: 'Board', folders: [], goals: '', state: '', notes: '', notion: 'https://www.notion.so/abc' } } },
+  ] }));
+  const projects = new Projects({ home, clock: new FakeClock(), log: nullLogger });
+  const h = makeHarness(home, {}, { projects });
+  projects.start(h.runner);
+  const [p] = projects.list();
+  assert.equal('notion' in p!, false);
+  assert.equal('notion' in (projects.record('p_board')!.briefKept!.full as object), false);
+  const m = projectMethods(projects);
+  assert.equal('notion' in (m['projects.update']({ projectId: 'p_board', notion: 'https://www.notion.so/def', state: 'Next' }) as { project: object }).project, false);
+  assert.equal(m['projects.refreshTasks'], undefined);
+  const saved = JSON.parse(fs.readFileSync(path.join(home, 'projects.json'), 'utf8')) as { projects: Record<string, unknown>[] };
+  assert.equal(JSON.stringify(saved).includes('notion'), false, 'none written back');
+  const { thread } = h.runner.create({ text: 'Work on the board', cwd: tmpDir(), accountId: 'claude-3' });
+  const tools = buildThreadbearTools(h.runner, thread.id, Date.now, undefined, projects);
+  const t = tools.find((x) => x.name === 'update_project')!;
+  assert.equal(Object.keys(t.inputSchema).includes('notion'), false, 'not offered to new sessions');
+  const r = await t.handler({ project: 'Board', notion: 'https://www.notion.so/ghi', goals: 'Ship' } as never, {} as never);
+  assert.equal(Boolean(r.isError), false, JSON.stringify(r.content));
+  assert.equal(projects.record('p_board')?.goals, 'Ship');
+  assert.equal('notion' in projects.record('p_board')!, false);
+});
+
 test('with project tasks on, the librarian adds open questions and ticks them off with the user\'s answer', async () => {
   let answer: unknown = {};
   let store!: ProjectTaskStore;
@@ -2310,6 +2342,33 @@ test('with project tasks on, the librarian adds open questions and ticks them of
   assert.equal(done.state, 'done');
   assert.equal(done.answer, 'No, iPhone only for now');
   assert.match(s.librarian.status().recent[0].text, /Ticked off a question/);
+  // While a thread is itself waiting on the user in Needs you, the librarian
+  // doesn't duplicate its ask as a separate project question, though it still
+  // closes any listed question the user settled.
+  const waiting = create('Should we drop patches?');
+  await finish(waiting.thread.id, [path.join(app, 'patches.ts')]);
+  const wRec = rec(h, waiting.thread.id);
+  wRec.needs = { seq: wRec.lastTurnCompletedSeq, needs: 'you', asks: [{ action: 'Drop patches?', why: 'Security' }] };
+  answer = {
+    projects: [p.id],
+    reasons: { [p.id]: 'Patches work' },
+    questions: { [p.id]: [{ title: 'Drop patches?' }] },
+    solved: { [qs[2].id]: 'Skip third' },
+  };
+  h.clock.advance(SETTLE_MS);
+  await tick(8);
+  assert.equal(store.list({ projectId: p.id }).some((q) => q.title === 'Drop patches?'), false);
+  // Solved still runs once the thread is in the project.
+  h.runner.send(waiting.thread.id, 'Skip third for now');
+  await tick();
+  await finish(waiting.thread.id, [path.join(app, 'patches.ts')]);
+  const wRec2 = rec(h, waiting.thread.id);
+  wRec2.needs = { seq: wRec2.lastTurnCompletedSeq, needs: 'you', asks: [{ action: 'Drop patches?', why: 'Security' }] };
+  h.clock.advance(CATCH_UP_MS);
+  await tick(8);
+  assert.equal(store.list({ projectId: p.id }).some((q) => q.title === 'Drop patches?'), false);
+  assert.equal(store.get(qs[2].id)?.state, 'done');
+  assert.equal(store.get(qs[2].id)?.answer, 'Skip third');
 });
 
 // Daybreak finding 219 (Codex's review of the fix): the librarian's state

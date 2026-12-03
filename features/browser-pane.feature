@@ -14,7 +14,7 @@ Feature: The Browser pane
   # (agent_browser.rs), and the stand-in can't listen on a file path there
   # (Windows wants a named pipe: listen EACCES on browserbear.sock).
 
-  @browserbear @windows-pending @browser.pages @rail.right @swift-pending
+  @browserbear @windows-pending @browser.pages @rail.right
   Scenario: The Browser button counts a thread's pages and the pane lists them
     Given BrowserBear has "Example Domain" at "https://example.com/" open for "Morning brief"
     When I open the thread "Morning brief"
@@ -22,8 +22,8 @@ Feature: The Browser pane
     When I click the right rail's Browser button
     Then the Browser pane lists "Example Domain" from "example.com" with "Show window"
 
-  @browserbear @windows-pending @browser.show @swift-pending
-  Scenario: Show window brings the selected page forward
+  @browserbear @windows-pending @browser.show
+  Scenario: Show window asks BrowserBear to bring the page's window forward
     Given BrowserBear has "Example Domain" at "https://example.com/" open for "Morning brief"
     When I open the thread "Morning brief"
     And I click the right rail's Browser button
@@ -32,7 +32,7 @@ Feature: The Browser pane
     When I press "Show window" on "Example Domain"
     Then BrowserBear was asked to show that page for "Morning brief"
 
-  @browserbear @windows-pending @browser.show @swift-pending
+  @browserbear @windows-pending @browser.show
   Scenario: A service supporting panelShow handles the first request
     Given BrowserBear supports panelShow
     And BrowserBear has "Example Domain" at "https://example.com/" open for "Morning brief"
@@ -41,14 +41,14 @@ Feature: The Browser pane
     And I press "Show window" on "Example Domain"
     Then BrowserBear received only the panelShow request for "Example Domain"
 
-  @browserbear @windows-pending @browser.handoff @swift-pending
+  @browserbear @windows-pending @browser.handoff
   Scenario: A handoff without a waiting agent has no Done button
     Given BrowserBear has "Sign in" at "https://login.example.com/" open for "Morning brief"
     When I open the thread "Morning brief"
     And the agent hands "Sign in" to me without waiting
     Then the Browser pane lists "Sign in" from "login.example.com" with "Show window"
 
-  @browserbear @windows-pending @browser.show @swift-pending
+  @browserbear @windows-pending @browser.show
   Scenario: A rejected Show window request explains the failure on the page
     Given BrowserBear has "Example Domain" at "https://example.com/" open for "Morning brief"
     When I open the thread "Morning brief"
@@ -57,7 +57,7 @@ Feature: The Browser pane
     And I press "Show window" on "Example Domain"
     Then the page "Example Domain" reports "This Chrome profile is not connected."
 
-  @browserbear @windows-pending @browser.handoff @swift-pending
+  @browserbear @windows-pending @browser.handoff
   Scenario: A page handed to me opens the pane by itself, and Done tells the agent
     Given BrowserBear has "Sign in" at "https://login.example.com/" open for "Morning brief"
     When I open the thread "Morning brief"
@@ -70,7 +70,7 @@ Feature: The Browser pane
     When the agent resumes work in "Sign in"
     Then the Browser pane lists "Sign in" from "login.example.com" with "Show window"
 
-  @browserbear @windows-pending @browser.handoff @panel.requests @swift-pending
+  @browserbear @windows-pending @browser.handoff @panel.requests
   Scenario: show_panel for the browser brings the Browser pane up
     Given BrowserBear has "Example Domain" at "https://example.com/" open for "Morning brief"
     When I open the thread "Morning brief"

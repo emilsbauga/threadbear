@@ -1233,6 +1233,13 @@ impl Threadbear {
                     ))
                 }
                 "recipes.updated" => self.load_recipes(cx),
+                "artifacts.dataChanged" => {
+                    if let Some(path) = params["path"].as_str() {
+                        let path = path.to_owned();
+                        self.side
+                            .update(cx, |side, cx| side.page_data_changed(&path, cx));
+                    }
+                }
                 "memoryVault.updated" => self.load_memory_vault(cx),
                 "plugins.updated" => {
                     self.agent_plugins_rev = self.agent_plugins_rev.wrapping_add(1);
@@ -2508,6 +2515,16 @@ impl Threadbear {
         if self.archive_on() {
             sidebar["archive"] = self.archive_search_dump(cx);
         }
+        // The projects under the Coordinated heading, by title.
+        let coordinated_projects: Vec<String> = {
+            let ids = self.coordinated_projects();
+            self.projects
+                .list
+                .iter()
+                .filter(|p| ids.contains(p.id.as_str()))
+                .map(|p| p.title.clone())
+                .collect()
+        };
         let mut dump = json!({
             "connection": connection,
             "selection": self.selection_dump(),
@@ -2571,6 +2588,7 @@ impl Threadbear {
             "actions": self.side.read(cx).thread(cx).map(|t| crate::patches::actions_dump(self.side.read(cx), &t)).unwrap_or_else(|| json!([])),
             "terminal": crate::terminal::dump(self, cx),
         });
+        dump["coordinatedProjects"] = json!(coordinated_projects);
         // An archived session in the thread's place (archive_search.rs),
         // outside the macro, which is at its recursion limit.
         dump["archivePage"] = self.archive_page_dump(cx);

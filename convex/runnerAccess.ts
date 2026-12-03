@@ -175,6 +175,7 @@ export const ACCESS: Record<string, Access> = {
   finishIntake: 'own',
   manageArtifact: 'owner',
   artifactData: 'owner',
+  artifactDataWatch: 'owner',
   upsertThreads: 'own',
   setPresence: 'own',
   removeThreads: 'own',

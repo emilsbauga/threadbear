@@ -2973,9 +2973,9 @@ impl Threadbear {
         )
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             let menu_rows = this.sort_menu_rows();
-            // As the Swift app's pull-down (a SwiftUI Menu) hangs: its
-            // edge a point left of the button's and 9 below it,
-            // measured off macOS 26's screen (features/tools/menu-shot.ts).
+            // As the Swift app's pull-down (a SwiftUI Menu) hung: its
+            // edge a point left of the button's and 9 below it, measured
+            // off macOS 26's screen (menu-shot.ts, gone with the Swift app).
             let button = this.sidebar.sort_button.get();
             let at = point(button.left() - px(1.), button.bottom() + px(9.));
             this.open_menu(None, menu_rows, at, false, window, cx);
@@ -3135,14 +3135,21 @@ impl Threadbear {
             .as_deref()
             .filter(|_| t.projects.as_ref().is_none_or(|ps| ps.is_empty()))
             .map(|id| (self.runner_icon_symbol(Some(id)), self.runner_place_of(id)));
+        // A project's coordinator wears the Projects list's ring, so it
+        // reads apart from the project's other threads when it reaches Inbox.
+        let coordinator = self
+            .coordinator_for_thread(&t.id)
+            .map(|c| c.state == threadbear_core::coordinators::State::Paused);
         let tile = render_tile(
             t,
             &look,
             behind,
             project_icon,
             runner_tile,
+            coordinator,
             if nested_row { NEST_TILE } else { TILE },
             p,
+            cx,
         );
         let offline = t
             .runner_id
@@ -3846,6 +3853,8 @@ impl Threadbear {
                 "mark": mark,
                 "trailing": tail.text,
                 "tile": tile,
+                // The ring round a coordinator's own tile, and whether it's grey.
+                "ring": self.coordinator_for_thread(&t.id).map(|c| if c.state == threadbear_core::coordinators::State::Paused { "paused" } else { "active" }),
                 "hoverButtons": hovered.then(|| mode.actions().iter().map(|a| self.row_action_tip(*a, t)).collect::<Vec<_>>()),
                 "runner": t.runner_id.as_deref().map(|id| self.runner_place_of(id)),
                 // Laid out within the part of the list that's showing (null
@@ -4072,14 +4081,22 @@ impl Threadbear {
 /// reads as Swift's cut-out does. `runner_tile`: another runner's thread with
 /// no project draws its machine's icon (a little larger, as a Mac mini is a
 /// flat box) in place of the folder, and names it in the tooltip.
+/// `coordinator`: a project coordinator's own thread, `Some(paused)`, gets
+/// the ring round its tile that the Projects list gives its project.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one call site, each argument a separate part of the row's look"
+)]
 fn render_tile(
     t: &ThreadSummary,
     look: &RowLook,
     behind: Hsla,
     project_icon: Option<&ProjectIcon>,
     runner_tile: Option<(&'static str, String)>,
+    coordinator: Option<bool>,
     tile_size: f32,
     p: &Palette,
+    cx: &App,
 ) -> impl IntoElement {
     // A nested thread's tile is smaller than its starter's (mockup sub-A).
     let scaled = move |n: f32| n * tile_size / TILE;
@@ -4087,6 +4104,11 @@ fn render_tile(
     let help = match &runner_tile {
         Some((_, place)) => format!("{place}, in {}", abbreviate_home(&t.cwd)),
         None => rows::tile_help(t),
+    };
+    let help = match coordinator {
+        Some(true) => format!("{help}'s coordinator, paused"),
+        Some(false) => format!("{help}'s coordinator"),
+        None => help,
     };
     let size = px(tile_size);
     let tinted = |content: AnyElement| {
@@ -4241,7 +4263,18 @@ fn render_tile(
                     .bg(behind),
             )
         })
-        .child(div().absolute().left_0().bottom_0().child(face))
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .bottom_0()
+                .child(match coordinator {
+                    Some(paused) => {
+                        crate::projects::coordinator_ringed(face, tile_size, 2., paused, cx)
+                    }
+                    None => face,
+                }),
+        )
         .when_some(mark, |s, m| s.child(m))
 }
 
