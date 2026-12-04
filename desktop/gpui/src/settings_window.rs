@@ -1094,16 +1094,22 @@ impl SettingsWindow {
         sections
     }
 
-
     fn thread_titles_section(
         &mut self,
         crumb: Option<SearchCrumb>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let on = self.app.upgrade().and_then(|a| {
-            a.read(cx).librarian.status.as_ref().and_then(|s| s.evolving_titles)
+            a.read(cx)
+                .librarian
+                .status
+                .as_ref()
+                .and_then(|s| s.evolving_titles)
         })?;
-        let busy = self.app.upgrade().is_some_and(|a| a.read(cx).librarian.busy.contains("titles"));
+        let busy = self
+            .app
+            .upgrade()
+            .is_some_and(|a| a.read(cx).librarian.busy.contains("titles"));
         let connected = self.app.upgrade().is_some_and(|a| a.read(cx).connected());
         let toggle = if busy {
             Spinner::new().with_size(px(14.)).into_any_element()
@@ -1111,14 +1117,23 @@ impl SettingsWindow {
             div()
                 .id("titles-disconnected")
                 .tip("Connect to the runner to change Evolving titles")
-                .child(crate::mac_switch::MacSwitch::new("settings-evolving-titles", on).disabled(true))
+                .child(
+                    crate::mac_switch::MacSwitch::new("settings-evolving-titles", on)
+                        .disabled(true),
+                )
                 .into_any_element()
         } else {
-            self.switch("settings-evolving-titles", on,
-                "Let the librarian update thread titles as the work moves on", cx,
+            self.switch(
+                "settings-evolving-titles",
+                on,
+                "Let the librarian update thread titles as the work moves on",
+                cx,
                 |this, on, cx| {
-                    this.app.update(cx, |app, cx| app.set_evolving_titles(on, cx)).ok();
-                })
+                    this.app
+                        .update(cx, |app, cx| app.set_evolving_titles(on, cx))
+                        .ok();
+                },
+            )
         };
         Some(section_in("settings-thread-titles", "Thread titles",
             "The librarian updates titles as the work moves on. Names you choose stay fixed. Turning this off keeps existing titles; new threads still get an initial name.",
@@ -1132,16 +1147,25 @@ impl SettingsWindow {
         crumb: Option<SearchCrumb>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let on = self.app.upgrade().is_none_or(|a| a.read(cx).settings.saved.hide_testing_windows != Some(false));
-        let switch = self.switch("settings-hide-testing-windows", on,
-            "Hide windows from new Threadbear test and debug copies", cx,
+        let on = self
+            .app
+            .upgrade()
+            .is_none_or(|a| a.read(cx).settings.saved.hide_testing_windows != Some(false));
+        let switch = self.switch(
+            "settings-hide-testing-windows",
+            on,
+            "Hide windows from new Threadbear test and debug copies",
+            cx,
             |this, on, cx| {
-                this.app.update(cx, |app, cx| {
-                    app.settings.saved.hide_testing_windows = Some(on);
-                    app.settings.save();
-                    cx.notify();
-                }).ok();
-            });
+                this.app
+                    .update(cx, |app, cx| {
+                        app.settings.saved.hide_testing_windows = Some(on);
+                        app.settings.save();
+                        cx.notify();
+                    })
+                    .ok();
+            },
+        );
         section_in("settings-testing-windows", "Testing",
             "Applies when a new scripted Threadbear test or debug copy starts on this Mac. Hidden copies still run and can take screenshots. Turn this off to see their windows; it does not affect the app you use or copies already running.",
             "explain how to run a test copy.", crumb,

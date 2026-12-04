@@ -1,24 +1,24 @@
 {
   "claude": {
-    "instructions": 3475,
-    "tools": 41702,
-    "total": 45177
+    "instructions": 3759,
+    "tools": 41851,
+    "total": 45610
   },
   "codex": {
-    "instructions": 2119,
-    "tools": 41801,
-    "total": 43920
+    "instructions": 2267,
+    "tools": 41950,
+    "total": 44217
   },
   "pi": {
     "full": {
-      "instructions": 3475,
-      "tools": 42233,
-      "total": 45708
+      "instructions": 3759,
+      "tools": 42382,
+      "total": 46141
     },
     "compact": {
-      "instructions": 3672,
+      "instructions": 3956,
       "tools": 2117,
-      "total": 5789
+      "total": 6073
     }
   },
   "worktreeInstructions": 654,

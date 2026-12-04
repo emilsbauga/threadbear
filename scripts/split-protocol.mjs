@@ -49,6 +49,7 @@ export const FILES = [
     sections: ['ACP agents', 'Settings and models', 'Standing instructions', 'Shared memory', 'Explain', 'Usage history', 'Pools'],
   },
   { file: 'hibernation', title: 'Hibernating', sections: ['Hibernate in words', 'Or if inbox empties'] },
+  { file: 'recap', title: 'Recap', sections: ['The recap box'] },
   {
     file: 'threads',
     title: 'Threads and turns',

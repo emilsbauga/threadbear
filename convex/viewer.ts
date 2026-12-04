@@ -11,6 +11,10 @@ import { checkPhoneToken } from './lib';
 import { machines } from './machines';
 
 const viewer = machines.viewer({ read: async () => true });
+// Intake has its own client and runner authorization. A phone or browser
+// token alone cannot read original messages, attachment manifests or leases.
+const privateIntakeTable = (table: string) =>
+  ['intakeTransfers', 'intakeMessages', 'intakeChunks', 'intakeClients'].includes(table);
 
 async function signedIn(ctx: QueryCtx, token: string): Promise<boolean> {
   try {
@@ -23,19 +27,30 @@ async function signedIn(ctx: QueryCtx, token: string): Promise<boolean> {
 
 export const overview = query({
   args: { ...viewerArgs.overview, token: v.string() },
-  handler: async (ctx, { token }) => ((await signedIn(ctx, token)) ? await viewer.overview(ctx) : null),
+  handler: async (ctx, { token }) => {
+    if (!await signedIn(ctx, token)) return null;
+    const overview = await viewer.overview(ctx);
+    if (!overview) return null;
+    const { intakeTransfer: _private, ...details } = overview.details;
+    return {
+      ...overview,
+      machines: overview.machines.filter(machine => !privateIntakeTable(machine.table)),
+      tables: overview.tables.filter(table => !privateIntakeTable(table.table)),
+      details,
+    };
+  },
 });
 export const counts = query({
   args: { ...viewerArgs.counts, token: v.string() },
-  handler: async (ctx, { token, ...args }) => ((await signedIn(ctx, token)) ? await viewer.counts(ctx, args) : null),
+  handler: async (ctx, { token, ...args }) => ((await signedIn(ctx, token) && args.machine !== 'intakeTransfer') ? await viewer.counts(ctx, args) : null),
 });
 export const rows = query({
   args: { ...viewerArgs.rows, token: v.string() },
-  handler: async (ctx, { token, ...args }) => ((await signedIn(ctx, token)) ? withoutSecrets(await viewer.rows(ctx, args)) : null),
+  handler: async (ctx, { token, ...args }) => ((await signedIn(ctx, token) && !privateIntakeTable(args.table)) ? withoutSecrets(await viewer.rows(ctx, args)) : null),
 });
 export const row = query({
   args: { ...viewerArgs.row, token: v.string() },
-  handler: async (ctx, { token, ...args }) => ((await signedIn(ctx, token)) ? withoutSecrets(await viewer.row(ctx, args)) : null),
+  handler: async (ctx, { token, ...args }) => ((await signedIn(ctx, token) && !privateIntakeTable(args.table)) ? withoutSecrets(await viewer.row(ctx, args)) : null),
 });
 
 // What a row may hold that no page shows: a box's boot token and key

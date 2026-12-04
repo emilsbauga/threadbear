@@ -9,6 +9,24 @@ API 66 adds the V2 temporary file transfer described below. No task agent is sta
 No client is enabled by default. A deployment administrator provisions a
 dedicated client; never give a capture device a deploy, runner or phone key.
 
+## Transfer storage compatibility
+
+Attachment transfers store their preparing/finalized/cancelled lifecycle as a
+`{ kind }` state machine (`convex/intakeTransferMachine.ts`). HTTP status and
+prepare replies keep their existing string states; receipt IDs, message IDs,
+leases, blocks and cleanup flags are unchanged. Delivery's saved/ignored field
+is a terminal local receipt outcome, not another transfer lifecycle.
+
+An existing deployment uses the normal staged backend upgrade: its temporary
+schema accepts old strings and machine objects while the bounded, resumable
+`intakeTransferState` backfill moves the existing receipt pointer into the
+machine state and fills absent boolean flags with their existing false meaning. The transfer
+machine refuses state-changing requests during that stage; clients retry.
+Once every row is converted, the final schema requires machine objects.
+No files or receipts are removed by this backfill. Reverting the backend to
+code from before machine states requires converting those states back to
+strings first; simply deploying its old schema would refuse the new rows.
+
 ## Consuming into Backlog
 
 Backend API 65 adds a runner-bound consumer behind the `externalIntake`

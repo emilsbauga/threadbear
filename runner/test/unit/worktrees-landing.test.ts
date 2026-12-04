@@ -792,7 +792,7 @@ test('pinned landing handles core.autocrlf=true without losing unrelated main ed
   await goodFmtReq;
 
   // Finding #23: SHA-256 repository (64-char commit SHAs) lands cleanly through sealed pinned clone.
-  const sha256Root = tmpDir();
+  const { root: sha256Root } = makeRepo('');
   const sha256Main = path.join(sha256Root, 'repo256');
   fs.mkdirSync(sha256Main, { recursive: true });
   sh(sha256Main, 'git init -q --object-format=sha256 -b main');

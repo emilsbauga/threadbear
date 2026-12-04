@@ -1,5 +1,6 @@
 // Runner-only delivery of external intake to dormant drafts. Sender receipts
 // remain immutable. Admin binding is explicit; clients cannot choose a runner.
+import { transitionIntakeTransfer } from './machines';
 import { internal } from './_generated/api';
 import { v } from 'convex/values';
 import { query, mutation, internalMutation } from './_generated/server';
@@ -27,7 +28,8 @@ export const ignoreMessage = internalMutation({
     if (row.deliveryState === 'saved' || (row.leaseUntil ?? 0) > Date.now()) throw new Error('Message is already saved or has a live lease');
     await ctx.db.patch("intakeMessages", row._id, { deliveryState: 'ignored' });
     if (row.transferId) {
-      await ctx.db.patch("intakeTransfers", row.transferId, { state: 'cancelled', cleanupPending: true });
+      await transitionIntakeTransfer(ctx, row.transferId, 'DISCARD');
+      await ctx.db.patch("intakeTransfers", row.transferId, { cleanupPending: true });
       await ctx.scheduler.runAfter(0, internal.intakeFiles.cleanDelivered, { transferId: row.transferId });
     }
     return null;

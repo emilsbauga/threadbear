@@ -863,3 +863,58 @@ From `refused`:
 - `REFUSED(setAt, afterSetAt) (grantHolder)` stays put. A repeated report changes no grant or login state.
 - `QUARANTINE(setAt, afterSetAt) (backend)` stays put. A legacy key replaces an older quarantined grant.
 - `ISSUE(setAt) (backend)` → `issued`. The owner sets a new token after this report, or a new boot exchange issues one.
+
+## intakeTransfer
+
+Private attachment blocks upload, become a durable receipt, or are cancelled and cleaned up before reuse.
+
+```mermaid
+stateDiagram-v2
+  direction LR
+  state "preparing" as preparing
+  preparing : receiptId?
+  note right of preparing
+Blocks may be uploaded; no delivery
+receipt exists yet.
+  end note
+  state "finalized" as finalized
+  finalized : receiptId
+  note right of finalized
+A durable receipt exists; files remain
+until local delivery is confirmed or
+explicitly ignored.
+  end note
+  state "cancelled" as cancelled
+  cancelled : receiptId?
+  note right of cancelled
+The blocks are being removed; the same
+manifest can be reused only after
+cleanup.
+  end note
+  [*] --> preparing : PREPARE (intake) / prepare
+  preparing --> finalized : FINALIZE(receiptId) (intake) / finalize
+  preparing --> cancelled : CANCEL (intake) / cancel
+  finalized --> cancelled : DISCARD (intake) / cancel
+  cancelled --> preparing : RESET (intake) / reset
+  cancelled --> cancelled : CANCEL (intake)
+  cancelled --> cancelled : DISCARD (intake)
+```
+
+How a row is born:
+
+- `PREPARE (intake)` → `preparing`. An authenticated client starts a validated attachment manifest.
+
+From `preparing`:
+
+- `FINALIZE(receiptId) (intake)` → `finalized`. All declared blocks exist and a durable receipt has been created atomically.
+- `CANCEL (intake)` → `cancelled`. The client cancels an unfinalized upload and schedules block cleanup.
+
+From `finalized`:
+
+- `DISCARD (intake)` → `cancelled`. The administrator ignores the undelivered receipt and schedules cleanup.
+
+From `cancelled`:
+
+- `RESET (intake)` → `preparing`. Cleanup finished and the authenticated client retries the identical manifest.
+- `CANCEL (intake)` stays put. A repeated cancellation remains cancelled without creating another receipt.
+- `DISCARD (intake)` stays put. An ignored receipt remains cancelled while cleanup is retried.

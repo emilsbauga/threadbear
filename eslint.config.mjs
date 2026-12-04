@@ -40,7 +40,9 @@ export default [
     // Mac can sort it the same way.
     files: ["convex/**"],
     rules: {
-      "mikecann-lint/status-on-state-machine": ["error", { ignore: ["projects.state", "threadIndex.status", "threadIndex.waitState"] }],
+      // deliveryState is the immutable local receipt outcome, not a workflow:
+      // a message is saved or ignored once; transfer state and leases govern work.
+      "mikecann-lint/status-on-state-machine": ["error", { ignore: ["projects.state", "threadIndex.status", "threadIndex.waitState", "intakeMessages.deliveryState"] }],
     },
   },
   {

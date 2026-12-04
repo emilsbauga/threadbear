@@ -136,6 +136,12 @@ the 30 minutes from when the thread was frozen, as before.
 
 Two things are particular to Threadbear, and each machine follows them:
 
+The fork's attachment intake transfer is also a machine
+(`convex/intakeTransferMachine.ts`). Its internal `state` becomes a kind object
+through the staged `intakeTransferState` backfill, while the HTTP boundary
+still returns strings. The stepping schema accepts both shapes; receipt and
+chunk IDs and cleanup flags stay unchanged (`docs/intake.md`).
+
 - **Clients read the state strings.** The App Store iPhone app, the website
   and older runners read `state` as plain strings (`phone:command`,
   `phone:waiting`, `relay:commandState`, `moves:moves`). A machine's state is

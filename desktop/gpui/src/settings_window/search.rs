@@ -74,6 +74,21 @@ impl SettingsWindow {
         cx: &App,
     ) -> Vec<String> {
         let mut titles = Vec::new();
+        if rules::matches_section(SettingsSection::ThreadTitles, query, &[])
+            && self.app.upgrade().is_some_and(|a| {
+                a.read(cx)
+                    .librarian
+                    .status
+                    .as_ref()
+                    .is_some_and(|s| s.evolving_titles.is_some())
+            })
+        {
+            titles.push(SettingsSection::ThreadTitles.title().to_owned());
+        }
+        #[cfg(target_os = "macos")]
+        if rules::matches_section(SettingsSection::Testing, query, &[]) {
+            titles.push(SettingsSection::Testing.title().to_owned());
+        }
         if let Some(s) = settings {
             if rules::matches_section(SettingsSection::NewThreads, query, &[&s.default_cwd]) {
                 titles.push(SettingsSection::NewThreads.title().to_owned());
@@ -221,6 +236,15 @@ impl SettingsWindow {
                     out.push(sec);
                 }
             }
+        }
+        if rules::matches_section(SettingsSection::ThreadTitles, query, &[]) {
+            if let Some(sec) = self.thread_titles_section(Some(self.crumb(Tab::General, cx)), cx) {
+                out.push(sec);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if rules::matches_section(SettingsSection::Testing, query, &[]) {
+            out.push(self.testing_windows_section(Some(self.crumb(Tab::General, cx)), cx));
         }
         if rules::matches_section(SettingsSection::Quitting, query, &[]) {
             out.push(self.quitting_section(Some(self.crumb(Tab::General, cx)), cx));

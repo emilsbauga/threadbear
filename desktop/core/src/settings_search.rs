@@ -9,6 +9,8 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsSection {
     NewThreads,
+    ThreadTitles,
+    Testing,
     Usage,
     Sleep,
     Quitting,
@@ -36,8 +38,10 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 27] = [
         Self::NewThreads,
+        Self::ThreadTitles,
+        Self::Testing,
         Self::Usage,
         Self::Sleep,
         Self::Quitting,
@@ -67,9 +71,13 @@ impl SettingsSection {
     /// The tab's script/link name (matches `settings_window::Tab::name`).
     pub const fn tab_name(self) -> &'static str {
         match self {
-            Self::NewThreads | Self::Usage | Self::Sleep | Self::Quitting | Self::Updates => {
-                "general"
-            }
+            Self::Testing
+            | Self::ThreadTitles
+            | Self::NewThreads
+            | Self::Usage
+            | Self::Sleep
+            | Self::Quitting
+            | Self::Updates => "general",
             Self::Appearance | Self::Panels => "appearance",
             Self::Notifications | Self::QuietInbox => "notifications",
             Self::Keyboard => "keyboard",
@@ -86,6 +94,8 @@ impl SettingsSection {
 
     pub const fn title(self) -> &'static str {
         match self {
+            Self::ThreadTitles => "Thread titles",
+            Self::Testing => "Testing",
             Self::NewThreads => "New threads",
             Self::Usage => "Usage",
             Self::Sleep => "Sleep",
@@ -118,6 +128,8 @@ impl SettingsSection {
     /// row labels and everyday words people look for.
     pub const fn keywords(self) -> &'static str {
         match self {
+            Self::ThreadTitles => "general thread titles evolving names librarian rename",
+            Self::Testing => "general testing hide windows debug invisible screenshots",
             Self::NewThreads => "general new threads default folder directory cwd start path",
             Self::Usage => {
                 "general usage spare week unused quota weekly fable sonnet opus limits model reset"
@@ -261,6 +273,18 @@ mod tests {
             "weave nonexistent",
             &["Weave merge"]
         ));
+    }
+
+    #[test]
+    fn finds_fork_settings_after_the_sidebar_move() {
+        assert_eq!(
+            matched("evolving titles", false),
+            vec![SettingsSection::ThreadTitles]
+        );
+        assert_eq!(
+            matched("testing windows", false),
+            vec![SettingsSection::Testing]
+        );
     }
 
     #[test]

@@ -15,6 +15,7 @@ import { commandStateFrom } from './commandStates';
 import { moveStateFrom } from './moveStates';
 import { requestStateFrom } from './requestStates';
 import { clearStateFrom } from './clearStates';
+import { transferStateOf } from './intakeTransferStates';
 
 // Rows per run: each is a small patch, and a command's row can be a few hundred KB.
 const PAGE = 100;
@@ -72,7 +73,21 @@ const tokenState: Step = async (ctx, cursor) => {
   return { cursor: page.continueCursor, done: page.isDone };
 };
 
-const BACKFILLS: Record<string, Step> = { commandState, moveState, requestState, clearState, tokenState };
+// Widened by transferStateField while this backfill runs. Receipt IDs move
+// into the state; missing flags mean false, as before. Chunks and leases
+// are untouched, and a repeated page is harmless.
+const intakeTransferState: Step = async (ctx, cursor) => {
+  const page = await ctx.db.query('intakeTransfers').paginate({ numItems: PAGE, cursor, maximumBytesRead: PAGE_BYTES });
+  for (const row of page.page) {
+    if (typeof row.state !== 'string' && row.localSaved !== undefined && row.cloudDeleted !== undefined && row.cleanupPending !== undefined) continue;
+    const oldReceipt = { receiptId: undefined };
+    // eslint-disable-next-line machines/no-direct-state-writes -- the transfer machine is off during this validated legacy-state backfill
+    await ctx.db.patch('intakeTransfers', row._id, { ...oldReceipt, state: transferStateOf(row), localSaved: Boolean(row.localSaved), cloudDeleted: Boolean(row.cloudDeleted), cleanupPending: Boolean(row.cleanupPending) });
+  }
+  return { cursor: page.continueCursor, done: page.isDone };
+};
+
+const BACKFILLS: Record<string, Step> = { commandState, moveState, requestState, clearState, tokenState, intakeTransferState };
 const mark = (name: string) => `backfill-${name}-done`;
 
 /** One run of a backfill from where the last left off. Run it until it says done. */

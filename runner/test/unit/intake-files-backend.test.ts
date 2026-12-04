@@ -13,6 +13,98 @@ async function setup() {
   await call(b.ctx, consumer.bindConsumer, { clientId: 'nanobot', runnerId: 'mac' });
   return b;
 }
+
+test('phone tokens cannot use the Machines page to read private intake transfers or receipts', async () => {
+  const b = await setup();
+  const viewer = load('viewer');
+  const token = 'intake-viewer-test-token';
+  const { sha256 } = load('lib');
+  await b.ctx.db.insert('tokens', { hash: await sha256(token), name: 'phone', kind: 'phone', expiresAt: Date.now() + 60_000, createdAt: Date.now() });
+  const prepared = await call(b.ctx, files.prepare, { keyHash: hash, message: { ...message, text: 'Private fixture' }, attachments: [] });
+  const receipt = await call(b.ctx, files.finalize, { keyHash: hash, messageId: message.messageId });
+  const overview = await call(b.ctx, viewer.overview, { token });
+  assert.ok(overview.machines.some((m: { name: string }) => m.name === 'command'));
+  assert.ok(!overview.machines.some((m: { name: string }) => m.name === 'intakeTransfer'));
+  assert.equal(await call(b.ctx, viewer.counts, { token, machine: 'intakeTransfer' }), null);
+  for (const [table, id] of [['intakeTransfers', prepared.body.transferId], ['intakeMessages', receipt.body.receiptId]]) {
+    assert.equal(await call(b.ctx, viewer.rows, { token, table }), null);
+    assert.equal(await call(b.ctx, viewer.row, { token, table, id }), null);
+  }
+});
+
+test('file transfer lifecycle stores machine states while the wire API stays strings', async () => {
+  const b = await setup();
+  const args = { keyHash: hash, message: { ...message, text: 'Lifecycle fixture' }, attachments: [] };
+  const prepared = await call(b.ctx, files.prepare, args);
+  assert.equal(prepared.body.state, 'preparing');
+  assert.deepEqual(b.rows('intakeTransfers')[0].state, { kind: 'preparing' });
+  await call(b.ctx, files.cancel, { keyHash: hash, messageId: message.messageId });
+  assert.deepEqual(b.rows('intakeTransfers')[0].state, { kind: 'cancelled' });
+  await call(b.ctx, files.cleanDelivered, { transferId: prepared.body.transferId });
+  assert.equal((await call(b.ctx, files.prepare, args)).body.state, 'preparing');
+  const finalized = await call(b.ctx, files.finalize, { keyHash: hash, messageId: message.messageId });
+  assert.equal(finalized.body.state, 'received');
+  assert.deepEqual(b.rows('intakeTransfers')[0].state, { kind: 'finalized', receiptId: finalized.body.receiptId });
+  assert.equal((await call(b.ctx, files.status, { keyHash: hash, messageId: message.messageId })).body.state, 'finalized');
+  assert.equal((await call(b.ctx, files.cancel, { keyHash: hash, messageId: message.messageId })).status, 409);
+  await assert.rejects(load('machines').transitionIntakeTransfer(b.ctx, prepared.body.transferId, 'RESET'), /state changed/);
+  assert.deepEqual(b.rows('intakeTransfers')[0].state, { kind: 'finalized', receiptId: finalized.body.receiptId });
+});
+
+test('the stepping schema admits old transfer rows only until their backfill finishes', async () => {
+  const { problem } = await import('../helpers/convex-validate.ts');
+  const states = load('intakeTransferStates');
+  const stepping = load('stepping');
+  assert.notEqual(problem(states.transferStateField(), 'preparing'), null);
+  stepping.STEPPING.push('intakeTransferState');
+  try {
+    for (const kind of ['preparing', 'finalized', 'cancelled']) {
+      assert.equal(problem(states.transferStateField(), kind), null);
+      assert.equal(problem(states.transferStateField(), { kind, ...(kind === 'finalized' ? { receiptId: 'intakeMessages:legacy' } : {}) }), null);
+    }
+    assert.notEqual(problem(states.transferStateField(), 'unknown'), null);
+    const off = stepping.unlessStepping('intakeTransferState', () => ({ send() {} }));
+    assert.throws(() => off.send(), /being updated/);
+  } finally {
+    stepping.STEPPING.length = 0;
+  }
+  assert.equal(problem(states.transferStateField(), { kind: 'preparing' }), null);
+  assert.notEqual(problem(states.transferStateField(), 'preparing'), null);
+});
+
+test('legacy transfer rows backfill in place without losing receipts, blocks or cleanup markers', async () => {
+  const b = await setup();
+  for (const state of ['preparing', 'finalized', 'cancelled']) {
+    const m = { ...message, messageId: `legacy-${state}` };
+    const prepared = await call(b.ctx, files.prepare, { keyHash: hash, message: m, attachments: [attachment] });
+    const row = b.rows('intakeTransfers').find(t => t._id === prepared.body.transferId)!;
+    row.state = state; // Rows stored before machine states.
+    row.cleanupPending = true;
+    row.cloudDeleted = false;
+    if (state === 'preparing') {
+      delete row.localSaved;
+      delete row.cloudDeleted;
+      delete row.cleanupPending;
+    }
+    row.uploaded = [1];
+    row.receiptId = await b.ctx.db.insert('intakeMessages', { clientId: 'nanobot', messageId: m.messageId, message: m, state: 'received', receivedAt: 123, transferId: row._id, leaseToken: 'a'.repeat(32), leaseUntil: 456 });
+    await b.ctx.db.insert('intakeChunks', { transferId: row._id, attachmentId: attachment.id, index: 0, storageId: b.file(`file:${state}`), bytes: 3, sha256: 'b'.repeat(64) });
+  }
+  const before = structuredClone(b.rows('intakeTransfers'));
+  const receipts = structuredClone(b.rows('intakeMessages'));
+  const chunks = structuredClone(b.rows('intakeChunks'));
+  const migrations = load('migrations');
+  assert.equal((await call(b.ctx, migrations.run, { name: 'intakeTransferState' })).done, true);
+  const expected = before.map(({ receiptId, ...row }) => ({ ...row, localSaved: Boolean(row.localSaved), cloudDeleted: Boolean(row.cloudDeleted), cleanupPending: Boolean(row.cleanupPending), state: { kind: row.state, receiptId } }));
+  assert.deepEqual(b.rows('intakeTransfers'), expected);
+  assert.deepEqual(b.rows('intakeMessages'), receipts);
+  assert.deepEqual(b.rows('intakeChunks'), chunks);
+  for (const row of before) {
+    assert.equal((await call(b.ctx, files.status, { keyHash: hash, messageId: row.messageId })).body.state, row.state);
+  }
+  await call(b.ctx, migrations.run, { name: 'intakeTransferState' });
+  assert.deepEqual(b.rows('intakeTransfers'), expected);
+});
 test('file intake remains invisible until complete, preserves receipt and deletes blobs only after local confirmation', async () => {
   const b = await setup();
   const args = { keyHash: hash, message, attachments: [attachment] };

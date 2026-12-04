@@ -23,11 +23,12 @@ import { box as boxMachine } from './boxMachine';
 import { cloudToken as cloudTokenMachine } from './cloudTokenMachine';
 import { relayInstall as relayInstallMachine } from './relayInstallMachine';
 import { boxTokenGrant as boxTokenGrantMachine } from './boxTokenGrantMachine';
+import { intakeTransfer as intakeTransferMachine } from './intakeTransferMachine';
 import { steppingFor } from './stepping';
 import { wakeIfAsleep, wakeLevelOf } from './boxHooks';
 
 // A machine whose backfill's stepping stone is being deployed is left out (stepping.ts).
-export const machines: Machines<typeof appSchema> = defineMachines(appSchema, [...(steppingFor('commandState') ? [] : [commandMachine]), ...(steppingFor('moveState') ? [] : [moveMachine]), ...(steppingFor('requestState') ? [] : [requestMachine]), ...(steppingFor('clearState') ? [] : [clearMachine]), boxMachine, ...(steppingFor('tokenState') ? [] : [cloudTokenMachine]), relayInstallMachine, boxTokenGrantMachine] as never, {
+export const machines: Machines<typeof appSchema> = defineMachines(appSchema, [...(steppingFor('commandState') ? [] : [commandMachine]), ...(steppingFor('moveState') ? [] : [moveMachine]), ...(steppingFor('requestState') ? [] : [requestMachine]), ...(steppingFor('clearState') ? [] : [clearMachine]), boxMachine, ...(steppingFor('tokenState') ? [] : [cloudTokenMachine]), relayInstallMachine, boxTokenGrantMachine, ...(steppingFor('intakeTransferState') ? [] : [intakeTransferMachine])] as never, {
   mutation,
   internalMutation,
   internalQuery,
@@ -44,6 +45,18 @@ export const box = boxMachine;
 export const cloudToken = cloudTokenMachine;
 export const relayInstall = relayInstallMachine;
 export const boxTokenGrant = boxTokenGrantMachine;
+export const intakeTransfer = intakeTransferMachine;
+
+export async function transitionIntakeTransfer(ctx: MutationCtx, id: Id<'intakeTransfers'>, type: 'RESET' | 'FINALIZE' | 'CANCEL' | 'DISCARD', receiptId?: Id<'intakeMessages'>): Promise<void> {
+  if (type === 'FINALIZE') {
+    if (!receiptId) throw new ConvexError({ kind: 'badArgs', message: 'A finalized transfer needs its receipt.' });
+    const result = await intakeTransfer.send(ctx, id, { type, receiptId });
+    if (result.status !== 'done') throw new ConvexError({ kind: 'conflict', message: 'The transfer state changed; retry the request.' });
+    return;
+  }
+  const result = await intakeTransfer.send(ctx, id, { type });
+  if (result.status !== 'done') throw new ConvexError({ kind: 'conflict', message: 'The transfer state changed; retry the request.' });
+}
 
 /**
  * A new command, pending for its runner: the machine's QUEUE, which writes

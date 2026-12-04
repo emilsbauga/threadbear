@@ -15,6 +15,7 @@ import { requiredUnlessStepping } from './stepping';
 import { tokenStateV } from './cloudTokenStates';
 import { installStateV } from './relayInstallStates';
 import { grantStateV } from './boxTokenGrantStates';
+import { transferStateField, legacyTransferFields } from './intakeTransferStates';
 
 // A thread's sharing, as the runner mirrors it (ThreadShare in
 // docs/protocol.md): "link" is readable by anyone with /s/<slug>; "off"
@@ -417,11 +418,18 @@ export const appSchema = defineSchema({
     consumerRunnerId: v.optional(v.string()),
   }).index('by_client', ['clientId']).index('by_hash', ['keyHash']).index('by_consumer', ['consumerRunnerId']),
   intakeTransfers: defineTable({
-    clientId: v.string(), messageId: v.string(), message: v.object({ messageId: v.string(), source: v.union(v.literal('email'), v.literal('telegram')), sourceMessageId: v.string(), text: v.string(), sentAt: v.string(), sender: v.optional(v.string()) }),
+    clientId: v.string(), messageId: v.string(), message: v.object({
+      messageId: v.string(), source: v.union(v.literal('email'), v.literal('telegram')),
+      sourceMessageId: v.string(), text: v.string(), sentAt: v.string(),
+      // eslint-disable-next-line machines/no-optional-on-machine-tables -- Original sender metadata can be absent in any transfer state.
+      sender: v.optional(v.string()),
+    }),
     attachments: v.array(v.object({ id: v.string(), name: v.string(), mediaType: v.string(), size: v.number(), sha256: v.string() })), uploaded: v.array(v.number()),
-    state: v.union(v.literal('preparing'), v.literal('finalized'), v.literal('cancelled')),
-    updatedAt: v.number(), receiptId: v.optional(v.id('intakeMessages')),
-    localSaved: v.optional(v.boolean()), cloudDeleted: v.optional(v.boolean()), cleanupPending: v.optional(v.boolean()),
+    state: transferStateField(),
+    updatedAt: v.number(), ...legacyTransferFields(),
+    localSaved: requiredUnlessStepping('intakeTransferState', v.boolean()),
+    cloudDeleted: requiredUnlessStepping('intakeTransferState', v.boolean()),
+    cleanupPending: requiredUnlessStepping('intakeTransferState', v.boolean()),
   }).index('by_client_message', ['clientId', 'messageId']).index('by_cleanup', ['cleanupPending']),
   intakeChunks: defineTable({
     transferId: v.id('intakeTransfers'), attachmentId: v.string(), index: v.number(),

@@ -118,9 +118,6 @@
     }
   },
   "convex/push.ts": {
-    "@convex-dev/no-process-env": {
-      "count": 3
-    },
     "@typescript-eslint/no-explicit-any": {
       "count": 1
     }
@@ -234,11 +231,6 @@
   "runner/src/adapters/codex/normalize.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
-    }
-  },
-  "runner/src/adapters/codex/tools.ts": {
-    "@eslint-community/eslint-comments/require-description": {
-      "count": 3
     }
   },
   "runner/src/adapters/codex/types.ts": {

@@ -4,6 +4,8 @@ import { v } from 'convex/values';
 import { httpAction, internalMutation, internalQuery, query } from './_generated/server';
 import { internal, api } from './_generated/api';
 import { messageFields, validate } from './intake';
+import { intakeTransfer, transitionIntakeTransfer } from './machines';
+import { transferStateOf } from './intakeTransferStates';
 import { runnerAuth, actAs, sha256 } from './lib';
 import type { MutationCtx, QueryCtx } from './_generated/server';
 import type { Doc, Id } from './_generated/dataModel';
@@ -23,7 +25,7 @@ async function transfer(ctx: QueryCtx | MutationCtx, clientId: string, messageId
   return ctx.db.query('intakeTransfers').withIndex('by_client_message', q => q.eq('clientId', clientId).eq('messageId', messageId)).unique();
 }
 function summary(t: Doc<'intakeTransfers'>) {
-  return { transferId: t._id, state: t.state, chunkSize: BLOCK_BYTES, localSaved: Boolean(t.localSaved), cloudDeleted: Boolean(t.cloudDeleted),
+  return { transferId: t._id, state: transferStateOf(t).kind, chunkSize: BLOCK_BYTES, localSaved: Boolean(t.localSaved), cloudDeleted: Boolean(t.cloudDeleted),
     attachments: t.attachments.map((f, i) => ({ ...f, blocks: count(f), uploaded: t.uploaded[i] ?? 0 })) };
 }
 export const prepare = internalMutation({
@@ -43,9 +45,10 @@ export const prepare = internalMutation({
     if (t) {
       if ((['messageId', 'source', 'sourceMessageId', 'text', 'sentAt', 'sender'] as const).some(k => t.message[k] !== m[k])
         || t.attachments.length !== attachments.length || t.attachments.some((f, i) => (['id', 'name', 'mediaType', 'size', 'sha256'] as const).some(k => f[k] !== attachments[i][k]))) return fail(409, 'Message ID already has different content');
-      if (t.state === 'cancelled') {
+      if (transferStateOf(t).kind === 'cancelled') {
         if (!t.cloudDeleted) return fail(409, 'Cancelled upload cleanup is pending');
-        await ctx.db.patch("intakeTransfers", t._id, { state: 'preparing', uploaded: attachments.map(() => 0), cloudDeleted: false, updatedAt: Date.now() });
+        await transitionIntakeTransfer(ctx, t._id, 'RESET');
+        await ctx.db.patch("intakeTransfers", t._id, { uploaded: attachments.map(() => 0), cloudDeleted: false, updatedAt: Date.now() });
         return { status: 200, body: summary((await ctx.db.get("intakeTransfers", t._id))!) };
       }
       return { status: 200, body: summary(t) };
@@ -54,7 +57,9 @@ export const prepare = internalMutation({
     const hourStart = Math.floor(Date.now() / 3_600_000) * 3_600_000;
     const n = c.hourStart === hourStart ? c.hourCount ?? 0 : 0;
     if (n >= 120) return fail(429, 'New-message allowance reached; retry next UTC hour');
-    const id = await ctx.db.insert('intakeTransfers', { clientId: c.clientId, messageId: m.messageId, message: m, attachments, uploaded: attachments.map(() => 0), state: 'preparing', updatedAt: Date.now() });
+    const created = await intakeTransfer.create(ctx, { clientId: c.clientId, messageId: m.messageId, message: m, attachments, uploaded: attachments.map(() => 0), localSaved: false, cloudDeleted: false, cleanupPending: false, updatedAt: Date.now() }, { type: 'PREPARE' });
+    if (created.status !== 'done') throw new Error('The transfer could not be prepared.');
+    const id = created.id as Id<'intakeTransfers'>;
     await ctx.db.patch("intakeClients", c._id, { hourStart, hourCount: n + 1 });
     return { status: 201, body: summary((await ctx.db.get("intakeTransfers", id))!) };
   },
@@ -67,7 +72,7 @@ export const uploadAllowed = internalQuery({
     const c = await auth(ctx, keyHash); if (!c) return fail(401, 'Invalid intake credential');
     const t = await transfer(ctx, c.clientId, messageId);
     if (!t) return fail(404, 'Transfer not found');
-    if (t.state !== 'preparing') return fail(409, 'Transfer is not accepting uploads');
+    if (transferStateOf(t).kind !== 'preparing') return fail(409, 'Transfer is not accepting uploads');
     const f = t.attachments.find(f => f.id === attachmentId);
     if (!f || !Number.isSafeInteger(index) || index < 0 || index >= count(f)) return fail(400, 'Invalid attachment block');
     return { status: 200, body: { bytes: expected(f, index) } };
@@ -78,7 +83,7 @@ export const putChunk = internalMutation({
   handler: async (ctx, { keyHash, messageId, attachmentId, index, storageId, bytes, sha256 }): Promise<Outcome> => {
     const c = await auth(ctx, keyHash); if (!c) return fail(401, 'Invalid intake credential');
     const t = await transfer(ctx, c.clientId, messageId);
-    if (!t || t.state !== 'preparing') return fail(409, 'Transfer is not accepting uploads');
+    if (!t || transferStateOf(t).kind !== 'preparing') return fail(409, 'Transfer is not accepting uploads');
     const pos = t.attachments.findIndex(f => f.id === attachmentId), f = t.attachments[pos];
     if (!f || !Number.isSafeInteger(index) || index < 0 || index >= count(f) || bytes !== expected(f, index) || !/^[a-f0-9]{64}$/.test(sha256)) return fail(400, 'Invalid attachment block');
     const old = await ctx.db.query('intakeChunks').withIndex('by_block', q => q.eq('transferId', t._id).eq('attachmentId', attachmentId).eq('index', index)).unique();
@@ -97,12 +102,13 @@ export const finalize = internalMutation({
   handler: async (ctx, { keyHash, messageId }): Promise<Outcome> => {
     const c = await auth(ctx, keyHash); if (!c) return fail(401, 'Invalid intake credential');
     const t = await transfer(ctx, c.clientId, messageId); if (!t) return fail(404, 'Transfer not found');
-    let id = t.receiptId;
+    let id = transferStateOf(t).receiptId;
     if (!id) {
-      if (t.state !== 'preparing' || t.attachments.some((f, i) => (t.uploaded[i] ?? 0) !== count(f))) return fail(409, 'Attachments are not complete');
+      if (transferStateOf(t).kind !== 'preparing' || t.attachments.some((f, i) => (t.uploaded[i] ?? 0) !== count(f))) return fail(409, 'Attachments are not complete');
       id = await ctx.db.insert('intakeMessages', { clientId: c.clientId, messageId, message: t.message, attachments: t.attachments, ...(t.attachments.length ? { hasAttachments: true } : {}),
         transferId: t._id, state: 'received', receivedAt: Date.now() });
-      await ctx.db.patch("intakeTransfers", t._id, { state: 'finalized', receiptId: id, updatedAt: Date.now() });
+      await transitionIntakeTransfer(ctx, t._id, 'FINALIZE', id);
+      await ctx.db.patch("intakeTransfers", t._id, { updatedAt: Date.now() });
       const row = (await ctx.db.get("intakeMessages", id))!;
       return { status: 201, body: { receiptId: id, messageId, state: row.state, receivedAt: row.receivedAt } };
     }
@@ -116,7 +122,8 @@ export const status = internalQuery({
     const c = await auth(ctx, keyHash); if (!c) return fail(401, 'Invalid intake credential');
     const t = await transfer(ctx, c.clientId, messageId);
     if (!t) return fail(404, 'Transfer not found');
-    const row = t.receiptId ? await ctx.db.get("intakeMessages", t.receiptId) : null;
+    const receiptId = transferStateOf(t).receiptId;
+    const row = receiptId ? await ctx.db.get("intakeMessages", receiptId) : null;
     return { status: 200, body: { ...summary(t), ...(row ? { receipt: { receiptId: row._id, messageId: row.messageId, state: row.state, receivedAt: row.receivedAt } } : {}) } };
   },
 });
@@ -125,8 +132,9 @@ export const cancel = internalMutation({
   handler: async (ctx, { keyHash, messageId }): Promise<Outcome> => {
     const c = await auth(ctx, keyHash); if (!c) return fail(401, 'Invalid intake credential');
     const t = await transfer(ctx, c.clientId, messageId); if (!t) return fail(404, 'Transfer not found');
-    if (t.receiptId) return fail(409, 'Finalized transfers cannot be cancelled');
-    await ctx.db.patch("intakeTransfers", t._id, { state: 'cancelled', cleanupPending: true });
+    if (transferStateOf(t).receiptId) return fail(409, 'Finalized transfers cannot be cancelled');
+    await transitionIntakeTransfer(ctx, t._id, 'CANCEL');
+    await ctx.db.patch("intakeTransfers", t._id, { cleanupPending: true });
     await ctx.scheduler.runAfter(0, internal.intakeFiles.cleanDelivered, { transferId: t._id });
     return { status: 200, body: { cancelled: true } };
   },
@@ -135,11 +143,11 @@ export const cleanDelivered = internalMutation({
   args: { transferId: v.id('intakeTransfers') }, returns: v.null(),
   handler: async (ctx, { transferId }) => {
     const t = await ctx.db.get("intakeTransfers", transferId);
-    if (!t || (!t.localSaved && t.state !== 'cancelled')) return null;
+    if (!t || (!t.localSaved && transferStateOf(t).kind !== 'cancelled')) return null;
     const chunks = await ctx.db.query('intakeChunks').withIndex('by_block', q => q.eq('transferId', transferId)).take(32);
     for (const c of chunks) { await ctx.storage.delete(c.storageId); await ctx.db.delete("intakeChunks", c._id); }
     if (chunks.length === 32) await ctx.scheduler.runAfter(0, internal.intakeFiles.cleanDelivered, { transferId });
-    else await ctx.db.patch("intakeTransfers", transferId, { cloudDeleted: true, cleanupPending: undefined });
+    else await ctx.db.patch("intakeTransfers", transferId, { cloudDeleted: true, cleanupPending: false });
     return null;
   },
 });
