@@ -529,11 +529,16 @@ export const ACP_WAKE_GRACE_MS = 90_000;
 // OpenCode's background turn fiber streams normal session/update events with
 // no session/prompt in flight and sends no end-of-turn notification when the
 // woken turn finishes. Settle once all tools, cards and MCP calls are clear.
+// Only local fast tools (read/edit/delete/move/search, non-MCP) have a stall
+// ceiling; non-local tools (shell/execute, MCP, sub-agents, fetch, unclassified)
+// legitimately run silently for 10-30+ minutes (OpenCode's default foreground
+// shell timeout before backgrounding is 600 s), so they pause settle/stall
+// timers just like prompted turns (stallWatchdogMode).
 export const UNSOLICITED_END_TURN_SETTLE_MS = 5_000;
 export const UNSOLICITED_END_TURN_WAIT_TEXT_MS = 15_000;
 export const UNSOLICITED_TEXT_SETTLE_MS = 30_000;
 export const UNSOLICITED_IDLE_SETTLE_MS = 60_000;
-export const UNSOLICITED_TOOL_STALL_MS = 10 * 60_000;
+export const UNSOLICITED_TOOL_STALL_MS = 5 * 60_000;
 // Conservative stall watchdogs for a live session/prompt turn with no RPC
 // activity. Paused while waiting on user approvals/questions, any Threadbear
 // HTTP MCP call, Antigravity's quota deadline, or any open shell, MCP,
@@ -827,10 +832,12 @@ export class AcpSession implements AgentSession {
         onCallStart: () => {
           this.activeOwnMcpCalls++;
           this.syncTurnStallWatchdog();
+          this.syncUnsolicitedSettle();
         },
         onCallEnd: () => {
           this.activeOwnMcpCalls = Math.max(0, this.activeOwnMcpCalls - 1);
           this.syncTurnStallWatchdog({ reset: true });
+          this.syncUnsolicitedSettle();
         },
         onToolStart: (toolName, args) => this.mcpToolStart(toolName, args),
         onToolResult: (itemId, ok, text) => this.mcpToolResult(itemId, ok, text),
@@ -1071,7 +1078,10 @@ export class AcpSession implements AgentSession {
     if (this.guard && !this.replaying && this.checkGuard(method, params)) return;
     if (!this.replaying) this.noteFailure(method, params);
     if (method !== 'session/update' || !isPlainObject(params)) {
-      if (!this.replaying && this.isTurnProgressNotification(method, params)) this.syncTurnStallWatchdog({ reset: true });
+      if (!this.replaying && this.isTurnProgressNotification(method, params)) {
+        this.syncTurnStallWatchdog({ reset: true });
+        if (method === 'opencode/retry' || method === 'opencode/compaction') this.syncUnsolicitedSettle();
+      }
       return;
     }
     if (this.sessionId && params.sessionId !== undefined && params.sessionId !== this.sessionId) return;
@@ -1147,7 +1157,7 @@ export class AcpSession implements AgentSession {
       } else if (outputs.some((o) => o.kind === 'delta' || o.kind === 'event')) {
         this.turn.lastActivity = 'other';
       }
-      this.syncUnsolicitedSettle();
+      if (updateKind && TURN_UPDATES.has(updateKind)) this.syncUnsolicitedSettle();
     }
     if (this.turn && this.deps.agent.provider === 'antigravity' && this.antigravityUpdate(this.turn, update, outputs)) {
       this.chunkBuffer = '';
@@ -1703,7 +1713,7 @@ export class AcpSession implements AgentSession {
         this.pending.delete(id);
         this.proc.respond(id, { outcome: { outcome: 'cancelled' } });
         this.syncQuotaDeadline();
-        this.syncUnsolicitedSettle();
+        if (!child) this.syncUnsolicitedSettle();
         this.syncTurnStallWatchdog({ reset: true });
       });
       return;
@@ -1719,7 +1729,7 @@ export class AcpSession implements AgentSession {
         this.pending.delete(id);
         this.proc.respond(id, { action: 'cancel' });
         this.syncQuotaDeadline();
-        this.syncUnsolicitedSettle();
+        if (!child) this.syncUnsolicitedSettle();
         this.syncTurnStallWatchdog({ reset: true });
       });
       return;
@@ -1763,6 +1773,7 @@ export class AcpSession implements AgentSession {
     // No plain allow or reject on offer: nothing ever goes ahead by default.
     this.proc.respond(id, optionId ? { outcome: { outcome: 'selected', optionId } } : { outcome: { outcome: 'cancelled' } });
     this.syncQuotaDeadline();
+    if (!call || typeof call === 'string') this.syncUnsolicitedSettle();
     this.syncTurnStallWatchdog({ reset: true });
   }
 
@@ -2183,7 +2194,7 @@ export class AcpSession implements AgentSession {
     const pending: Pending = { abort: new AbortController(), options, ...(child ? { childId: child.id } : {}) };
     this.pending.set(id, pending);
     this.syncQuotaDeadline();
-    this.syncUnsolicitedSettle();
+    if (!child) this.syncUnsolicitedSettle();
     this.syncTurnStallWatchdog();
     const cardTitle = child?.title && !title.startsWith(`${child.title}: `) ? firstLineSafely(`${child.title}: ${title}`, 200, '…') : title;
     let a: ToolApprovalAnswer;
@@ -2210,11 +2221,11 @@ export class AcpSession implements AgentSession {
     // Already answered as cancelled: an interrupt, or the session ending.
     if (!this.pending.delete(id)) return;
     this.syncQuotaDeadline();
-    this.syncUnsolicitedSettle();
     if (a.decision === 'expired') {
       if (typeof callId === 'string') this.normalizer.answered(callId, false);
       else this.normalizer.answeredChild(callId.childId, callId.id, false);
       this.proc.respond(id, { outcome: { outcome: 'cancelled' } });
+      if (!child) this.syncUnsolicitedSettle();
       this.syncTurnStallWatchdog({ reset: true });
       return;
     }
@@ -2251,6 +2262,7 @@ export class AcpSession implements AgentSession {
     if (p.mode !== 'form') {
       this.sink.output({ kind: 'event', event: { type: 'system.note', text: `${name} asked for something Threadbear can't show (${String(p.mode)}), so it was declined.` } });
       this.proc.respond(id, { action: 'decline' });
+      if (!child) this.syncUnsolicitedSettle();
       this.syncTurnStallWatchdog({ reset: true });
       return;
     }
@@ -2259,6 +2271,7 @@ export class AcpSession implements AgentSession {
     if (built && 'unshown' in built) {
       this.sink.output({ kind: 'event', event: { type: 'system.note', text: `${built.unshown} It was declined.` } });
       this.proc.respond(id, { action: 'decline' });
+      if (!child) this.syncUnsolicitedSettle();
       this.syncTurnStallWatchdog({ reset: true });
       return;
     }
@@ -2266,7 +2279,7 @@ export class AcpSession implements AgentSession {
     const pending: Pending = { abort: new AbortController(), options: [], cancelled: { action: 'cancel' }, ...(child ? { childId: child.id } : {}) };
     this.pending.set(id, pending);
     this.syncQuotaDeadline();
-    this.syncUnsolicitedSettle();
+    if (!child) this.syncUnsolicitedSettle();
     this.syncTurnStallWatchdog();
     let a: QuestionAnswer;
     try {
@@ -2278,7 +2291,7 @@ export class AcpSession implements AgentSession {
     // Already answered as cancelled: an interrupt, or the session ending.
     if (!this.pending.delete(id)) return;
     this.syncQuotaDeadline();
-    this.syncUnsolicitedSettle();
+    if (!child) this.syncUnsolicitedSettle();
     this.syncTurnStallWatchdog({ reset: true });
     if (!a.answers) return void this.proc.respond(id, { action: 'decline' });
     if (!built) return void this.proc.respond(id, a.answers[questions[0].question] === 'Accept' ? { action: 'accept', content: {} } : { action: 'decline' });
@@ -3046,24 +3059,58 @@ export class AcpSession implements AgentSession {
     this.syncUnsolicitedSettle();
   }
 
+  private unsolicitedOpenTools(): OpenAcpTool[] {
+    return this.normalizer.openTools().filter((t) => !this.suppressedToolIds.has(t.id));
+  }
+
   private syncUnsolicitedSettle(): void {
     const turn = this.turn;
     if (!turn?.unsolicited) return;
     clearTimeout(turn.settleTimer);
     turn.settleTimer = undefined;
-    if (this.state !== 'turn') return;
-    if (this.hasMainPending() || this.openMcpCalls.size > 0) return;
+    if (this.state !== 'turn' || turn.interrupted) return;
+    if (this.hasMainPending() || this.openMcpCalls.size > 0 || this.activeOwnMcpCalls > 0) return;
     const cfg = this.deps.unsolicitedSettleMs;
-    const runningTools = this.normalizer.hasRunningTools();
-    const ms = runningTools
-      ? (cfg?.toolStall ?? UNSOLICITED_TOOL_STALL_MS)
-      : turn.endTurnAccepted
+    const open = this.unsolicitedOpenTools();
+    if (open.length > 0) {
+      // Pause while any non-local tool (shell/execute, MCP, sub-agent, fetch,
+      // unclassified) is open so long foreground commands are never raced or
+      // prematurely closed as completed (3 Dec 2026, e4828320).
+      if (!open.every((t) => this.isLocalFastTool(t))) return;
+      const ms = cfg?.toolStall ?? UNSOLICITED_TOOL_STALL_MS;
+      turn.settleTimer = setTimeout(() => {
+        if (this.turn !== turn || this.state !== 'turn' || turn.interrupted) return;
+        if (this.hasMainPending() || this.openMcpCalls.size > 0 || this.activeOwnMcpCalls > 0) return;
+        const current = this.unsolicitedOpenTools();
+        if (!current.length || !current.every((t) => this.isLocalFastTool(t))) {
+          this.syncUnsolicitedSettle();
+          return;
+        }
+        const first = current[0]!;
+        const label = firstLineSafely(first.name || first.title || first.acpKind || 'a local tool', 60, '…');
+        const name = providerName(this.deps.agent.provider);
+        const wait = formatStallDuration(ms);
+        const detail = `${name} stopped responding while running ${label} (${wait} with no update), so the session was stopped. Send a message to continue.`;
+        this.failFatal(detail, 'stall');
+      }, ms);
+      turn.settleTimer.unref();
+      return;
+    }
+    const ms = turn.endTurnAccepted
       ? (turn.sawText ? (cfg?.endTurn ?? UNSOLICITED_END_TURN_SETTLE_MS) : (cfg?.endTurnWaitText ?? UNSOLICITED_END_TURN_WAIT_TEXT_MS))
       : turn.lastActivity === 'text'
       ? (cfg?.text ?? UNSOLICITED_TEXT_SETTLE_MS)
       : (cfg?.idle ?? UNSOLICITED_IDLE_SETTLE_MS);
     turn.settleTimer = setTimeout(() => {
-      if (this.turn === turn && this.state === 'turn' && !this.hasMainPending() && !this.openMcpCalls.size && (runningTools || !this.normalizer.hasRunningTools())) {
+      if (
+        this.turn === turn &&
+        this.state === 'turn' &&
+        !turn.interrupted &&
+        !this.hasMainPending() &&
+        !this.openMcpCalls.size &&
+        !this.activeOwnMcpCalls &&
+        this.unsolicitedOpenTools().length === 0
+      ) {
         this.finishUnsolicitedTurn(turn, 'completed');
       }
     }, ms);

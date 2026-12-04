@@ -287,6 +287,10 @@ impl DockContent for Panels {
         if threadbear_core::highlights::folder_panel_path(panel).is_some() {
             return app.update(cx, |t, cx| t.folder_panel_buttons(panel, cx));
         }
+        // The Usage panel: its settings in a menu (usage.rs).
+        if panel == USAGE {
+            return app.update(cx, |t, cx| t.usage_panel_buttons(cx));
+        }
         if panel != MAIN {
             // A web panel's Back, Reload and Open in browser (web_panels.rs).
             return app.update(cx, |t, cx| crate::web_panels::bar_buttons(t, panel, cx));
@@ -1271,7 +1275,7 @@ impl Threadbear {
         };
         let until =
             threadbear_core::sidebar::snooze_date(preset, &threadbear_core::sidebar::local_now());
-        self.snooze_row(id, until, window, cx);
+        self.snooze_row(id, until, false, window, cx);
     }
 
     /// A thread named from outside the list: the Inbox view, with its section
@@ -1803,9 +1807,15 @@ impl Threadbear {
         self.reload_shortcuts(std::fs::read_to_string(&path).ok(), cx);
         self.shortcuts_path = Some(path.clone());
         let name = path.file_name().map(std::ffi::OsStr::to_os_string);
-        let mut watch =
+        // A link (to a dotfiles folder, say) is changed where it points, which
+        // its folder here never hears: that one is still polled.
+        let linked = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
+        let mut watch = if linked {
+            None
+        } else {
             crate::file_watch::FolderWatch::new(cx, move |this: &mut Threadbear, _, paths, cx| {
-                if !paths.iter().any(|p| p.file_name() == name.as_deref()) {
+                // No paths: its watch has just started (file_watch.rs).
+                if !paths.is_empty() && !paths.iter().any(|p| p.file_name() == name.as_deref()) {
                     return;
                 }
                 let Some(path) = this.shortcuts_path.clone() else {
@@ -1815,31 +1825,48 @@ impl Threadbear {
                 if now != this.shortcuts_text {
                     this.reload_shortcuts(now, cx);
                 }
-            });
+            })
+        };
         if let (Some(w), Some(folder)) = (watch.as_mut(), path.parent()) {
             w.set(&std::iter::once(folder.to_string_lossy().into_owned()).collect());
         }
-        // A link (to a dotfiles folder, say) is changed where it points, which
-        // its folder here never hears: that one is still polled.
-        let linked = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
-        if !linked && watch.as_ref().is_some_and(|w| !w.watching().is_empty()) {
-            self.shortcuts_files = watch;
-            return;
-        }
-        self.shortcuts_watch = Some(cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(600))
-                .await;
-            let now = std::fs::read_to_string(&path).ok();
-            let Ok(changed) = this.update(cx, |this, _| now != this.shortcuts_text) else {
-                break;
+        // Whether the folder could be watched is known once its watch has
+        // started, off the main thread (file_watch.rs): then one more look, for
+        // a change made while it started; if not, a look every 600 ms.
+        let watched = watch.as_ref().map(|w| w.watched());
+        self.shortcuts_files = watch;
+        self.shortcuts_watch = Some(cx.spawn(async move |this, cx| {
+            let heard = match watched {
+                Some(watched) => !watched.await.is_empty(),
+                None => false,
             };
-            if changed
+            if !heard
                 && this
-                    .update(cx, |this, cx| this.reload_shortcuts(now, cx))
+                    .update(cx, |this, _| this.shortcuts_files = None)
                     .is_err()
             {
-                break;
+                return;
+            }
+            loop {
+                if !heard {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(600))
+                        .await;
+                }
+                let now = std::fs::read_to_string(&path).ok();
+                let Ok(changed) = this.update(cx, |this, _| now != this.shortcuts_text) else {
+                    break;
+                };
+                if changed
+                    && this
+                        .update(cx, |this, cx| this.reload_shortcuts(now, cx))
+                        .is_err()
+                {
+                    break;
+                }
+                if heard {
+                    break;
+                }
             }
         }));
     }

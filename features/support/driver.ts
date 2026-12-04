@@ -7,6 +7,8 @@ export type Row = {
   kind: string;
   text: string;
   expanded?: boolean;
+  /** A schedule's or another thread's message, folded: the words its line shows. */
+  gist?: string;
   seq?: number;
   turn?: string;
   inGroup?: boolean;
@@ -82,7 +84,7 @@ export type Dump = {
   };
   /** The line under the bar when the thread can't go on where it is (LimitBanner). */
   limit?: { text: string; button?: string | null; carryOn?: string | null } | null;
-  composer: { draft: string; text: string; images?: number; editing?: number | null; chip?: string; chipBadge?: string | null; mode?: string; card?: string[] | null; drafts?: string[]; cwd?: string; runner?: string | null; creating?: boolean };
+  composer: { draft: string; text: string; images?: number; editing?: number | null; chip?: string; chipBadge?: string | null; mode?: string; card?: string[] | null; reviewPicks?: string[]; drafts?: string[]; cwd?: string; runner?: string | null; creating?: boolean };
   /** The new-thread page while it's showing. */
   newThread?: { heading: string; note: string; project?: string | null; rooms: { label: string; line: string; selected: boolean; note?: string | null }[] } | null;
   /** The slash palette over the composer while it's open. */

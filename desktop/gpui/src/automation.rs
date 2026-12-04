@@ -1368,6 +1368,12 @@ fn step(
             Ok(json!("ok"))
         }
         "hangs" => crate::hang_watch::automation(),
+        // Each folder watch from now on takes `seconds` to start, as when
+        // the Mac's file events service is busy (file_watch.rs).
+        "slow-folder-watch" => {
+            crate::file_watch::slow_starts(cmd["seconds"].as_f64().unwrap_or(6.).clamp(0., 60.));
+            Ok(json!("ok"))
+        }
         // A panic on a thread of its own, so the app carries on, for what the
         // panic hook keeps (crash_reporting.rs); `crashes` says what it kept.
         "panic" => {
@@ -1507,13 +1513,17 @@ fn step(
         }
         "link" => {
             let (row, url) = (text(cmd, "row").to_string(), text(cmd, "url").to_string());
+            // `command`: ⌘ held (Control elsewhere).
+            let command = cmd["command"].as_bool().unwrap_or(false);
             // The pane alone, not through the app's update: a file link asks
             // whether the side pane is its thread's, which reads the app,
             // and GPUI aborts on that read while the app's being updated (a
             // `~/` file link killed the dev app, 17 Nov). A real click
             // reaches the pane the same way.
             let pane = app.read(cx).pane.clone().ok_or("no thread open")?;
-            pane.update(cx, |p, cx| p.follow_link_command(&row, &url, window, cx))?;
+            pane.update(cx, |p, cx| {
+                p.follow_link_command(&row, &url, command, window, cx)
+            })?;
             Ok(json!("ok"))
         }
         "archive" => {

@@ -58,6 +58,11 @@ pub(crate) fn listen(
                     cx.update(|cx| open_settings_link(&app, tab, true, cx));
                     break;
                 }
+                if let Some(link) = thread_link::sign_in(url) {
+                    let app = app.clone();
+                    cx.update(|cx| open_sign_in(&app, window, link, true, cx));
+                    break;
+                }
                 if let Some(id) = thread_link::thread_id(url) {
                     let app = app.clone();
                     cx.update(|cx| show(&app, window, id, true, cx));
@@ -76,6 +81,31 @@ fn open_settings_link(app: &WeakEntity<Threadbear>, tab: Tab, activate: bool, cx
         cx.activate(true);
     }
     app.update(cx, |this, cx| this.open_settings(Some(tab), cx))
+        .ok();
+}
+
+/// Opens the browser sign-in approval modal for `threadbear://sign-in`,
+/// bringing the app and main window forward for real external links.
+fn open_sign_in(
+    app: &WeakEntity<Threadbear>,
+    window: AnyWindowHandle,
+    link: thread_link::SignInLink,
+    activate: bool,
+    cx: &mut App,
+) {
+    if activate {
+        cx.activate(true);
+    }
+    window
+        .update(cx, |_, window, cx| {
+            if activate {
+                window.activate_window();
+            }
+            app.update(cx, |this, cx| {
+                this.open_sign_in_modal(link, window, cx);
+            })
+            .ok();
+        })
         .ok();
 }
 
@@ -266,6 +296,11 @@ pub(crate) fn automation(
     if let Some(tab) = settings_tab(url) {
         let weak = app.downgrade();
         cx.defer(move |cx| open_settings_link(&weak, tab, false, cx));
+        return Ok(serde_json::json!("ok"));
+    }
+    if let Some(link) = thread_link::sign_in(url) {
+        let weak = app.downgrade();
+        cx.defer(move |cx| open_sign_in(&weak, window, link, false, cx));
         return Ok(serde_json::json!("ok"));
     }
     match thread_link::thread_id(url) {

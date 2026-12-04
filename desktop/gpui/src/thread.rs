@@ -356,7 +356,7 @@ enum SendStep {
 }
 
 pub struct ThreadPane {
-    client: Arc<Client>,
+    pub(crate) client: Arc<Client>,
     /// Its transcript and box on their way in as it opens (open_motion.rs).
     pub(crate) entering: crate::open_motion::Entering,
     /// The app, from the composer as the pane's made: never read from the
@@ -2345,6 +2345,14 @@ impl ThreadPane {
                         out["expanded"] = json!(self.row_open(row));
                     }
                 }
+                // A schedule's or another thread's message folds to its gist
+                // (rows/folded_message.rs).
+                if let RowContent::User(message) = &row.content {
+                    if message.folds() && self.feed.model().opening_message() != Some(row.id.as_str()) {
+                        out["expanded"] = json!(self.row_open(row));
+                        out["gist"] = json!(message.gist());
+                    }
+                }
                 // My message's changed drafts, drawn as chips under its words
                 // (rows.rs, `edited_drafts`).
                 #[cfg(feature = "automation")]
@@ -2488,6 +2496,7 @@ impl ThreadPane {
         &mut self,
         row: &str,
         url: &str,
+        command: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
@@ -2501,7 +2510,7 @@ impl ThreadPane {
         else {
             return Err(format!("no row starting {row:?}"));
         };
-        self.link_clicked(url, &row_id, window, cx);
+        self.follow_link(url, &row_id, command, window, cx);
         Ok(())
     }
 

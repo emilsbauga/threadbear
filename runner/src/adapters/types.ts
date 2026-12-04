@@ -32,6 +32,8 @@ export type StartSessionOptions<Identity = Account> = {
   model?: string;
   effort?: EffortLevel; // undefined: the model's own level
   permissionMode: PermissionMode;
+  // Starts with setOutside on (runner/outside.ts).
+  outside?: boolean;
   // Native session id. With resume=false it's pre-assigned to a brand new
   // session; with resume=true the CLI loads that session's transcript.
   // Codex assigns its own ids, so it ignores this when resume=false and
@@ -62,6 +64,9 @@ export type StartSessionOptions<Identity = Account> = {
   // local settings and gets these instead: the same settings without the
   // parts that run anything.
   untrustedProjectSettings?: Record<string, unknown>;
+  // Threadbear's self-updating main checkout (`release.checkout`), write-denied
+  // to restricted threads (`main-vouch.ts`).
+  followCheckout?: string;
   // Whether an edit of this file (absolute) changes code Threadbear runs
   // by itself: a patch, what a hashed patch covers, Claude settings and
   // what they name (code-writes.ts). Outside Full access such an edit
@@ -281,6 +286,10 @@ export interface AgentSession {
   setModel(model: string | undefined): Promise<void>;
   setEffort(effort: EffortLevel | undefined): Promise<void>;
   setPermissionMode(mode: PermissionMode): Promise<void>;
+  // Outside content holds the thread back (runner/outside.ts): while on,
+  // calls to another server's tools that send or post ask first, whatever
+  // the mode. Claude only: Codex runs MCP tools without asking.
+  setOutside?(on: boolean): void;
   // From now on every tool call goes to the approval card's check, past
   // any allow rule the CLI loaded: a session started in Full with a
   // folder's untrusted permission rules, after the thread left Full, for

@@ -732,6 +732,10 @@ function execGit(dir: string, args: readonly string[], env: NodeJS.ProcessEnv, t
       const out = Buffer.isBuffer(stdout) ? stdout : Buffer.from(String(stdout));
       resolve({ ok: !err, code, stdout: out.toString('utf8'), stderr: String(stderr), ...(bytes ? { bytes: out } : {}) });
     });
+    // A git that exits before reading its input (a refused repo, a failing
+    // batch) closes the pipe; the exit code and stderr say why, so the
+    // write's EPIPE mustn't become an uncaught error.
+    child.stdin?.on('error', () => {});
     child.stdin?.end(input);
   });
 }
@@ -990,7 +994,7 @@ function* objectChecks(roots: readonly string[], history: boolean): Generator<st
   for (let at = 0; at < objects.length; at += 32) {
     const batch = objects.slice(at, at + 32);
     const r = yield ['cat-file', '--batch', batch.join('\n') + '\n'];
-    if (!r.ok || !r.bytes) throw new Error(`Cannot read the release objects for verification: ${r.stderr.trim() || `git exited ${r.code}`}`);
+    if (!r.ok || !r.bytes) throw new Error(`Cannot read the release objects for verification: ${r.stderr.trim() || (r.ok ? 'git gave no output' : `git exited ${r.code}`)}`);
     const bytes = r.bytes; let pos = 0;
     for (const expected of batch) {
       const nl = bytes.indexOf(10, pos);

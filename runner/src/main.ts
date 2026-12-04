@@ -128,6 +128,7 @@ import { moveBoards } from './coordinator-board-move.ts';
 import { CrossRunner } from './cross-runner.ts';
 import { FAILED_SHOWN_MS, MovePreviews, Moves, moveInfoFrom, previewInfo, stillRunner, type ThreadMoving } from './moves.ts';
 import type { RemoteThreads } from './thread-index.ts';
+import { elsewhereInInbox } from './inbox-empty.ts';
 import { FarReports, ROWS as FAR_ROWS, TICK_MS as FAR_TICK_MS, type FarRow } from './far-reports.ts';
 import { ceilingMode, higherMode, lowerMode } from './runner/ceiling.ts';
 import { EFFORT_LEVELS, ErrorCode, RpcError, isPermissionMode, type EffortLevel, type PermissionMode } from './protocol.ts';
@@ -642,6 +643,7 @@ async function main(): Promise<void> {
         }
       : {}),
     threadKey: (id) => makeThreadKey(token, id),
+    followCheckout: readRelease()?.checkout,
     // The "Add this rule" card's Add and Skip: Librarian's own approve and
     // dismiss (memoryVaultMethods, made below), so it's the same path.
     ruleProposals: ruleProposalHost({ on: () => experimentOn(cfg.home, VAULT_EXPERIMENT), vault: memoryVault, methods: () => methods }),
@@ -828,7 +830,7 @@ async function main(): Promise<void> {
     log,
     elsewhere: (id) => peers.owns(id) || peers.isArriving(id),
     folderElsewhere: (id) => peers.find(id)?.cwd,
-    sendElsewhere: (id, text, scheduleId, run, since, preserve, ceiling) => sendScheduled(runner, peers, id, text, scheduleId, run, since, preserve, ceiling),
+    sendElsewhere: (id, text, scheduleId, run, since, preserve, ceiling, outside) => sendScheduled(runner, peers, id, text, scheduleId, run, since, preserve, ceiling, outside),
     // A busy one may be in a turn that started with more than its saved
     // mode; its summary doesn't say, so count it as full (rpc-gate.ts).
     accessElsewhere: (id) => {
@@ -1258,6 +1260,8 @@ async function main(): Promise<void> {
       // Another runner's followProblem comes in with these rows.
       if (n.method === 'remoteThreads.updated') {
         publishUpdates();
+        // Another Mac's Inbox may have emptied (inbox-empty.ts).
+        runner.checkInboxEmpty();
       }
     },
     home: cfg.home,
@@ -1277,6 +1281,19 @@ async function main(): Promise<void> {
     clock: realClock,
     log,
   });
+  // The other runners' threads in the Inbox, for "or if inbox empties"
+  // (inbox-empty.ts): only online runners', as an asleep Mac's can't be
+  // cleared; undefined until their rows are in.
+  // A runner still draining after an update keeps some threads in the
+  // Inbox too (handover.ts peers), as the app shows them.
+  runner.inboxElsewhere = () => {
+    const r = sync.remoteThreads();
+    if (!r.ready) return undefined;
+    const online = new Set(r.runners.filter((x) => x.online).map((x) => x.id));
+    const now = Date.now();
+    const draining = peers.summaries(['inbox']).filter((t) => elsewhereInInbox({ ...t, unread: false }, now)).length;
+    return draining + r.threads.filter((t) => online.has(t.runnerId) && elsewhereInInbox(t, now)).length;
+  };
   // The vault's RULES.md as ~/.claude/CLAUDE.md, on the main Mac's own runner
   // only (vault-rules.ts, the memoryVault experiment).
   vaultRules = new VaultRules({
@@ -1412,6 +1429,9 @@ async function main(): Promise<void> {
     restart: (p) => restarter.request({ when: 'idle', ...p }),
     pendingRestart: () => restarter.status().pendingRestart,
     followsOrigin: () => followOriginOn(cfg.home),
+    restrictedExposed: (t) => runner.restrictedExposure.covers(t),
+    restrictedOverlaps: (a, b) => runner.restrictedExposure.overlaps(a, b),
+    restrictedSince: (t) => runner.restrictedExposure.since(t),
     beforeBuild: () => buildCacheCleaner.ifLow('before a build'),
     onChange: () => {
       // updaterReady: the first onChange can come before the reinstaller exists.
@@ -1428,7 +1448,9 @@ async function main(): Promise<void> {
     log,
     behind: () => {
       const u = updater.status();
-      return u.launcherChanged && u.launcherReason && u.launcherKey ? { reason: u.launcherReason, key: u.launcherKey } : undefined;
+      return u.launcherChanged && u.launcherReason && u.launcherKey && u.state !== 'failed'
+        ? { reason: u.launcherReason, key: u.launcherKey, ...(u.commit ? { commit: u.commit } : {}) }
+        : undefined;
     },
     recheck: () => updater.recheckLauncher(),
     onChange: () => publishUpdates(),
@@ -1447,7 +1469,9 @@ async function main(): Promise<void> {
     // the checks in its worktree, then asks before landing.
     start: (r) => startOwnThread(runner, r, thisRelease?.checkout),
     open: openThread,
-    send: (threadId, text) => void runner.send(threadId, text, [], { queue: true }),
+    // The runner's, though shown as typed: it doesn't lift outside content's
+    // hold (runner/outside.ts).
+    send: (threadId, text) => void runner.send(threadId, text, [], { queue: true, notOwner: true }),
     // The app's Bring Them In and Let's Discuss titles (UpdatesPanel).
     openByHand: () => runner.list(['inbox', 'snoozed']).find((t) => /^(Bring in|Discuss) Mike's release /.test(t.title))?.id,
   });
@@ -1487,14 +1511,16 @@ async function main(): Promise<void> {
       mailThreads: () => runner.mailThreads(),
       wakeForMail: (id, text) => runner.wakeForMail(id, text),
       holdMail: (id, text, line) => runner.holdMail(id, text, line),
-      send: (threadId, text, why) => {
+      passMail: (id, text, opts) => runner.passMail(id, text, opts),
+      send: (threadId, text, why, o) => {
         if (!openThread(threadId)) return false;
-        runner.send(threadId, text, [], { origin: 'runner', queue: true, wakeReason: why });
+        runner.send(threadId, text, [], { origin: 'runner', queue: true, wakeReason: why, ...(o?.outside ? { outside: 'email' } : {}) });
         return true;
       },
       // A thread acting on an email runs on Auto, so Claude Code checks what it
-      // does, as the email's words came from outside.
-      start: (r) => runner.create({ text: r.text, title: r.title, cwd: r.cwd, ...(r.careful ? { permissionMode: 'auto' as const } : {}), startedBy: { kind: 'runner', label: 'Email', why: r.why } }).thread.id,
+      // does, as the email's words came from outside; the list's is held back
+      // too (runner/outside.ts).
+      start: (r) => runner.create({ text: r.text, title: r.title, cwd: r.cwd, ...(r.careful ? { permissionMode: 'auto' as const } : {}), ...(r.outside ? { outside: 'email' } : {}), startedBy: { kind: 'runner', label: 'Email', why: r.why } }).thread.id,
       open: openThread,
     },
     looks: () => !sync.secondRunner(),
@@ -2050,13 +2076,19 @@ async function main(): Promise<void> {
       if (!src) throw new Error('sync is off');
       return ((await src.post('query', 'relay:remoteMessages', { key: src.key, threadId, limit: FAR_ROWS })) as { messages: FarRow[] }).messages;
     },
+    rowsAfter: async (threadId, afterSeq) => {
+      const src = sync.relaySource();
+      if (!src) throw new Error('sync is off');
+      const page = (await src.post('query', 'relay:remoteMessages', { key: src.key, threadId, afterSeq, limit: 200, notes: true })) as { messages: FarRow[]; hasMore: boolean };
+      return { rows: page.messages, hasMore: page.hasMore };
+    },
     self: () => syncRunnerId,
     runnerName: (id) => runnerNames.get(id),
     has: (id) => runner.has(id),
     // Held to the watch's ceiling (runner/ceiling.ts): the starter raised
     // above it since, Mike reads the reply instead.
-    deliver: (starter, text, ceiling) => {
-      runner.send(starter, text, [], { queue: true, ceiling });
+    deliver: (starter, text, ceiling, outside) => {
+      runner.send(starter, text, [], { queue: true, ceiling, ...(outside ? { outside } : {}) });
     },
     // Not while sync is off, nor on a draining or stopping runner: its
     // replacement does it.
@@ -2079,7 +2111,7 @@ async function main(): Promise<void> {
       const r = (await relay.create(runnerId, { ...p })) as { thread: { id: string } };
       return { id: r.thread.id };
     },
-    startedThere: (p) => farReports.add(p),
+    startedThere: (p) => farReports.add({ ...p, ...(runner.has(p.starter) && runner.get(p.starter).outside ? { outside: runner.get(p.starter).outside!.source } : {}) }),
     // Its replies' ceiling: what the starter has as it asks, or the mode the
     // thread is started with if that's more (a card Mike allowed). Never
     // anything the other runner or the backend says later.

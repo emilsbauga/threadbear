@@ -64,6 +64,8 @@ pub struct Threadbear {
     /// thread's place (archive_search.rs).
     pub(crate) archive: crate::archive_search::ArchiveSearch,
     pub(crate) coordinators: crate::coordinators::CoordinatorsState,
+    /// Browser sign-in approval modal opened by `threadbear://sign-in` (sign_in_modal.rs).
+    pub(crate) sign_in_modal: Option<crate::sign_in_modal::SignInModalState>,
     /// Each project's tasks and open questions (project_tasks.rs).
     pub(crate) tasks: crate::project_tasks::TasksState,
 
@@ -568,6 +570,7 @@ impl Threadbear {
             search,
             archive: Default::default(),
             coordinators: Default::default(),
+            sign_in_modal: None,
             tasks: Default::default(),
             folded,
             composers: HashMap::new(),
@@ -2752,10 +2755,19 @@ impl Threadbear {
             if let Some(answers) = composer.answer_chip_lines(cx) {
                 out["answers"] = json!(answers);
             }
+            // Options ticked on a review in the thread (review_window/inline.rs).
+            let review_picks = composer.inline_pick_lines(cx);
+            if !review_picks.is_empty() {
+                out["reviewPicks"] = json!(review_picks);
+            }
             // Changed drafts going with the message (composer_drafts.rs).
             let drafts = composer.draft_chip_lines(cx);
             if !drafts.is_empty() {
                 out["drafts"] = json!(drafts);
+            }
+            // The Storybook story going with it (story_chip.rs).
+            if let Some(story) = composer.story_chip(cx) {
+                out["story"] = json!(story.name);
             }
         }
         out
@@ -3022,6 +3034,10 @@ impl Render for Threadbear {
         if std::mem::take(&mut self.menus_stale) {
             self.sync_menus(cx);
         }
+        // The thread's rows are drawn inside this update, where they can't
+        // ask whether reviews are drawn in the thread (review_window/inline.rs).
+        let inline_reviews = self.experiment_on(crate::review_window::INLINE_REVIEWS);
+        crate::review_window::set_inline_reviews_on(inline_reviews, cx);
         let open_menu = self.render_open_menu();
         #[cfg(feature = "frame-stats")]
         let open_menu = open_menu

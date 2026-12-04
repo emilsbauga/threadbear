@@ -50,7 +50,9 @@ Built 28 Oct 2026 (thread 66935d23).
   Nov; `web/src/new-thread-choices.ts`, a port of the iPhone's
   `NewThreadChoices`) listing the models its runner has logins for. And a
   thread whose finished turns fold to "Worked for 4m 12s" and the reply
-  (`web/src/turns.ts`, a port of the iPhone's `Turns.fold`), with the
+  (`web/src/turns.ts`, a port of the iPhone's `Turns.fold`), a schedule's
+  or another thread's message folded to one line until it's clicked
+  (`web/src/folded-message.ts`, a port of the Mac's `UserMessage::gist`), with the
   pending approval, the end_turn card of asks or the done card's
   follow-ups joined to the composer. Return sends; Shift-Return is a new
   line. The header's Share button and ... menu (Copy link, Star,
@@ -99,7 +101,11 @@ Inline styles, embedded media and inline scripts run in an opaque iframe inside 
 trusted viewer. The parent's `frame-src 'none'` also blocks the child's
 self-navigation; networking, forms, popups and top-level navigation are blocked.
 An external link appears in the viewer for a separate **Open link** click, so an
-app interaction cannot send the browser elsewhere by itself. The public
+app interaction cannot send the browser elsewhere by itself. A `#section` in
+the link scrolls the page there, and in-page `#links` move the address bar's
+hash with them: the frame's `<base href="about:srcdoc">` (CSP `base-uri
+about:`) makes them native jumps within the frame, and the viewer follows each
+hash with `replaceState`, adding no history of its own. The public
 route is `GET /a/<slug>`; it returns 404 for an unknown or removed link, a
 sign-in gate for private links, and its responses are never cached. Only the
 owner runner and deployment admins can upload, change visibility or remove
@@ -212,7 +218,7 @@ in `window.__reviewSent`).
 
 The browser holds a browser token (`convex/tokens.ts`) in localStorage. The
 Mac app gets one for it through the runner (docs/protocol/moves.md "Devices"):
-Settings › Phone & browser › "Open signed in" opens the site in the default
+Settings › Phone & browser › "Open signed in" (or clicking "Sign in with Threadbear" on a private HTML page or the sign-in screen, which deep-links `threadbear://sign-in` into a dedicated approval modal on your Mac) opens the site in the default
 browser with a one-use sign-in code in the link's `#fragment`, which the
 page trades for the token (`tokens:claim`) and wipes from the address bar,
 and the same tab lists the signed-in browsers with Revoke. Since 28 Oct

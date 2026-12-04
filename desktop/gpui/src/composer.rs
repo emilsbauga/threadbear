@@ -928,6 +928,9 @@ impl Composer {
             || !self.card.picks.is_empty()
             || !self.card.next_picks.is_empty()
             || !self.card.explain.is_empty()
+            // Picks ticked on a review in the thread go on their own too
+            // (review_window/inline.rs).
+            || self.has_inline_picks(cx)
             // A changed draft's chip says it goes with the message, so it
             // can go on its own (composer_drafts.rs).
             || self.has_pending_drafts(cx)
@@ -966,6 +969,11 @@ impl Composer {
         if self.run_bang_command(window, cx) {
             return;
         }
+        // Something ticked on a review in the thread: this is its answer
+        // (review_window/inline.rs, the inlineReviews experiment).
+        if self.send_inline_answer(window, cx) {
+            return;
+        }
         let (draft_text, images) = self.draft(cx);
         // Pictures from the asks' boxes come first, numbered as the answers
         // say, then the box's own chips, whose markers go after them.
@@ -977,7 +985,16 @@ impl Composer {
         // the agent to use his words (draft_boxes.rs).
         let thread = self.thread_id.clone().unwrap_or_default();
         let edits = crate::draft_boxes::unsent_edits(&thread, cx);
-        let words = [words, edits.clone()]
+        // The Storybook story beside the thread, when its chip shows and
+        // there's a message for it to go with (story_chip.rs).
+        let story = (!words.is_empty() || !images.is_empty() || !edits.is_empty())
+            .then(|| self.story_line(&words, cx))
+            .flatten();
+        let story_words = story
+            .as_ref()
+            .and_then(|(_, line)| line.clone())
+            .unwrap_or_default();
+        let words = [words, story_words, edits.clone()]
             .into_iter()
             .filter(|w| !w.is_empty())
             .collect::<Vec<_>>()
@@ -1017,6 +1034,9 @@ impl Composer {
         });
         if !edits.is_empty() {
             crate::draft_boxes::note_edits_sent(&thread, cx);
+        }
+        if let Some((story, _)) = &story {
+            self.story_sent(story);
         }
         cx.notify();
     }
@@ -1971,7 +1991,7 @@ impl Composer {
     /// The box emptied: its chips' pictures and links go too, unless an edit
     /// is holding the box from before it, whose chips still point at them
     /// (Schedule… during an edit took them, Codex, 18 Nov).
-    fn forget_chips(&mut self) {
+    pub(crate) fn forget_chips(&mut self) {
         if self.editing.is_none() {
             self.pictures.clear();
             self.mentions.clear();
@@ -2760,9 +2780,14 @@ impl Render for Composer {
         // With the card folded, its picks as chips over the words, so they
         // don't go with no sign of them (composer_answers.rs).
         let answer_chips = self.render_answer_chips(cx);
+        // The same for options ticked on a review in the thread
+        // (review_window/inline.rs).
+        let inline_picks = self.render_inline_picks(cx);
         // Drafts he's changed in this thread's replies, which go with the
         // message: a chip each, so it's plain they do (composer_drafts.rs).
         let draft_chips = self.render_draft_chips(cx);
+        // The Storybook story beside the thread, which goes too (story_chip.rs).
+        let story_chip = self.render_story_chip(cx);
         let needs_you = self.open_card(cx).is_some_and(|c| !c.is_done());
         self.palette_text_changed(cx);
         // The slash palette, on the box's top edge, or else the # thread
@@ -2799,7 +2824,9 @@ impl Render for Composer {
             .p(px(style::COMPOSER_PADDING))
             .children(editing_banner)
             .children(answer_chips)
+            .children(inline_picks)
             .children(draft_chips)
+            .children(story_chip)
             .when_some(strip, |s, strip| s.child(strip))
             .children(backlog_files)
             // The # picker hangs off the text, not the box's top: with a

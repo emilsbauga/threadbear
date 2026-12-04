@@ -86,7 +86,9 @@ export function artifactCsp(dataEndpoint?: string): string {
     "webrtc 'block'",
     checked ? `connect-src ${checked}` : "connect-src 'none'",
     "frame-src 'none'",
-    "base-uri 'none'",
+    // Only the bridge's about:srcdoc base (see buildIframeBridge); nothing
+    // can load anyway, so this only keeps a page from basing anywhere real.
+    "base-uri about:",
     "form-action 'none'",
     "frame-ancestors 'none'",
   ].join('; ');
@@ -149,17 +151,43 @@ export function injectBridge(html: string, bridge: string): string {
   return html.slice(0, at) + bridge + html.slice(at);
 }
 
+// The viewer swaps in its own #hash and its URL, as JSON strings.
+const FIRST_HASH = '"tb:first-hash"';
+const VIEWER_URL = '"tb:viewer-url"';
+
 function buildIframeBridge(dataConfig?: ArtifactDataConfig): string {
-  const linkBridge = "addEventListener('click',e=>{const a=e.target.closest?.('a[href]');if(!a)return;let u;try{u=new URL(a.href)}catch{return}if(!['http:','https:'].includes(u.protocol))return;e.preventDefault();parent.postMessage({type:'threadbear.artifact.open',url:u.href},'*')},true);{const ga=Element.prototype.getAttribute;const last=e=>{if(!(e.target instanceof HTMLFormElement))return;const m=((e.submitter?ga.call(e.submitter,'formmethod'):null)??ga.call(e.target,'method')??'').toLowerCase();if(m!=='dialog')e.preventDefault()};addEventListener('submit',()=>{removeEventListener('submit',last);addEventListener('submit',last)},true);}";
+  // #links: the bridge's <base href="about:srcdoc"> makes every #link (a,
+  // area, SVG, shadow DOM, el.click()) a native jump within the frame's own
+  // document, which sets :target and its own history entry (a srcdoc
+  // otherwise resolves them against the viewer's URL, and loading that in
+  // the frame hits frame-src). The frame tells the viewer each hash it
+  // reaches, and the viewer swaps it into the address bar without a history
+  // entry of its own. The viewer puts its hash in the frame's URL before any
+  // authored script runs (FIRST_HASH), scrolls there once the frame has
+  // loaded, and sends down a hash changed in the address bar. "#" (the top)
+  // is sent as such, since location.hash reads "" for it. Each hash sent down
+  // is numbered and the frame's reports carry the last number it had, so a
+  // report from before it (WebKit replays one on Back) can't undo it.
+  const fragmentBridge = [
+    `{const first=${FIRST_HASH};if(first[0]==='#')try{history.replaceState(history.state,'','about:srcdoc'+first)}catch{}`,
+    "const frag=()=>{const at=location.href.indexOf('#');return at===-1?'':location.href.slice(at)};",
+    "let seq=0;const report=()=>parent.postMessage({type:'threadbear.artifact.hash',hash:frag(),seq},'*');",
+    "addEventListener('message',e=>{if(e.source!==parent||e.data?.type!=='threadbear.artifact.fragment')return;if(!Number.isSafeInteger(e.data.seq))return;seq=e.data.seq;const h=e.data.hash;if(typeof h!=='string'||h.length>20000||(h&&h[0]!=='#'))return;",
+    "if(e.data.initial){if(h)location.replace('about:srcdoc'+h);else if(frag())report();return}",
+    "if(h!==frag()&&(h||frag()!=='#'))location.replace('about:srcdoc'+(h||'#'))});",
+    "addEventListener('hashchange',report);}",
+  ].join('');
+  // Other links resolve against the viewer's URL, as they would without the base.
+  const linkBridge = fragmentBridge + "addEventListener('click',e=>{const a=e.target.closest?.('a[href]');if(!a)return;const raw=(a.getAttribute('href')??'').trim();if(raw.startsWith('#'))return;let u;try{u=new URL(raw," + VIEWER_URL + ")}catch{return}if(!['http:','https:'].includes(u.protocol))return;e.preventDefault();parent.postMessage({type:'threadbear.artifact.open',url:u.href},'*')},true);{const ga=Element.prototype.getAttribute;const last=e=>{if(!(e.target instanceof HTMLFormElement))return;const m=((e.submitter?ga.call(e.submitter,'formmethod'):null)??ga.call(e.target,'method')??'').toLowerCase();if(m!=='dialog')e.preventDefault()};addEventListener('submit',()=>{removeEventListener('submit',last);addEventListener('submit',last)},true);}";
   if (!dataConfig) {
-    return `<script>${linkBridge}</script>`;
+    return `<base href="about:srcdoc"><script>${linkBridge}</script>`;
   }
   const meta = JSON.stringify({
     mode: dataConfig.mode,
     tables: dataConfig.tables,
   }).replace(/</g, '\\u003c');
   const dataBridge = `(()=>{const pending=new Map();let seq=0;const meta=${meta};addEventListener('message',e=>{if(e.source!==parent||e.data?.type!=='threadbear.artifact.data.result')return;const entry=pending.get(e.data.reqId);if(!entry)return;pending.delete(e.data.reqId);if(e.data.ok)entry.resolve(e.data.result);else{const err=new Error(e.data.error||'Request failed');err.status=e.data.status;entry.reject(err);}});const call=(req)=>new Promise((resolve,reject)=>{const reqId='tb_'+String(++seq);pending.set(reqId,{resolve,reject});parent.postMessage({type:'threadbear.artifact.data',reqId,req},'*');});const api=Object.freeze({mode:meta.mode,tables:Object.freeze(meta.tables),list:(table,opts)=>call({op:'list',table,...(opts&&typeof opts==='object'?{limit:opts.limit,order:opts.order}:{})}),add:(table,data,opts)=>call({op:'add',table,data,...(opts&&typeof opts==='object'&&opts.id!==undefined?{id:opts.id}:{})}),update:(table,id,patch)=>call({op:'update',table,id,patch}),remove:(table,id)=>call({op:'remove',table,id})});Object.defineProperty(window,'threadbear',{value:Object.freeze({data:api}),configurable:false,writable:false});})();`;
-  return `<script>${linkBridge}${dataBridge}</script>`;
+  return `<base href="about:srcdoc"><script>${linkBridge}${dataBridge}</script>`;
 }
 
 export function artifactPage(
@@ -224,11 +252,27 @@ export function artifactPage(
       document.getElementById('destination').textContent=url.href;
       link.href=url.href;box.hidden=false;
     });
+    const hasSecret=h=>{try{const p=new URLSearchParams(h.replace(/^#/,''));for(const k of p.keys()){const l=k.toLowerCase();if(l==='code'||l==='token')return true;}}catch{}return /(?:^|[#&])(?:code|token)=/i.test(h)};
+    const fragment=()=>{const at=location.href.indexOf('#');if(at===-1)return '';const h=location.href.slice(at);return hasSecret(h)?'':h};
+    const same=(a,b)=>a===b||(a===''&&b==='#')||(a==='#'&&b==='');
+    let loaded=false,seq=0;
+    const send=initial=>frame.contentWindow?.postMessage({type:'threadbear.artifact.fragment',hash:fragment(),seq:++seq,initial},'*');
+    frame.addEventListener('load',()=>{loaded=true;send(true)});
+    addEventListener('hashchange',()=>send(false));
+    addEventListener('message',e=>{
+      // Before load the page may still be setting up a hash of its own; the link's wins.
+      if(!loaded||e.source!==frame.contentWindow||e.data?.type!=='threadbear.artifact.hash'||e.data.seq!==seq)return;
+      const hash=e.data.hash;
+      if(typeof hash!=='string'||(hash&&hash[0]!=='#')||hash.length>20000||same(hash,fragment()))return;
+      // Safari refuses after about 100 a minute; the address bar then just lags.
+      try{history.replaceState(history.state,'',hash||location.pathname+location.search)}catch{}
+    });
     ${dataHandler}
     const decoder=new TextDecoder();let html='';
     for(const part of parts)html+=decoder.decode(Uint8Array.from(atob(part),c=>c.charCodeAt(0)),{stream:true});
     html+=decoder.decode();parts.length=0;
-    const bridge=${bridgeLit};
+    const literal=value=>()=>JSON.stringify(value).replace(/</g,'\\\\u003c');
+    const bridge=${bridgeLit}.replace(${JSON.stringify(FIRST_HASH)},literal(fragment())).replace(${JSON.stringify(VIEWER_URL)},literal(location.href.split('#')[0]));
     const doctypeEnd=${leadingDoctypeEnd.toString()};
     const inject=(h,b)=>{const at=doctypeEnd(h);return h.slice(0,at)+b+h.slice(at)};
     frame.srcdoc=inject(html,bridge);
@@ -298,11 +342,18 @@ export function privateArtifactGate(
   const script = `(() => {
   const slug = ${JSON.stringify(slug)};
   const fallbackUrl = ${JSON.stringify(fallback)};
+  const signInUrl = 'threadbear://sign-in?page=' + slug + (fallbackUrl ? '&owner=1' : '');
   const titleEl = document.getElementById('title');
   const noteEl = document.getElementById('note');
   const actionEl = document.getElementById('action');
   const secondaryEl = document.getElementById('secondary');
-  const show = (title, note, linkLabel, linkHref) => {
+  const otherBtn = document.getElementById('other');
+  const helpEl = document.getElementById('help');
+  otherBtn.addEventListener('click', () => {
+    helpEl.hidden = !helpEl.hidden;
+    otherBtn.setAttribute('aria-expanded', String(!helpEl.hidden));
+  });
+  const show = (title, note, linkLabel, linkHref, showOther) => {
     titleEl.textContent = title;
     noteEl.textContent = note;
     if (linkLabel && linkHref) {
@@ -316,62 +367,101 @@ export function privateArtifactGate(
       secondaryEl.href = fallbackUrl;
       secondaryEl.hidden = false;
     }
+    otherBtn.hidden = !showOther;
+    if (!showOther) {
+      helpEl.hidden = true;
+      otherBtn.setAttribute('aria-expanded', 'false');
+    }
   };
-  let token = '';
-  try { token = localStorage.getItem('threadbear.token') || ''; } catch {}
-  if (!token) {
-    show(
-      fallbackUrl ? 'Owner sign-in required' : 'This page is private',
-      fallbackUrl
-        ? 'Sign in to Threadbear in this browser for owner access, or return to the public page.'
-        : 'Sign in to Threadbear in this browser to view it, or ask the owner to share it.',
-      'Open Threadbear',
-      '/',
-    );
-    return;
-  }
-  const probeName = 'tb_a_probe';
-  document.cookie = probeName + '=1; Path=/a/' + slug + '; SameSite=Lax';
-  const cookiesWork = document.cookie.split(';').some((c) => c.trim() === probeName + '=1');
-  document.cookie = probeName + '=; Path=/a/' + slug + '; SameSite=Lax; Max-Age=0';
-  if (!cookiesWork) {
-    show('Cookies are needed', 'Enable cookies for this site in your browser to view private Threadbear pages.', 'Try again', location.href);
-    return;
-  }
-  const loopKey = 'tb_a_loop:' + slug;
-  try {
-    const raw = JSON.parse(sessionStorage.getItem(loopKey) || 'null');
-    const now = Date.now();
-    const recent = raw && typeof raw.at === 'number' && now - raw.at < 3000 ? Number(raw.count || 0) : 0;
-    if (recent >= 4) {
-      sessionStorage.removeItem(loopKey);
-      show('Cookies are needed', 'Your browser did not send the sign-in cookie. Enable cookies for this site and try again.', 'Try again', location.href);
+  let checking = false;
+  let retry = false;
+  const tryAuth = () => {
+    if (checking) return;
+    retry = false;
+    let token = '';
+    try { token = localStorage.getItem('threadbear.token') || ''; } catch {}
+    if (!token) {
+      show(
+        fallbackUrl ? 'Owner sign-in required' : 'This page is private',
+        fallbackUrl
+          ? 'Sign in to Threadbear in this browser for owner access, or return to the public page.'
+          : 'Sign in to Threadbear in this browser to view it.',
+        'Sign in with Threadbear',
+        signInUrl,
+        true,
+      );
       return;
     }
-    sessionStorage.setItem(loopKey, JSON.stringify({ at: now, count: recent + 1 }));
-  } catch {}
-  fetch(${JSON.stringify(ARTIFACT_AUTH_PATH)}, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-    body: JSON.stringify({ slug }),
-  }).then((res) => {
-    if (res.status === 204) {
-      location.reload();
+    const probeName = 'tb_a_probe';
+    document.cookie = probeName + '=1; Path=/a/' + slug + '; SameSite=Lax';
+    const cookiesWork = document.cookie.split(';').some((c) => c.trim() === probeName + '=1');
+    document.cookie = probeName + '=; Path=/a/' + slug + '; SameSite=Lax; Max-Age=0';
+    if (!cookiesWork) {
+      show('Cookies are needed', 'Enable cookies for this site in your browser to view private Threadbear pages.', 'Try again', location.href, false);
       return;
     }
-    if (res.status === 401 || res.status === 403) {
-      show('Sign in to Threadbear', 'Your sign-in on this browser has expired. Open Threadbear on your Mac and sign in to the web again.', 'Open Threadbear', '/');
-      return;
+    const loopKey = 'tb_a_loop:' + slug;
+    try {
+      const raw = JSON.parse(sessionStorage.getItem(loopKey) || 'null');
+      const now = Date.now();
+      const recent = raw && typeof raw.at === 'number' && now - raw.at < 3000 ? Number(raw.count || 0) : 0;
+      if (recent >= 4) {
+        sessionStorage.removeItem(loopKey);
+        show('Cookies are needed', 'Your browser did not send the sign-in cookie. Enable cookies for this site and try again.', 'Try again', location.href, false);
+        return;
+      }
+      sessionStorage.setItem(loopKey, JSON.stringify({ at: now, count: recent + 1 }));
+    } catch {}
+    checking = true;
+    fetch(${JSON.stringify(ARTIFACT_AUTH_PATH)}, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      body: JSON.stringify({ slug }),
+    }).then((res) => {
+      checking = false;
+      if (res.status === 204) {
+        location.reload();
+        return;
+      }
+      let currentToken = '';
+      try { currentToken = localStorage.getItem('threadbear.token') || ''; } catch {}
+      if (retry || (currentToken && currentToken !== token)) {
+        retry = false;
+        tryAuth();
+        return;
+      }
+      if (res.status === 401 || res.status === 403) {
+        if (res.status === 401) {
+          try {
+            if (localStorage.getItem('threadbear.token') === token) localStorage.removeItem('threadbear.token');
+          } catch {}
+        }
+        show('Sign in to Threadbear', 'Your sign-in on this browser has expired.', 'Sign in with Threadbear', signInUrl, true);
+        return;
+      }
+      if (res.status === 404) {
+        show('This page is unavailable', 'It may have been removed by its owner.', 'Open Threadbear', '/', false);
+        return;
+      }
+      show('Could not open this page', 'Something went wrong while checking access. Try reloading.', 'Try again', location.href, false);
+    }).catch(() => {
+      checking = false;
+      if (retry) {
+        retry = false;
+        tryAuth();
+        return;
+      }
+      show('Could not open this page', 'Check your connection and try reloading.', 'Try again', location.href, false);
+    });
+  };
+  addEventListener('storage', (e) => {
+    if (e.key === 'threadbear.token' && e.newValue) {
+      if (checking) retry = true;
+      else tryAuth();
     }
-    if (res.status === 404) {
-      show('This page is unavailable', 'It may have been removed by its owner.', 'Open Threadbear', '/');
-      return;
-    }
-    show('Could not open this page', 'Something went wrong while checking access. Try reloading.', 'Try again', location.href);
-  }).catch(() => {
-    show('Could not open this page', 'Check your connection and try reloading.', 'Try again', location.href);
   });
+  tryAuth();
 })();`;
   return new Response(`<!doctype html>
 <html lang="en">
@@ -385,12 +475,16 @@ export function privateArtifactGate(
   .card { max-width: 420px; width: 100%; padding: 24px; border-radius: 14px; background: #fff; border: 1px solid #d7d9dc; }
   h1 { margin: 0 0 8px; font-size: 18px; font-weight: 650; }
   p { margin: 0; font-size: 14px; line-height: 1.5; color: #545b69; }
-  .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+  .actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 16px; }
   a { display: inline-block; padding: 8px 14px; border-radius: 8px; background: #2d6cdf; color: #fff; text-decoration: none; font-size: 14px; font-weight: 600; }
   .secondary { background: transparent; color: #191d25; border: 1px solid #d7d9dc; }
-  a[hidden] { display: none; }
+  .ghost { font: inherit; font-size: 13px; font-weight: 500; padding: 8px 6px; border: 0; background: none; color: #545b69; cursor: pointer; }
+  .ghost:hover { color: #191d25; }
+  .help { margin-top: 14px; padding-top: 14px; border-top: 1px solid #e6e7ea; font-size: 13px; line-height: 1.5; color: #545b69; }
+  .help strong { color: #191d25; font-weight: 600; }
+  a[hidden], button[hidden], .help[hidden] { display: none; }
   /* After the light rules, so the dark ones win in dark mode. */
-  @media (prefers-color-scheme: dark) { body { background: #16181a; color: #eff1ee; } .card { background: #202326; border-color: #32373c; } p { color: #a7afb8; } .secondary { color: #eff1ee; border-color: #32373c; } }
+  @media (prefers-color-scheme: dark) { body { background: #16181a; color: #eff1ee; } .card { background: #202326; border-color: #32373c; } p, .help { color: #a7afb8; } .secondary { color: #eff1ee; border-color: #32373c; } .ghost { color: #96a0ac; } .ghost:hover { color: #eff1ee; } .help { border-top-color: #2c3035; } .help strong { color: #eff1ee; } }
 </style>
 </head>
 <body data-slug="${safeSlug}">
@@ -398,9 +492,11 @@ export function privateArtifactGate(
     <h1 id="title">${fallback ? 'Checking owner access…' : 'Opening private page…'}</h1>
     <p id="note">Checking your Threadbear sign-in in this browser.</p>
     <div class="actions">
-      <a id="action" href="/" hidden>Open Threadbear</a>
+      <a id="action" href="/" hidden>Sign in with Threadbear</a>
       <a id="secondary" class="secondary" href="/" hidden>Back to public page</a>
+      <button id="other" type="button" class="ghost" aria-expanded="false" hidden>Other browser?</button>
     </div>
+    <div id="help" class="help" hidden>Open <strong>Threadbear › Settings › Phone &amp; browser</strong> on your Mac, or click <strong>Copy link</strong> in the approval dialog and paste it here.</div>
   </main>
   <script nonce="${nonce}">${script}</script>
 </body>
