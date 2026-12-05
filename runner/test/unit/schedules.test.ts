@@ -67,6 +67,11 @@ test('cron: daylight saving, skipped and repeated times', () => {
     new Date(t).toLocaleString('en-AU', { timeZone: 'Australia/Sydney', hour: 'numeric', minute: '2-digit', day: 'numeric', hour12: false }),
   );
   assert.deepEqual(syd, ['3, 02:30', '4, 03:00', '5, 02:30']);
+  // Asked from the last minute before the jump, that 2:30 still runs at 3:00
+  // (cron-property.test.ts found it went to the next day, 4 Dec).
+  assert.equal(iso(nextRuns(parseCron('30 2 * * *'), Date.parse('2026-10-03T15:59:30Z'), 'Australia/Sydney', 1)[0]!), '2026-10-03T16:00:00.000Z');
+  // Lord Howe's half-hour jump: 2:00 runs at 2:30.
+  assert.equal(iso(nextRuns(parseCron('0 * * * *'), Date.parse('2026-10-03T15:29:00Z'), 'Australia/Lord_Howe', 1)[0]!), '2026-10-03T15:30:00.000Z');
   // New York's 1:00 to 2:00 happens twice on 1 Nov 2026: 1:30 runs once, the first time.
   assert.deepEqual(runs('30 1 * * *', '2026-10-31T00:00:00Z', 'America/New_York', 3), [
     '2026-10-31T05:30:00.000Z',
@@ -2818,5 +2823,22 @@ test('on a draining runner, a schedule made or changed by a thread an email hold
   await router.create({ text: 'Send it', cron: '@daily', createdBy: maker.id });
   await router.update({ scheduleId: 'x', text: 'Send it now', by: maker.id });
   assert.deepEqual(calls.map((c) => [c.method, c.params.outside]), [['schedules.create', 'email'], ['schedules.update', 'email']]);
+  sched.stop();
+});
+
+test('list(threadId) index tracks creates, deletes, and avoids duplicates when threadId equals createdBy', async () => {
+  const { h, sched } = setup();
+  const { thread: t1 } = idleThread(h);
+  const { thread: t2 } = idleThread(h);
+  assert.deepEqual(sched.list(t1.id), []);
+  const s1 = await sched.create({ text: 'Self reminder', cron: '@daily', threadId: t1.id, createdBy: t1.id });
+  const s2 = await sched.create({ text: 'Cross reminder', cron: '@daily', threadId: t2.id, createdBy: t1.id });
+  assert.deepEqual(sched.list(t1.id).map((s) => s.id).sort(), [s1.id, s2.id].sort());
+  assert.deepEqual(sched.list(t2.id).map((s) => s.id), [s2.id]);
+  await sched.delete(s1.id);
+  assert.deepEqual(sched.list(t1.id).map((s) => s.id), [s2.id]);
+  await sched.delete(s2.id);
+  assert.deepEqual(sched.list(t1.id), []);
+  assert.deepEqual(sched.list(t2.id), []);
   sched.stop();
 });

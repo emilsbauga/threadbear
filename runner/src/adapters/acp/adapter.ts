@@ -281,6 +281,12 @@ export const TURN_LIMITS_MS = 5_000;
 // one that ran out of usage always does.
 export const LIMITS_EVERY_MS = 5 * 60_000;
 
+// What an ACP agent says when its API couldn't be reached: a DNS miss, no
+// route, a dropped or refused connection. Codes only, so an agent's own
+// words about a tool that hit one (a failed fetch it ran) don't count:
+// failureFor sees only the turn's own failure.
+export const ACP_NETWORK_TEXT = /\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EADDRNOTAVAIL)\b|getaddrinfo|\[unavailable\]/;
+
 export class AcpAdapter implements AgentAdapter {
   readonly provider;
   readonly settingsApplyNextTurn = true;
@@ -673,6 +679,10 @@ export class AcpSession implements AgentSession {
   private mode: PermissionMode;
   private model?: string;
   private modelChanged = false;
+  // The model the agent opened a new session on, before we picked one: what
+  // Default goes back to when the account doesn't name one. Unknown for a
+  // resumed session, which may come back on a model picked long ago.
+  private agentDefaultModel?: string;
   private effort?: EffortLevel;
   private effortChanged = false;
   // Each model's own effort level, for going back to it (Grok's list).
@@ -921,6 +931,7 @@ export class AcpSession implements AgentSession {
       this.preamble = [!isHelper && defs.length ? toolGuidance(defs) : '', !isHelper && defs.length ? (deps.extraGuidance?.() ?? '') : '', deps.agent.folderNote?.(opts.cwd) ?? '', opts.instructions ?? ''].filter(Boolean).join('\n\n') || undefined;
     }
     await this.applyMode();
+    if (!opts.resume) this.agentDefaultModel = this.modelNow();
     if (this.model) await this.applyModel(this.model);
     if (this.effort !== undefined || opts.resume) await this.applyEffort(this.effort);
     const model = this.modelNow();
@@ -1023,9 +1034,13 @@ export class AcpSession implements AgentSession {
 
   private modeChain: Promise<unknown> = Promise.resolve();
 
-  private async applyModel(model: string): Promise<void> {
+  private async applyModel(model: string | undefined): Promise<void> {
     const option = this.configOptions.find((o) => o.category === 'model');
     if (!option?.id) return;
+    if (!model) {
+      this.sink.output({ kind: 'event', event: { type: 'system.note', text: `The default model isn't known here, so this turn stays on ${this.modelNow() ?? 'the model it had'}.` } });
+      return;
+    }
     try {
       const r = await this.proc.request<SessionResult>('session/set_config_option', { sessionId: this.sessionId, configId: option.id, value: model });
       this.noteOptions(r ?? {});
@@ -2418,7 +2433,7 @@ export class AcpSession implements AgentSession {
       const modelChanged = this.modelChanged;
       if (this.modelChanged) {
         this.modelChanged = false;
-        await this.applyModel(this.model ?? this.opts.account.defaultModel ?? '');
+        await this.applyModel(this.model ?? this.opts.account.defaultModel ?? this.agentDefaultModel);
       }
       // Again after a new model, which may start at its own level.
       if (this.effortChanged || (modelChanged && this.effort)) {
@@ -3152,6 +3167,10 @@ export class AcpSession implements AgentSession {
     const quotaNote = (!e || (rpc && rpc.httpStatus === undefined && genericRpcMessage(rpc.message))) ? turn.quota?.message : undefined;
     const detail = fromRpc ?? noted ?? quotaNote ?? thrown ?? turn.failure?.message ?? 'The agent stopped with an error.';
     const httpStatus = rpc?.httpStatus ?? turn.failure?.httpStatus;
+    // The agent couldn't reach its API at all, after its own retries (Cursor's
+    // "RetriableError: [unavailable] getaddrinfo ENOTFOUND ...", 3 Dec): the
+    // runner waits and carries on, as for Claude and Codex (onNetworkLost).
+    if (httpStatus === undefined && ACP_NETWORK_TEXT.test(detail)) return { error: detail, errorKind: 'network' };
     if (!outOfUsage({ message: detail, httpStatus })) return { error: detail };
     const name = providerName(this.deps.agent.provider);
     return { error: `${this.opts.account.id} is out of ${name} usage, so ${name} stopped before doing anything (${detail.replace(/[.\s]+$/, '')}).`, errorKind: 'usageLimit' };

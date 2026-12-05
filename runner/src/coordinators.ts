@@ -545,7 +545,10 @@ export class Coordinators {
     return [...this.rows.values()].map((row) => ({ projectId: row.projectId, threadId: row.threadId, board: boardView(row), state: row.state, ...(row.wakeAt ? { wakeAt: row.wakeAt } : {}) }));
   }
   boardMoved(): boolean { return this.deps.tasksOn?.() === true; }
-  forThread(threadId: string): Coordinator | undefined { return [...this.rows.values()].find((r) => r.threadId === threadId); }
+  forThread(threadId: string): Coordinator | undefined {
+    for (const r of this.rows.values()) if (r.threadId === threadId) return r;
+    return undefined;
+  }
   // Whether this thread is an active project coordinator: stays awake rather
   // than hibernating for a schedule, and refuses snooze/archive. Checks the
   // registry's persisted state directly (ignoring `this.stopped` and
@@ -559,10 +562,10 @@ export class Coordinators {
   // Hibernating" note goes in its conversation at every update (Gemini's
   // review, 26 Nov 2026).
   helpersWorking(threadId: string): number {
-    if (!this.deps.enabled()) return 0;
     const row = this.forThread(threadId);
-    const toCarryOn = (t: Coordinator['tasks'][number]) => row?.state === 'active' && t.state !== 'done' && t.work?.state !== 'postponed' && t.run?.status === 'interrupted' && (t.run.restart === 'update' || t.run.restart === 'stop');
-    return row?.tasks.filter((t) => t.run && (['queued', 'running'].includes(t.run.status) || toCarryOn(t))).length ?? 0;
+    if (!row || !this.deps.enabled()) return 0;
+    const toCarryOn = (t: Coordinator['tasks'][number]) => row.state === 'active' && t.state !== 'done' && t.work?.state !== 'postponed' && t.run?.status === 'interrupted' && (t.run.restart === 'update' || t.run.restart === 'stop');
+    return row.tasks.filter((t) => t.run && (['queued', 'running'].includes(t.run.status) || toCarryOn(t))).length;
   }
   // Whether a helper thread's run is one its active coordinator still has going.
   helperRunActive(helperThreadId: string, runId?: string): boolean {
@@ -593,7 +596,7 @@ export class Coordinators {
   // Read-only identity check: stays accurate after stop() during runner handover
   // so draining turns still defer peer reporting until settled.
   observesThread(threadId: string, starterThreadId?: string): boolean {
-    if (!this.deps.enabled() || this.forThread(threadId) || this.helperOwner(threadId)) return false;
+    if (!this.rows.size || !this.deps.enabled() || this.forThread(threadId) || this.helperOwner(threadId)) return false;
     for (const row of this.rows.values()) {
       if (starterThreadId === row.threadId || row.tasks.some((t) => t.run?.helperThreadId === threadId)) return true;
     }
@@ -615,7 +618,10 @@ export class Coordinators {
     const sessions = this.ownedThreads(row).map((st) => st.rt.session);
     return sessions.filter((s): s is NonNullable<typeof s> => Boolean(s));
   }
-  projectForThread(threadId: string): string | undefined { return this.deps.enabled() ? this.forThread(threadId)?.projectId : undefined; }
+  projectForThread(threadId: string): string | undefined {
+    const row = this.forThread(threadId);
+    return row && this.deps.enabled() ? row.projectId : undefined;
+  }
   dispatchRefusal(threadId: string): string | undefined {
     const row = this.forThread(threadId) ?? this.helperOwner(threadId);
     if (!row) return undefined;

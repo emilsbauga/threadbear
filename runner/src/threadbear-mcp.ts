@@ -947,6 +947,7 @@ export function buildThreadbearTools(
           shots: z.array(z.object({
             path: z.string().min(1),
             title: z.string().max(200).optional().describe('What it shows: "Mid-drag". The same across options.'),
+            note: z.string().max(1000).optional().describe('Words under this one, when no one part is worth a mark (a sound, a clip).'),
             marks: marks(false),
           })).max(8).optional().describe('More images, videos or pages of this option, after path: 8 in all.'),
           marks: marks(true),
@@ -3160,7 +3161,7 @@ export const SHOWING_THE_USER =
 // described the Hibernate menu in words had it down as the Mac's own menu,
 // and found it wasn't on starting the mockup.
 export const RICH_BLOCKS_LINE =
-  'Threadbear draws a ```mermaid block in your reply as a diagram, and a ```html block as a small static page (no scripts or network: inline CSS, SVG and data: images only), each with a switch to its source. When you explain something the user would look at (a menu, a screen, a layout, a flow, a before and after), sketch it in one, from the real code, rather than describing it in paragraphs.';
+  'Threadbear draws a ```mermaid block in your reply as a diagram, a ```html block as a small static page (no scripts or network: inline CSS, SVG and data: images only), each with a switch to its source, and text to send elsewhere in a ```slack, ```email or ```draft block as a draft box with a Copy button (use <url|label> links in ```slack). When you explain something the user would look at (a menu, a screen, a layout, a flow, a before and after), sketch it in one, from the real code, rather than describing it in paragraphs.';
 
 // Live pages (docs/live-pages-design). Built 19 Nov, but in its first five
 // days the one page an agent showed was one the build thread asked for:

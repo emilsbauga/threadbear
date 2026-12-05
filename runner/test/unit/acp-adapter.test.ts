@@ -2280,6 +2280,48 @@ test('OpenCode: models probe per-model thought_level options and turns apply and
 });
 
 
+test("model back to Default with no account default: the agent's first model, never an empty model", async () => {
+  const r = rig({ mode: 'full', opts: { model: 'fake/two' } });
+  const s = r.start();
+  await turn(r, s, 'hello');
+  const sets = () => r.log().flatMap((l) => (typeof l.set === 'object' && l.set !== null && 'model' in l.set ? [l.set] : []));
+  assert.deepEqual(sets(), [{ model: 'fake/two' }]);
+  await s.setModel(undefined);
+  await turn(r, s, 'hello');
+  assert.deepEqual(sets().at(-1), { model: 'fake/one' });
+  const notes = r.outputs.flatMap((o) => (o.kind === 'event' && o.event.type === 'system.note' ? [o.event.text] : []));
+  assert.deepEqual(notes, []);
+});
+
+test('model back to Default on a resumed session whose default is unknown: nothing empty is sent, and the note names the model', async () => {
+  const r = rig({ mode: 'full', env: { FAKE_ACP_RESUME_MODEL: 'fake/two' }, opts: { resume: true, sessionId: 'ses-old', model: 'fake/two' } });
+  const s = r.start();
+  await turn(r, s, 'hello');
+  await s.setModel(undefined);
+  await turn(r, s, 'hello');
+  const asked = r.log().flatMap((l) => (l.asked ? [l.asked] : []));
+  assert.deepEqual(asked, [{ model: 'fake/two' }], 'only the thread\'s own model was asked for, never an empty one');
+  const notes = r.outputs.flatMap((o) => (o.kind === 'event' && o.event.type === 'system.note' ? [o.event.text] : []));
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /fake\/two/);
+  assert.doesNotMatch(notes[0], /^ /);
+});
+
+test('model back to Default on a session resumed with no model: what it came back on is not taken as the default', async () => {
+  const r = rig({ mode: 'full', env: { FAKE_ACP_RESUME_MODEL: 'fake/two' }, opts: { resume: true, sessionId: 'ses-old' } });
+  const s = r.start();
+  await turn(r, s, 'hello');
+  await s.setModel('fake/one');
+  await turn(r, s, 'hello');
+  await s.setModel(undefined);
+  await turn(r, s, 'hello');
+  const sets = r.log().flatMap((l) => (typeof l.set === 'object' && l.set !== null && 'model' in l.set ? [l.set] : []));
+  assert.deepEqual(sets, [{ model: 'fake/one' }]);
+  const notes = r.outputs.flatMap((o) => (o.kind === 'event' && o.event.type === 'system.note' ? [o.event.text] : []));
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /fake\/one/);
+});
+
 test('card reviewer inputs: Antigravity shell and MCP cards pass full context and stay reviewable; opaque ACP edits and commands set noReview', async () => {
   const r = agy({ deny: true });
   const s = r.start();
@@ -2430,6 +2472,19 @@ test('Antigravity: Stop during an unanswered quota failure exits without a usage
   t.mock.timers.tick(ANTIGRAVITY_QUOTA_GRACE_MS);
   await exit;
   assert.equal(r.exitError(), undefined);
+});
+
+// Cursor, 3 Dec: its API went overnight and the thread just stopped. A turn
+// whose agent couldn't reach its API at all ends errorKind network, so the
+// runner waits and carries on (onNetworkLost); a plain error still doesn't.
+test('a turn the agent failed because its API could not be reached ends errorKind network', async () => {
+  const r = rig();
+  const s = r.start();
+  await turn(r, s, 'netdrop');
+  const result = results(r.outputs)[0];
+  assert.equal(result?.outcome, 'failed');
+  assert.match(result?.error ?? '', /ENOTFOUND/);
+  assert.equal(result?.errorKind, 'network');
 });
 
 test('Antigravity: a specific prompt error takes precedence over a quota-looking tool result', { timeout: 5000 }, async () => {

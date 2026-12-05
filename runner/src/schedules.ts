@@ -246,6 +246,10 @@ export class Scheduler {
   private log: Logger;
   private zone: () => string;
   private items = new Map<string, ScheduleRecord>();
+  // Lazily built index of schedules by threadId / createdBy, cleared on any
+  // items mutation so summary()/recheckWaitStates() don't scan every schedule
+  // for each of thousands of threads.
+  private byThread?: Map<string, ScheduleRecord[]>;
   // Checks under way in this process, with where they run (localChecks).
   private runningChecks = new Map<string, { command: string; cwd: string }>();
   // Thread folders snapshotted on stop(), so localChecks() keeps guarding
@@ -739,7 +743,7 @@ export class Scheduler {
     await this.deleteRecord(rec).catch(async () => {
       const left: ScheduleRecord = { ...(this.items.get(rec.id) ?? rec), paused: true };
       this.plan(left);
-      this.items.set(left.id, left);
+      this.setItem(left.id, left);
       await this.put(left).catch(() => undefined);
     });
   }
@@ -777,7 +781,7 @@ export class Scheduler {
         delete s.runnerId;
         delete s.runRequestedAt;
       }
-      this.items.set(s.id, s);
+      this.setItem(s.id, s);
       // The backend's copy from last time: one missing from its first
       // snapshot now was deleted while this runner was away.
       if (copy && this.syncOn) this.shown.add(s.id);
@@ -788,7 +792,7 @@ export class Scheduler {
       let gone = false;
       for (const s of [...this.items.values()]) {
         if (s.threadId !== n.params.threadId || !this.mine(s)) continue;
-        this.items.delete(s.id);
+        this.deleteItem(s.id);
         this.dropKept(s.id);
         gone = true;
         if (this.mode === 'backend') void this.backend?.remove(s.id).catch((e) => this.log.warn('could not delete a schedule from the backend', { scheduleId: s.id, error: String(e) }));
@@ -944,7 +948,7 @@ export class Scheduler {
   private onRows(rows: StoredSchedule[]): void {
     if (this.stopped) return;
     const before = new Map(this.items);
-    this.items.clear();
+    this.clearItems();
     for (const r of rows) {
       const { whenText: _w, ...rec } = r;
       // Another schedule under the same id (gone and made again, or moved
@@ -952,7 +956,7 @@ export class Scheduler {
       // one's to send (stillClaimed).
       const was = before.get(rec.id);
       if (was && (was.createdAt !== rec.createdAt || was.runnerId !== rec.runnerId)) this.dropKept(rec.id);
-      this.items.set(rec.id, rec);
+      this.setItem(rec.id, rec);
       if (!this.names.has(rec.runnerId)) this.namesDue = true;
     }
     // Deleted elsewhere (the phone, the website, another Mac): its
@@ -1065,7 +1069,7 @@ export class Scheduler {
         throw new RpcError(ErrorCode.other, `Couldn't save the schedule to the backend: ${(e as Error).message ?? e}`);
       }
     }
-    this.items.set(rec.id, rec);
+    this.setItem(rec.id, rec);
     this.changed();
   }
 
@@ -1103,17 +1107,50 @@ export class Scheduler {
     return this.listRecords(threadId).map((s) => this.view(s));
   }
 
+  private setItem(id: string, rec: ScheduleRecord): void {
+    this.items.set(id, rec);
+    this.byThread = undefined;
+  }
+
+  private deleteItem(id: string): void {
+    if (this.items.delete(id)) this.byThread = undefined;
+  }
+
+  private clearItems(): void {
+    this.items.clear();
+    this.byThread = undefined;
+  }
+
+  private threadIndex(): Map<string, ScheduleRecord[]> {
+    if (this.byThread) return this.byThread;
+    const index = new Map<string, ScheduleRecord[]>();
+    const add = (tid: string, rec: ScheduleRecord) => {
+      let bucket = index.get(tid);
+      if (!bucket) {
+        bucket = [];
+        index.set(tid, bucket);
+      }
+      bucket.push(rec);
+    };
+    for (const s of this.items.values()) {
+      if (s.threadId) add(s.threadId, s);
+      if (s.createdBy && s.createdBy !== s.threadId) add(s.createdBy, s);
+    }
+    this.byThread = index;
+    return index;
+  }
+
   private listRecords(threadId?: string): ScheduleRecord[] {
     const rank = (s: ScheduleRecord): number => (s.nextRunAt && !s.paused ? 0 : s.finishedAt ? 2 : 1);
-    return [...this.items.values()]
-      .filter((s) => !threadId || s.threadId === threadId || s.createdBy === threadId)
-      .sort((a, b) => {
-        const r = rank(a) - rank(b);
-        if (r) return r;
-        if (a.nextRunAt && b.nextRunAt && !a.paused && !b.paused) return a.nextRunAt.localeCompare(b.nextRunAt);
-        if (a.finishedAt && b.finishedAt) return b.finishedAt.localeCompare(a.finishedAt);
-        return b.createdAt.localeCompare(a.createdAt);
-      });
+    const matches = threadId ? (this.threadIndex().get(threadId)?.slice() ?? []) : [...this.items.values()];
+    if (matches.length <= 1) return matches;
+    return matches.sort((a, b) => {
+      const r = rank(a) - rank(b);
+      if (r) return r;
+      if (a.nextRunAt && b.nextRunAt && !a.paused && !b.paused) return a.nextRunAt.localeCompare(b.nextRunAt);
+      if (a.finishedAt && b.finishedAt) return b.finishedAt.localeCompare(a.finishedAt);
+      return b.createdAt.localeCompare(a.createdAt);
+    });
   }
 
   // Frozen for a move (waiting for its turn, packed or on its way): a run
@@ -1444,7 +1481,7 @@ export class Scheduler {
         throw new RpcError(ErrorCode.other, `Couldn't delete the schedule from the backend: ${(e as Error).message ?? e}`);
       }
     }
-    this.items.delete(rec.id);
+    this.deleteItem(rec.id);
     this.dropKept(rec.id);
     this.dropCeiling(rec.id);
     this.dropAuthors(rec.id);
@@ -1845,7 +1882,7 @@ export class Scheduler {
         if (this.dispatching.has(rec.id) || this.sending.has(rec.id)) continue;
         if (rec.finishedAt && now - Date.parse(rec.finishedAt) > KEEP_FINISHED_MS) {
           await backend.remove(rec.id).catch(() => {});
-          this.items.delete(rec.id);
+          this.deleteItem(rec.id);
           this.dropKept(rec.id);
           continue;
         }
@@ -2427,7 +2464,7 @@ export class Scheduler {
     let gone = false;
     for (const rec of this.items.values()) {
       if (rec.finishedAt && now - Date.parse(rec.finishedAt) > KEEP_FINISHED_MS) {
-        this.items.delete(rec.id);
+        this.deleteItem(rec.id);
         this.dropKept(rec.id);
         this.dropCeiling(rec.id);
         this.dropAuthors(rec.id);

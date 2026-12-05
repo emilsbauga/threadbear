@@ -885,10 +885,11 @@ export type CommandHost = {
   // `accounts.useReset` from the main Mac (rpc.ts useResetElsewhere).
   useReset?: (accountId: string) => Promise<unknown>;
   // The Mac's Runners panel's Use this Mac's Claude logins (login-share.ts):
-  // this runner's public sealing key, and the main Mac's logins sealed to it.
-  // Never on a box.
+  // this runner's public sealing key, and the main Mac's logins sealed to it,
+  // with when the backend queued them (an older one than the newest applied
+  // is refused). Never on a box.
   loginsSealKey?: () => string;
-  loginsShare?: (logins: { email: unknown; box: unknown }[]) => Promise<unknown>;
+  loginsShare?: (logins: { email: unknown; box: unknown }[], sentAt: number) => Promise<unknown>;
   // The phone's Reviews sheet (API 86).
   listReviews?: (threadId: string) => unknown;
   getReview?: (threadId: string, reviewId: string) => unknown;
@@ -5218,8 +5219,17 @@ export class ConvexSync {
     const filled = this.filledThreads();
     const docs: MessageDoc[] = [];
     const threadIds: string[] = [];
-    for (const t of this.deps.runner.list(ALL)) {
-      if (filled.has(t.id) || this.closedHistories.has(t.id) || this.heldForRow.has(t.id)) continue;
+    let targets: ThreadSummary[];
+    if (this.deps.runner.ids) {
+      const ids = this.deps.runner.ids().filter((id) => !filled.has(id) && !this.closedHistories.has(id) && !this.heldForRow.has(id));
+      if (!ids.length) return { docs, threadIds };
+      targets = ids
+        .map((id) => this.getThread(id))
+        .sort((a, b) => (a.lastActivityAt < b.lastActivityAt ? 1 : a.lastActivityAt > b.lastActivityAt ? -1 : 0));
+    } else {
+      targets = this.deps.runner.list(ALL).filter((t) => !filled.has(t.id) && !this.closedHistories.has(t.id) && !this.heldForRow.has(t.id));
+    }
+    for (const t of targets) {
       const got = this.messagesAfter(t, 0, true);
       if (!got) continue;
       appendAll(docs, got);
@@ -6402,7 +6412,7 @@ export class ConvexSync {
           }
           if (!host.loginsShare) throw new Error("This runner can't take another Mac's logins.");
           if (!Array.isArray(params.logins)) throw new Error('Which logins?');
-          return { result: await host.loginsShare(params.logins as { email: unknown; box: unknown }[]) };
+          return { result: await host.loginsShare(params.logins as { email: unknown; box: unknown }[], c.createdAt) };
         }
         if (a.method === 'accounts.yearToken') {
           if (!host.yearToken) throw new Error("This runner can't make tokens from another Mac.");

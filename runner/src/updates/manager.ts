@@ -449,7 +449,7 @@ export class CliUpdates {
   }
 
   private async refreshInstalled(): Promise<void> {
-    const claude = this.d.enabled?.('claude') === false ? undefined : await claudeInstalledVersion(this.cfg.claudePath, this.exec);
+    const claude = this.d.enabled?.('claude') === false ? undefined : await claudeInstalledVersion(this.cfg.claudePath, this.exec).catch(() => undefined);
     const bin = this.codexBinary();
     const codex = bin === this.copies.currentLink ? this.copies.currentVersion() : codexPackageVersion(bin);
     const changed = claude !== this.installed.claude || codex !== this.installed.codex;

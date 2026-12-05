@@ -1101,7 +1101,9 @@ export async function verifyGitCheckout(dir: string, root: string): Promise<void
   const listed = await untrustedGit(dir, ['ls-tree', '-rz', '--full-tree', root], { bytes: true });
   if (!listed.ok || !listed.bytes) throw new Error('Cannot list the checked-out snapshot.');
   const parents = new Set<string>();
+  let checked = 0;
   for (const entry of UTF8.decode(listed.bytes).split('\0').filter(Boolean)) {
+    if ((++checked & 31) === 0) await new Promise<void>((resolve) => setImmediate(resolve));
     const m = /^(100644|100755|120000|160000) (blob|commit) ([0-9a-f]{40,64})\t([\s\S]+)$/.exec(entry);
     if (!m || !m[4]!.split('/').every((part) => part && part !== '.' && part !== '..' && !part.includes('\\'))) throw new Error('Invalid checkout path.');
     const parts = m[4]!.split('/'); let parent = dir;

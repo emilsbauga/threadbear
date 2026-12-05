@@ -547,8 +547,8 @@ function mockExperiments() {
     ...(process.env.TB_MOCK_COORDINATORS ? ['coordinators'] : []),
     // Agent Archive in the sidebar's search, with TB_MOCK_ARCHIVE (ARCHIVE_SESSIONS).
     ...(process.env.TB_MOCK_ARCHIVE ? ['archive'] : []),
-    // Reviews drawn in the thread, with TB_MOCK_INLINE_REVIEWS.
-    ...(process.env.TB_MOCK_INLINE_REVIEWS ? ['inlineReviews'] : []),
+    // A review opens beside its thread (features/review-pane.feature).
+    ...(process.env.TB_MOCK_REVIEW_PANE ? ['reviewPane'] : []),
   ];
 }
 

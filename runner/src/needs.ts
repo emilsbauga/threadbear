@@ -440,6 +440,7 @@ const HEADING = /^\s*(#{1,6}\s+)?(?:(\*\*)\s*)?What I need from you\s*:?\s*(\*\*
 // Without a heading, a closing "Nothing needed from you right now" says it.
 const NOTHING_LINE = /(?:^\**\s*|[.!]\s+(?:\*+\s*)?|\band\s+(?:\*+\s*)?)nothing (?:else )?(?:is )?needed from you\b/i;
 const ITEM = /^(\s*)(\d{1,2}[.)]|[-*•])\s+([\s\S]*)/;
+const EMPTY_ITEM = /^(\s*)(\d{1,2}[.)]|[-*•])\s*$/;
 const headingOf = (line: string) => noBreakInRest(HEADING.exec(line), 4);
 const itemOf = (line: string) => noBreakInRest(ITEM.exec(line), 3);
 function noBreakInRest(m: RegExpExecArray | null, rest: number): RegExpExecArray | null {
@@ -477,14 +478,32 @@ export function needsFromText(text: string): Needs | undefined {
   // item. A deeper item, or one of the other kind ("Pick one:" then its
   // choices), belongs to the ask above it.
   let top: { indent: number; numbered: boolean } | undefined;
+  const kinds: { indent: number; numbered: boolean }[] = [];
+  // The kind of the first item with words so far. An item of no words or
+  // only marks ("- ", "1. ** **") doesn't set it, as its next lines may give
+  // it words or none: an empty bullet before a numbered list merged its asks
+  // into one, and a marks-only item worded on the next line let its own
+  // nested bullets set it (cross-lab review, 4 Dec).
+  const topNow = () => {
+    if (!top) {
+      const i = items.findIndex((x) => askFrom(x).action);
+      if (i >= 0) top = kinds[i];
+    }
+    return top;
+  };
   for (const line of body) {
     if (/^\s*```/.test(line)) inFence = !inFence;
-    const m = inFence ? null : itemOf(line);
+    // A bare "1." or "-" is an item still to be worded.
+    const m = inFence ? null : (itemOf(line) ?? EMPTY_ITEM.exec(line));
     if (m) {
       const kind = { indent: m[1].length, numbered: /\d/.test(m[2]) };
-      top ??= kind;
-      if (items.length && (kind.indent > top.indent || kind.numbered !== top.numbered)) items[items.length - 1] += ` ${m[3]}`;
-      else items.push(m[3]);
+      const words = m[3] ?? '';
+      const t = topNow();
+      if (items.length && t && (kind.indent > t.indent || kind.numbered !== t.numbered)) items[items.length - 1] += ` ${words}`;
+      else {
+        items.push(words);
+        kinds.push(kind);
+      }
       inItem = true;
     } else if (!line.trim()) {
       // A blank line ends an item's continuation, not the list: items are
@@ -493,7 +512,8 @@ export function needsFromText(text: string): Needs | undefined {
     } else if (inItem || inFence || (items.length && /^\s{2,}\S/.test(line))) {
       items[items.length - 1] += ` ${line.trim()}`;
       inItem = true;
-    } else if (!items.length) {
+    } else if (!items.some((i) => askFrom(i).action)) {
+      // No ask in the list yet (only marks): still the section's words.
       prose.push(line.trim());
     } else {
       // Prose after the list (what the agent will do meanwhile) isn't an ask.
@@ -501,14 +521,18 @@ export function needsFromText(text: string): Needs | undefined {
     }
   }
   const para = prose.join(' ').trim();
-  if (!items.length) {
-    if (!para || NOTHING.test(para)) return { needs: 'nothing' };
-    return { needs: 'you', asks: [askFrom(para)] };
+  // Nor is one whose words are only marks ("1. ** **"): it drew an empty
+  // card (needs-property.test.ts, 4 Dec).
+  const said = items.filter((i) => askFrom(i).action);
+  if (!said.length) {
+    const ask = askFrom(para);
+    if (!ask.action || NOTHING.test(para)) return { needs: 'nothing' };
+    return { needs: 'you', asks: [ask] };
   }
   // "Nothing right now. Worth doing next:" then a list: follow-ups, not asks.
-  if (NOTHING.test(para)) return done(items.map(nextFrom));
-  if (items.length === 1 && NOTHING.test(items[0])) return { needs: 'nothing' };
-  return { needs: 'you', asks: items.slice(0, MAX_ASKS).map(askFrom) };
+  if (NOTHING.test(para)) return done(said.map(nextFrom));
+  if (said.length === 1 && NOTHING.test(said[0])) return { needs: 'nothing' };
+  return { needs: 'you', asks: said.slice(0, MAX_ASKS).map(askFrom) };
 }
 
 // Mike's instructions ask for any follow-up after "Nothing needed from you
@@ -1091,7 +1115,7 @@ const ONE_REPLY_REPLY =
   'A work report is a few bullets of what changed and the result, each linked to where it can be checked: [tests pass](work:npm test) quotes a few words of a step in your working (the command you ran or its description) and opens it there, lit up; [its own thread](thread:<its id from list_threads>) opens another thread; web pages and files link as usual. ' +
   'An explanation, a draft or an answer to their question is prose, at the length it needs. ' +
   'When they\'re deciding about several things (PRs, commits, findings), give each a few words on what it is, as they\'d see it, and how serious: never bare numbers or ids. A security question first says who could do what. ' +
-  'When you\'re asking something, include the full draft to approve (text to send elsewhere goes in a ```slack, ```email or ```draft block, shown line for line with a Copy button) or the options to choose from in the reply. The question itself, and what each answer would do, are in the card under the reply, so don\'t repeat them. ' +
+  'When you\'re asking something, include the full draft to approve or the options to choose from in the reply. The question itself, and what each answer would do, are in the card under the reply, so don\'t repeat them. ' +
   'Never write a "What I need from you" section, a "Nothing needed from you" line or a list of follow-ups in the reply: asks and next are those. ';
 
 // Only what the fields' own descriptions don't say (threadbear-mcp.ts):

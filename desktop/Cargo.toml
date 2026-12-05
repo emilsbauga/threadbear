@@ -132,6 +132,9 @@ gpui-base = { path = "vendor/gpui-base" }
 # key_dispatch.rs focus-interception regressions).
 # And Window::add_tooltip_exclusion records visible native child bounds
 # during prepaint; tooltip placement avoids those bounds (window.rs).
+# And TextSystem::try_font_id asks whether one family loads, without the
+# fallback stack, so gpui-component's theme no longer lists every installed
+# font at launch (text_system.rs).
 gpui-pre = { path = "vendor/gpui-pre" }
 # gpui-pre-macos 0.3.11 as published, except that with a native view inside
 # the window holding the keyboard (a web panel's page), a key without ⌘ or
@@ -156,6 +159,13 @@ gpui-pre = { path = "vendor/gpui-pre" }
 # at once rather than at the next tick (display_link.rs's `Ticks`, window.rs's
 # `draw_after_key`). Typed letters reached the glass 10 to 24 ms sooner
 # (docs/gpui-port/perf-typing.md).
+# And for a second after a key is pressed, or till a scroll (not in full
+# screen, native or simple), a window's frames don't queue for the display's refresh
+# (`frames_queue` in window.rs, gpui-pre-apple's `set_display_sync`): each
+# replaces any not yet on screen, so a frame that missed its refresh while a
+# reply streamed no longer left every later one, typed letters included, a
+# refresh behind. Otherwise they queue as before, which keeps a scroll smooth
+# when one frame is late (docs/gpui-port/perf-typing.md).
 gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
 # gpui-pre-windows 0.3.11 as published (its first commit under vendor/), except
 # that the pointer leaving the window (or a file drag leaving it) sends
@@ -167,6 +177,9 @@ gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 # gpui-pre-apple 0.3.11 as published, except that the Metal display link asks
 # for the screen's full frame rate (display_link.rs). By default it drew at 60 on
 # Mike's 120 Hz MacBook screen, and scrolling looked juddery (25 Nov).
+# And `MetalRenderer::set_display_sync` (metal_renderer.rs) turns the layer's
+# displaySyncEnabled on or off, for gpui-pre-macos's windows to have it off
+# while typing (docs/gpui-port/perf-typing.md).
 gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
 
 # Scripted screenshots run in debug apps, often at background priority. An

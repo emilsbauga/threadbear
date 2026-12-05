@@ -4731,3 +4731,21 @@ test('outside content: the hold passes from a coordinator to its helper and from
   assert.equal(h.runner.get(coordinator.threadId).outside?.source, 'email', "the helper's report holds it back");
   c.stop();
 });
+
+test('helpersWorking and projectForThread skip enabled() for ordinary threads', () => {
+  let enabledCalls = 0;
+  const { h, c, project } = setup(undefined, () => {
+    enabledCalls++;
+    return true;
+  });
+  const plain = h.runner.create({ text: 'Regular thread', accountId: 'claude-3' }).thread;
+  const { coordinator } = c.create({ projectId: project.id, accountId: 'claude-3' });
+  enabledCalls = 0;
+  assert.equal(c.helpersWorking(plain.id), 0);
+  assert.equal(c.projectForThread(plain.id), undefined);
+  assert.equal(enabledCalls, 0);
+  assert.equal(c.projectForThread(coordinator.threadId), project.id);
+  assert.equal(c.helpersWorking(coordinator.threadId), 0);
+  assert.equal(enabledCalls, 2);
+  c.stop();
+});

@@ -177,7 +177,7 @@ At the right of the row:
 - **Failed**: the last turn ended with an error. Read the thread to see why,
   and send a message to try again.
 - **Waiting for connection** (on the Mac and the iPhone): its turn failed
-  because your internet went.
+  because your internet, or its provider's API, went.
   It carries on by itself once the connection is back, so there's no need
   to tell it to continue. A thread cut off mid-turn because the Mac or
   Threadbear restarted carries on by itself too, once it's back up.
@@ -251,7 +251,7 @@ never run: its scripts are off, it can't reach the internet or your files,
 and it can't open anything, so only its own styles, SVG and `data:`
 pictures appear. Your phone draws up to four rich blocks per message; further blocks show their source. The phone captures each preview into a static image and releases its browser within three seconds, with at most two drawing at once. Embedded raster pictures pass the phone’s size and frame checks and become still thumbnails; embedded fonts use the system font. The arrows open a preview full screen. The new desktop app draws
 them with Chromium, which it downloads the first time one needs it: the box
-asks "Show this diagram? It needs the web runtime, a 135 MB download, once."
+asks "Show this diagram? It needs the web runtime, a 141 MB download, once."
 with Install web runtime and Not now, and shows the code until then (or
 after Not now, until the app restarts). Settings > Advanced > Web runtime
 says where it's got to and installs it too. If Chromium doesn't start, a
@@ -281,7 +281,9 @@ runtime is installed. Updates and
 for three days, when an agent can update it. While it's only waiting on
 cef-rs, the Rust bindings Threadbear needs for the newer CEF, that's a quiet
 line in the Updates panel, with nothing flagged. Bringing in a Threadbear update carries a newer pin when
-one is available. Chromium's sandbox is on once the
+one is available. When an update moves the pin, the app downloads the new
+build by itself if you'd installed the runtime before, rather than ask
+again. Chromium's sandbox is on once the
 runtime is inside the app's own bundle, which the app's updates do, but its
 browser process isn't sandboxed, so keep these updates current.
 
@@ -416,19 +418,26 @@ small picture and name. Click one to open the comparison window on that
 option, or the card's button to start at the beginning. A review from a
 thread on another Mac opens on that Mac.
 
-With the **Reviews in the thread** [experiment](#experiments) on, the desktop
-app draws a review that's waiting in the thread itself instead: each option's
-name, the agent's note and its pictures, one option under the other, two
-pictures to a row when an option has several. Click an option's name to tick
-it, as many as you like, or None of them. What you've ticked shows as chips
-over the message box, each with × to take it back, and your next message
-(or Return with nothing typed) sends them as the review's answer with
-whatever you wrote or pasted. Click a picture to make it bigger and again
-to put it back; a clip, a sound or a page opens in the comparison window to
-play. **Open in a window** takes you to the comparison window for marking
-a picture or putting options side by side, with the same ticks. Once it's
-answered, the review goes back to its small card. A message sent with
-nothing ticked is an ordinary message, as before.
+With the **Reviews beside the thread** [experiment](#experiments) on, the
+desktop app on a Mac opens a review in the pane beside the thread instead,
+which goes wide enough for it and back when you close it. You see one option
+at a time: its pictures, pages, clips and sounds one under the other, with the
+agent's notes under each (a note about one picture is under that picture; in
+the comparison window and on the phone it follows the option's note, with the
+picture's name). A page is live, a clip plays where it is, and a
+sound has a play bar; once you've clicked in the pane, Space plays or pauses
+the clip or sound you're on. A note with a small coloured ring points at part of the
+picture, circled there in the same colour; the pen on the pane's bar hides
+those marks, and then one shows only while you point at its note. Along the
+bottom is a small picture of every option: click one to see it, and tick the
+ones you want, or None of them at the end of the row. Ticks show as chips over the message box, each with × to take
+it back, and your next message (or Return with nothing typed) sends them as
+the review's answer with whatever you wrote or pasted. Another chip names the
+option you're looking at, the picture, and how far into a clip: your next
+message tells the agent, so it knows which one you mean, and × leaves it out.
+The bar's other button opens the comparison window, for putting options side
+by side or marking a picture. A message sent with nothing ticked is an
+ordinary message, as before.
 
 On the desktop, the window is a board you drag around and zoom into. Each
 option's pages form a column under its name, on a faint glow with its big
@@ -1806,8 +1815,10 @@ name; click it and pick **Move to** a machine. You can also right-click the
 thread (or use its **...** menu) and pick **Move to**, then the machine. Offline
 ones are greyed. While it moves, the machine chip spins and its menu offers
 **Cancel Move**. It waits for the turn it's on to end, and its message box
-and any open card are locked until it lands or you cancel; a message sent
-from your phone meanwhile goes with it. It goes straight away, to the
+and any open card are locked until it lands or you cancel. A message sent
+from your phone while it waits for that turn goes with it; once the thread
+is packed, one sent from your phone fails with a note saying to send it
+again when the move is done. It goes straight away, to the
 folder and login that machine guesses. If it can't go, something won't
 come (background jobs, changes in a checkout other threads share), or that
 machine has no copy of the repo and would clone it (it says from where and
@@ -2145,7 +2156,10 @@ fill in once it has run something. When the newest reading behind a row is
 more than fifteen minutes old, the row says when it was taken ("Numbers from
 11:55 am"). Without Token Stats polling in the background, a reading only
 moves when one of the login's own turns runs, so usage spent in other apps
-shows up here only at the next one.
+shows up here only at the next one. Codex, Grok, Gemini and Cursor logins
+can be read without a turn: opening Usage reads any not read in the last
+minute, and the refresh button beside the settings button at the top reads
+them now, along with the token counts.
 
 At the top it shows what you've spent: tokens today (and what a usual day
 had spent by this time), in the last hour and over the last 7 days, with a
@@ -2661,7 +2675,7 @@ Threadbear can watch your inbox for emails your threads care about. Every few mi
 
 The runner holds no mail login: your command reads the mail. The easiest way to connect an inbox is through **Recipes > Email watcher > Add**, where an agent asks which mail provider you use (Gmail, iCloud, Fastmail, work IMAP or a PlugBear Connectors gateway), writes a small script that reads credentials from the macOS Keychain, tests it, and updates `runner.json`.
 
-You can also configure `mailWatch` in `runner.json` directly: `command` (prints a JSON list of emails, each with `id`, `from`, `subject` and the start of its `text`, plus optional `account`, `date`, `url` and `threadId`; it receives `THREADBEAR_MAIL_STATE`, a file it may keep its place in), `enabled` (`false` pauses it without removing `command`), `everyMinutes` (default `5`, down to `0.25`), `watchCommand` (the doorbell, below), `digestAt` (default `["09:00", "16:00"]`), `folder` (where new threads start; default home), `decisions` (files of standing decisions; none means it never acts) and `act: false` to never act. Only the main Mac's runner looks. Each new email's sender, subject and first 1,500 characters go to the model with your recent threads' titles and briefs (never a private folder's).
+You can also configure `mailWatch` in `runner.json` directly: `command` (prints a JSON list of emails, each with `id`, `from`, `subject` and the start of its `text`, plus optional `account`, `date`, `url` and `threadId`; it receives `THREADBEAR_MAIL_STATE`, a file it may keep its place in), `enabled` (`false` pauses it without removing `command`), `everyMinutes` (default `5`, down to `0.25`), `watchCommand` (the doorbell, below), `markCommand` (optional command run after sorting with a JSON array of `{ email, outcome, actions, threads, why }` on stdin, e.g. to apply Gmail status labels so you can see in your inbox whether each email was handled, saved for later or ignored), `digestAt` (default `["09:00", "16:00"]`), `folder` (where new threads start; default home), `decisions` (files of standing decisions; none means it never acts) and `act: false` to never act. Only the main Mac's runner looks. Each new email's sender, subject and first 1,500 characters go to the model with your recent threads' titles and briefs (never a private folder's).
 
 ### What an agent may do after an email
 

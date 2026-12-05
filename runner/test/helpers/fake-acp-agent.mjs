@@ -313,6 +313,8 @@ async function prompt(id, p) {
   const last = text.split('\n').at(-1).trim();
   const [word, ...rest] = last.split(' ');
   if (word === 'hang') return; // answers only session/cancel
+  // Cursor's words when its API can't be reached after its own retries (3 Dec).
+  if (word === 'netdrop') return send({ id, error: { code: -32603, message: 'RetriableError: [unavailable] getaddrinfo ENOTFOUND agentn.global.api5.cursor.sh' } });
   if (GROK) return grokPrompt(id, p, s, word, rest);
   if (AGY) return agyPrompt(id, p, s, word, rest);
   if (word === 'write') await runTool(p.sessionId, s.cwd, 'edit', { filePath: rest[0], content: rest.slice(1).join(' ') }, [{ path: rest[0] }], () => fs.writeFileSync(rest[0], rest.slice(1).join(' ')));
@@ -957,6 +959,8 @@ const handlers = {
     if (p.sessionId === 'gone') throw Object.assign(new Error('session not found'), { code: -32002 });
     sessions.set(p.sessionId, { cwd: p.cwd, dirs: p.additionalDirectories, steps: 0 });
     openedSession(p.cwd);
+    // A resumed session comes back on the model it last ran.
+    if (env.FAKE_ACP_RESUME_MODEL) model = env.FAKE_ACP_RESUME_MODEL;
     log({ resumed: p.sessionId, cwd: p.cwd, ...(p.additionalDirectories ? { additionalDirectories: p.additionalDirectories } : {}) });
     return { configOptions: configOptions() };
   },
@@ -980,6 +984,9 @@ const handlers = {
     if (env.FAKE_ACP_NO_SET_MODE && p.configId === 'mode') throw new Error('no such mode');
     if (p.configId === 'mode' && !env.FAKE_ACP_IGNORE_MODE) mode = p.value;
     if (p.configId === 'model') {
+      log({ asked: { model: p.value } });
+      // OpenCode refuses a model it doesn't know, the empty one included.
+      if (!p.value) throw new Error('Invalid params: model not found: ');
       model = p.value;
       if (AGY && model !== 'gemini-4-neon' && effort === 'xhigh') effort = 'high';
     }
