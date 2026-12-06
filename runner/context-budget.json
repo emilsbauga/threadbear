@@ -1,19 +1,19 @@
 {
   "claude": {
     "instructions": 3895,
-    "tools": 41871,
-    "total": 45766
+    "tools": 41944,
+    "total": 45839
   },
   "codex": {
     "instructions": 2267,
-    "tools": 41970,
-    "total": 44237
+    "tools": 42043,
+    "total": 44310
   },
   "pi": {
     "full": {
       "instructions": 3895,
-      "tools": 42402,
-      "total": 46297
+      "tools": 42475,
+      "total": 46370
     },
     "compact": {
       "instructions": 4092,
