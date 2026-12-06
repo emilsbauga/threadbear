@@ -813,6 +813,13 @@ export const appSchema = defineSchema({
     bodyBytes: v.optional(v.number()),
     // messageBytes counted again from its rows (sync.ts recountMessageBytes), once.
     messagesRecounted: v.optional(v.boolean()),
+    // Its project tasks, rows and bytes (sync.ts taskUsage), against
+    // MAX_TASKS_PER_RUNNER and MAX_TASK_BYTES_PER_RUNNER. Unset: not counted yet.
+    taskRows: v.optional(v.number()),
+    taskBytes: v.optional(v.number()),
+    // Its rows from before the counts were more than a call may count: full
+    // until they're purged, whatever is taken out meanwhile.
+    taskCountFull: v.optional(v.boolean()),
     pushMinute: v.optional(v.number()),
     pushes: v.optional(v.number()),
   }).index('by_runnerId', ['runnerId']),
@@ -1402,6 +1409,14 @@ export const appSchema = defineSchema({
     runRequestedAt: v.optional(v.string()),
     runRequestedAuthority: v.optional(v.string()),
     runRequestedBy: v.optional(v.union(v.literal('full'), v.literal('ask'), v.literal('auto'))),
+    // Internal rearm tracking (stripped from schedules/schedulesSince queries):
+    // `postRearm` lists the `updatedAt` strings written at or after the latest
+    // explicit `rearm: true` (clock-skew-safe), and `supersededRunAt` records a
+    // pre-rearm run's `lastRun.at` so runner retries with the rearmed revision
+    // cannot cancel the replacement. (`rearmedAt` kept optional for rows from 8e437fe06.)
+    rearmedAt: v.optional(v.string()),
+    postRearm: v.optional(v.array(v.string())),
+    supersededRunAt: v.optional(v.string()),
     // When what a runner reads last changed (API 48), for sync:schedulesSince.
     // A claim doesn't move it: runners aren't told about claims, so a claim
     // re-runs nobody. Rows from before have none until they're next written,

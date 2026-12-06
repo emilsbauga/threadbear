@@ -17,6 +17,7 @@ pub enum SettingsSection {
     Updates,
     Appearance,
     Panels,
+    MessageBox,
     Notifications,
     QuietInbox,
     Keyboard,
@@ -38,7 +39,7 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::NewThreads,
         Self::ThreadTitles,
         Self::Testing,
@@ -48,6 +49,7 @@ impl SettingsSection {
         Self::Updates,
         Self::Appearance,
         Self::Panels,
+        Self::MessageBox,
         Self::Notifications,
         Self::QuietInbox,
         Self::Keyboard,
@@ -78,7 +80,7 @@ impl SettingsSection {
             | Self::Sleep
             | Self::Quitting
             | Self::Updates => "general",
-            Self::Appearance | Self::Panels => "appearance",
+            Self::Appearance | Self::Panels | Self::MessageBox => "appearance",
             Self::Notifications | Self::QuietInbox => "notifications",
             Self::Keyboard => "keyboard",
             Self::Instructions => "instructions",
@@ -103,6 +105,7 @@ impl SettingsSection {
             Self::Updates => "Updates from Mike",
             Self::Appearance => "Appearance",
             Self::Panels => "Panels",
+            Self::MessageBox => "Message box",
             Self::Notifications => "Notifications",
             Self::QuietInbox => "Quiet inbox",
             Self::Keyboard => "Keyboard",
@@ -142,6 +145,9 @@ impl SettingsSection {
             }
             Self::Panels => {
                 "appearance panels move panels by their background drag open pull requests in the pane pr github dock layout"
+            }
+            Self::MessageBox => {
+                "appearance message box composer send later arrow chevron schedule hide"
             }
             Self::Notifications => {
                 "notifications sound ding chime bell droplet volume play finishes alert audio"

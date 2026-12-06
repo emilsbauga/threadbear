@@ -49,7 +49,7 @@ import { FrozenClis } from './frozen-cli.ts';
 import { KeepAwake } from './keep-awake.ts';
 import { experimentOn } from './experiments.ts';
 import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, archiveMethods } from './agent-archive.ts';
-import { AGENT_PLUGINS_EXPERIMENT, AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
+import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
 import { MemoryVault, memoryToolControl, memoryVaultMethods, runnerVaultHooks, VAULT_EXPERIMENT } from './memory-vault.ts';
 import { RULES_PATH, rulesForThread, VaultRules, writesGlobalRules } from './vault-rules.ts';
@@ -95,8 +95,9 @@ import { RpcServer } from './rpc.ts';
 import { AppSeen } from './app-seen.ts';
 import { realClock } from './clock.ts';
 import { acquireLock } from './lock.ts';
-import { guardRunnerPaths, isDirectory, removeTempFiles, removeTempFilesAsync } from './fsutil.ts';
+import { guardRunnerPaths, isDirectory, isRunnerSecret, removeTempFiles, removeTempFilesAsync } from './fsutil.ts';
 import { protectedRunnerPaths } from './secrets-guard.ts';
+import { useGitSnapshotHome } from './safe-git.ts';
 import { Models } from './models/index.ts';
 import { SettingsService, modelMethods, settingsMethods } from './settings.ts';
 import { SelfProfiler, profileMethods, watchStalls } from './self-profile.ts';
@@ -126,7 +127,7 @@ import { ERROR_EXIT_CODE, ERROR_LEAVE_DEADLINE_MS, ERROR_STOP_DEADLINE_MS, decid
 import { ALWAYS_ASK_TOOLS, NEVER_ASK_TOOLS, LIVE_PAGES_LINE, RICH_BLOCKS_LINE, WEB_PAGES_LINE, SERVER_NAME, buildThreadbearTools, serverInstructions, taskLines, type RemoteControl } from './threadbear-mcp.ts';
 import { moveBoards } from './coordinator-board-move.ts';
 import { CrossRunner } from './cross-runner.ts';
-import { FAILED_SHOWN_MS, MovePreviews, Moves, moveInfoFrom, previewInfo, stillRunner, type ThreadMoving } from './moves.ts';
+import { FAILED_SHOWN_MS, MovePreviews, Moves, moveInfoFrom, movingPacked, previewInfo, stillRunner, type ThreadMoving } from './moves.ts';
 import type { RemoteThreads } from './thread-index.ts';
 import { elsewhereInInbox } from './inbox-empty.ts';
 import { FarReports, ROWS as FAR_ROWS, TICK_MS as FAR_TICK_MS, type FarRow } from './far-reports.ts';
@@ -307,6 +308,8 @@ async function main(): Promise<void> {
   // the server is listening so startup doesn't stall on it.
   removeTempFiles(cfg.home, paths.run(cfg.home));
   guardRunnerPaths(protectedRunnerPaths(cfg.home));
+  // git's private copies of a repo's config go in there too (safe-git.ts).
+  useGitSnapshotHome(cfg.home, isRunnerSecret);
 
   const registry = new ProcessRegistry(paths.run(cfg.home), log);
   const registryKey = readRegistryKey(cfg.home);
@@ -356,7 +359,13 @@ async function main(): Promise<void> {
   // start() saves threads (THREADBEAR-2D), so it reaches the runner and
   // peers lazily; it only uses them once an app says hello.
   const appRestarts = new AppRestarts({
-    runner: { get: (id) => runner.get(id), has: (id) => runner.has(id), note: (id, text) => runner.note(id, text), send: (...a) => runner.send(...a) },
+    runner: {
+      get: (id) => runner.get(id),
+      has: (id) => runner.has(id),
+      note: (id, text) => runner.note(id, text),
+      send: (...a) => runner.send(...a),
+      isHibernatingForOtherThanApp: (id) => runner.isHibernatingForOtherThanApp(id),
+    },
     home: cfg.home,
     clock: realClock,
     log,
@@ -476,7 +485,6 @@ async function main(): Promise<void> {
     publish: (payload) => runner.publish({ method: 'plugins.updated', params: payload }),
   });
   agentPlugins.syncSkills();
-  let lastPluginsOn = experimentOn(cfg.home, AGENT_PLUGINS_EXPERIMENT);
   const sessionMcpServers = (opts?: { coordinator?: boolean }): Record<string, RunnerMcpServer> => {
     const out: Record<string, RunnerMcpServer> = {};
     const archive = experimentOn(cfg.home, ARCHIVE_EXPERIMENT) ? archiveMcpServer() : undefined;
@@ -1275,7 +1283,7 @@ async function main(): Promise<void> {
     elsewhere: (id) => peers.owns(id) || peers.isArriving(id),
     elsewhereIds: () => [...peers.summaries(['inbox', 'snoozed', 'archived']).map((t) => t.id), ...peers.arrivingIds()],
     elsewhereThread: (id) => peers.find(id),
-    movedAway: (id) => movesRef?.gone(id) ?? false,
+    movedAway: (id) => (movesRef?.gone(id) ?? false) || movingPacked(runner.threads.get(id)?.rt.moving),
     version: RUNNER_VERSION,
     release: RELEASE.release,
     startedAt,
@@ -1689,13 +1697,6 @@ async function main(): Promise<void> {
   runner.onNotification((n) => {
     if (n.method === 'thread.updated') updates.threadChanged(n.params.thread.id);
     else if (n.method === 'thread.deleted') updates.threadChanged(n.params.threadId);
-    else if (n.method === 'settings.updated') {
-      const pluginsOn = experimentOn(cfg.home, AGENT_PLUGINS_EXPERIMENT);
-      if (pluginsOn !== lastPluginsOn) {
-        lastPluginsOn = pluginsOn;
-        agentPlugins.reload();
-      }
-    }
   });
   const artifactWatches = new ArtifactWatches({
     slug: (source) => sync.artifactWatchSlug(source),
@@ -2203,7 +2204,9 @@ async function main(): Promise<void> {
       describe: (id) => describeMove(id),
       idle: (id) => runner.moveIdle(id),
       setMoving: (id, m) => runner.setMoving(id, m),
+      movingThreads: () => runner.movingThreads(),
       has: (id) => runner.threads.has(id),
+      hasOnDisk: (id) => runner.hasThreadOnDisk(id),
       async pack(id, row) {
         const packed = await runner.packForMove(id, row);
         const keep = scheduler.forMove(id);
@@ -2255,6 +2258,7 @@ async function main(): Promise<void> {
   const movesTimer = setInterval(() => {
     refreshNames();
     moves.start();
+    moves.reconcileMissingMoving();
   }, 30_000);
   movesTimer.unref();
   const startedMoves = new Map<string, string>();
