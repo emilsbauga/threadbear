@@ -587,9 +587,18 @@
 //    than one call may read (Daybreak 230); without it, the old answers,
 //    bounded for a runner key. A runner key's project tasks are capped in rows
 //    and bytes, a task past them answered `full` by putProjectTasks (231).
+// 129: visitor access requests on private hosted HTML pages
+//    (`artifactAccessRequests` table, `/a/<slug>/access-request`,
+//    `/a/<slug>/access-status`, sync:artifactAccessRequests,
+//    sync:resolveArtifactAccessRequest, phone:artifactAccessRequests,
+//    phone:resolveArtifactAccessRequest).
 // Note: Pocket and Quick Ask were removed without bumping API_VERSION;
 // `phone:pocket`, `phone:removePocketCard`, and `phone:quickAsk` remain as
 // legacy stubs for older mobile clients.
 // This fork introduced Backlog, intake and recap on its earlier API 127,
 // before the upstream schedule and move changes listed above.
-export const API_VERSION = 128;
+// Note: since 7 Dec 2026 (Daybreak 240, 241), with no bump as no client asks
+// for anything new: phone:cancel refuses another token's send, and
+// phone:registerDevice, setNotifications and setViewing another token's phone
+// (registerDevice moves one with its pushKey).
+export const API_VERSION = 129;

@@ -8,6 +8,8 @@
  * @module
  */
 
+import type * as artifactAccessRequestMachine from "../artifactAccessRequestMachine.js";
+import type * as artifactAccessRequestStates from "../artifactAccessRequestStates.js";
 import type * as artifactPage from "../artifactPage.js";
 import type * as artifacts from "../artifacts.js";
 import type * as boxHooks from "../boxHooks.js";
@@ -78,6 +80,8 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  artifactAccessRequestMachine: typeof artifactAccessRequestMachine;
+  artifactAccessRequestStates: typeof artifactAccessRequestStates;
   artifactPage: typeof artifactPage;
   artifacts: typeof artifacts;
   boxHooks: typeof boxHooks;

@@ -24,11 +24,12 @@ import { cloudToken as cloudTokenMachine } from './cloudTokenMachine';
 import { relayInstall as relayInstallMachine } from './relayInstallMachine';
 import { boxTokenGrant as boxTokenGrantMachine } from './boxTokenGrantMachine';
 import { intakeTransfer as intakeTransferMachine } from './intakeTransferMachine';
+import { artifactAccessRequest as artifactAccessRequestMachine } from './artifactAccessRequestMachine';
 import { steppingFor } from './stepping';
 import { wakeIfAsleep, wakeLevelOf } from './boxHooks';
 
 // A machine whose backfill's stepping stone is being deployed is left out (stepping.ts).
-export const machines: Machines<typeof appSchema> = defineMachines(appSchema, [...(steppingFor('commandState') ? [] : [commandMachine]), ...(steppingFor('moveState') ? [] : [moveMachine]), ...(steppingFor('requestState') ? [] : [requestMachine]), ...(steppingFor('clearState') ? [] : [clearMachine]), boxMachine, ...(steppingFor('tokenState') ? [] : [cloudTokenMachine]), relayInstallMachine, boxTokenGrantMachine, ...(steppingFor('intakeTransferState') ? [] : [intakeTransferMachine])] as never, {
+export const machines: Machines<typeof appSchema> = defineMachines(appSchema, [...(steppingFor('commandState') ? [] : [commandMachine]), ...(steppingFor('moveState') ? [] : [moveMachine]), ...(steppingFor('requestState') ? [] : [requestMachine]), ...(steppingFor('clearState') ? [] : [clearMachine]), boxMachine, ...(steppingFor('tokenState') ? [] : [cloudTokenMachine]), relayInstallMachine, boxTokenGrantMachine, ...(steppingFor('intakeTransferState') ? [] : [intakeTransferMachine]), artifactAccessRequestMachine] as never, {
   mutation,
   internalMutation,
   internalQuery,
@@ -45,6 +46,8 @@ export const box = boxMachine;
 export const cloudToken = cloudTokenMachine;
 export const relayInstall = relayInstallMachine;
 export const boxTokenGrant = boxTokenGrantMachine;
+export const artifactAccessRequest = artifactAccessRequestMachine;
+
 export const intakeTransfer = intakeTransferMachine;
 
 export async function transitionIntakeTransfer(ctx: MutationCtx, id: Id<'intakeTransfers'>, type: 'RESET' | 'FINALIZE' | 'CANCEL' | 'DISCARD', receiptId?: Id<'intakeMessages'>): Promise<void> {
