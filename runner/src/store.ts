@@ -16,8 +16,8 @@ import type { SiblingNote } from './cross-thread.ts';
 // card (LabReviewLedger), plus where it is. delivered: the latest round's
 // findings went to the agent; answered: the round whose answers the
 // agent's turn gave (and the card showed).
-// baseLines: how many lines the change round 1 reviewed came to; fixLines:
-// how many the fixes since have (lab-review.ts, fixLimit).
+// baseLines, fixLines: a fix-size cap's counts, gone since 7 Dec 2026; kept
+// in the type so ledgerCard still strips them from older records.
 // cause: the reviewer's word on whether the change caused a finding or it
 // was there before. The runner's own: the card and the backend don't get it.
 export type LedgerFinding = ReviewFinding & { cause?: 'change' | 'before' };
@@ -162,6 +162,7 @@ export function normaliseRecord(rec: Record<string, unknown>, trackChanged = tru
   }
   // What it said last, which a wait on it carries.
   if (isObject(rec.finished) && rec.finished.reply !== undefined && typeof rec.finished.reply !== 'string') delete rec.finished.reply;
+  if (isObject(rec.finished) && rec.finished.outside !== undefined && typeof rec.finished.outside !== 'string') delete rec.finished.outside;
   if (isObject(rec.reviewVerdict) && !Array.isArray(rec.reviewVerdict.findings)) delete rec.reviewVerdict;
   if (rec.presses !== undefined) {
     const presses = cleanPresses(rec.presses);
@@ -332,7 +333,7 @@ export type ThreadRecord = {
   // turn's reply, for threads waiting on it, including on a runner it
   // moves to (runner/hibernation.ts, reconcileWaits). Cleared by any new
   // work (a message, a turn its CLI opens), so no clock is compared.
-  finished?: { at: string; reply?: string };
+  finished?: { at: string; reply?: string; outside?: string };
   // Review by another lab (runner/lab-review.ts): reviewOf is set on a
   // review thread (the thread whose change it checks), which never gets a
   // review of its own; labReviews counts the reviews since Mike last wrote.
@@ -359,7 +360,7 @@ export type ThreadRecord = {
   // A review a draining, restarting or stopping runner couldn't start (it
   // makes no threads), for the runner that adopts or loads this one to start.
   // `seq`: where that turn's events end, which its diff is read back from.
-  labReviewOwed?: { turnId: string; seq?: number; reply?: string };
+  labReviewOwed?: { turnId: string; seq?: number; reply?: string; outside?: string };
   // The turn the review under way checks, as labReviewOwed keeps one: a
   // reviewer whose login turns out to be out of usage hands the same round
   // to the next one with room, and its brief is built again from this

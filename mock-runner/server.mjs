@@ -1506,6 +1506,11 @@ async function dispatch(client, method, p) {
         s.effort = defaults.efforts[s.provider];
       }
       for (const key of ['title', 'cwd', 'accountId', 'permissionMode']) if (p[key] !== undefined) s[key] = p[key];
+      if (p.permissionMode === 'full' && s.outside) {
+        delete s.outside;
+      } else if (p.permissionMode !== undefined && s.outside) {
+        delete s.outside.savedMode;
+      }
       // A login named pins the thread; null pins it where it is; a pool id
       // puts it in that pool, moving it onto one of the pool's logins if
       // its own isn't in it.
@@ -2881,6 +2886,20 @@ async function dispatch(client, method, p) {
       setStatus(t.summary.id, p.status ?? t.summary.status, p.needsYou);
       return { thread: t.summary };
     }
+    case 'mock.outside': {
+      const t = need(p.threadId);
+      if (p.source) {
+        const saved = t.summary.permissionMode || 'full';
+        t.summary.outside = { source: String(p.source), since: iso(), ...(saved === 'full' ? { savedMode: 'full' } : {}) };
+        if (saved === 'full') t.summary.permissionMode = 'auto';
+      } else {
+        const saved = t.summary.outside?.savedMode;
+        delete t.summary.outside;
+        if (saved) t.summary.permissionMode = saved;
+      }
+      broadcastSummary(t.summary.id);
+      return { thread: t.summary };
+    }
     // A thread with the id and title given, idle with nothing in it, for a
     // spec that needs one an agent can name by its id (a thread chip): the
     // demo threads' ids aren't the shape the runner's are.
@@ -3175,7 +3194,7 @@ function scriptedTurns() {
 /**
  * MOCK_SCRIPTED_TURNS's `threads`: { <thread id>: { title, preview, ask (its first message's text),
  * review ({ title, note, options: [{ id, title, note, image: { path, width, height } }] }, image
- * paths relative to the file), panels (added to the thread's), asks (its last turn's card) } }, so a
+ * paths relative to the file), cwd (its folder), panels (added to the thread's), asks (its last turn's card) } }, so a
  * clip shows made-up content
  * of its own rather than the demo's.
  */
@@ -3186,6 +3205,8 @@ function applyScriptedThreads() {
     if (!t) continue;
     if (o.title) t.summary.title = o.title;
     if (o.preview) t.summary.preview = o.preview;
+    // A real folder on the filming Mac, so the Files pane has something to list.
+    if (o.cwd) t.summary.cwd = o.cwd;
     if (o.ask) {
       const first = t.events.find((e) => e.type === 'user.message');
       if (first) first.text = o.ask;

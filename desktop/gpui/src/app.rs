@@ -1850,7 +1850,10 @@ impl Threadbear {
 
     fn local_user_prefs_patch(&self) -> threadbear_core::user_prefs::UserPrefsPatch {
         use threadbear_core::user_prefs::{LastPickerPrefs, UserPrefsPatch};
-        let last_picker = LastPickerPrefs::from_remembered(&self.new_thread.prefs.remembered);
+        let last_picker =
+            LastPickerPrefs::from_remembered_for_pools(&self.new_thread.prefs.remembered, |id| {
+                self.logins.pool(id).is_some_and(|p| !p.folders.is_empty())
+            });
         let synced_accent = match self.settings.saved.accent.as_deref() {
             Some("custom") => None,
             Some(other) => Some(other.to_owned()),
@@ -2851,6 +2854,7 @@ impl Threadbear {
                 } else {
                     t.permission_mode.as_str()
                 });
+                out["outside"] = json!(t.outside.as_ref().map(|o| o.source.as_str()));
             }
             if let Some(away) = &data.away {
                 out["runner"] = json!(away.name);

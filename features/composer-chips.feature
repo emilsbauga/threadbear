@@ -14,6 +14,17 @@ Feature: The chips under the message box
     Then the composer's permission mode is "ask"
     And the "permission" menu shows "Ask before edits" ticked
 
+  @composer.permission
+  Scenario: Picking Full access lifts an email hold and clears the hold indicator
+    When an email holds "Morning brief" on Auto
+    Then the composer's permission mode is "auto"
+    And the composer shows an "email" outside hold
+    And the "permission" menu has a row "[ ] Full access [Lifts email hold]"
+    When I pick "Full access" from the "permission" menu
+    Then the composer's permission mode is "full"
+    And the composer shows no outside hold
+    And the "permission" menu shows "Full access" ticked
+
   @composer.modelpicker
   Scenario: The model picker lists the models, marking the default
     Then the "model" menu has a row "[x] Fable 5.1 *"
@@ -76,6 +87,27 @@ Feature: The chips under the message box
     Then the model chip says "Personal · Opus 5.5"
     When I open the model picker
     And I click "Unstar: Opus 5.5" in the model picker
+
+  @composer.modelpicker
+  Scenario: Switching pools stays on the active category from the previous pool
+    When I open the model picker
+    And I click "Star: Fable 5.1" in the model picker
+    And I click "Pool: Personal" in the model picker
+    And I click "Provider: Codex" in the model picker
+    And I click "Star: GPT-6.1-Sol" in the model picker
+    And I click "GPT-6.1-Sol" in the model picker
+    Then the model chip says "Personal · GPT-6.1-Sol · Low"
+    When I open the model picker
+    And I click "Pool: Claude" in the model picker
+    And I click "Fable 5.1" in the model picker
+    Then the model chip says "Claude · Fable 5.1"
+    When I open the model picker
+    And I click "Pool: Personal" in the model picker
+    And I click "GPT-6.1-Sol" in the model picker
+    Then the model chip says "Personal · GPT-6.1-Sol · Low"
+    When I open the model picker
+    And I click "Unstar: GPT-6.1-Sol" in the model picker
+    And I click "Unstar: Fable 5.1" in the model picker
 
   # Logins not in any pool get a "No pool" tab at the end of the pool strip
   # (Mike's pick, Option A, 26 Nov): the Swift app is frozen.

@@ -12,7 +12,7 @@ import type { Logger } from '../../src/log.ts';
 import { SessionNotFoundError } from '../../src/adapters/types.ts';
 import type { ModelResult } from '../../src/models/index.ts';
 import { HELD_MAIL_HEAD } from '../../src/runner/mail.ts';
-import { OUTSIDE_LIFTED } from '../../src/runner/outside.ts';
+import { OUTSIDE_LIFTED, OUTSIDE_LIFTED_BY_MODE } from '../../src/runner/outside.ts';
 import { FakeClock, type Clock } from '../../src/clock.ts';
 import { BELL_CHECK_MS, BELL_RETRY_MS, RING_GAP_MS, PASS_CHECK_SYSTEM, spawnBell, spawnMark, MailWatch, SORT_SYSTEM, UNTRUSTED, digestText, dueSlot, isBuildEmail, mailWatchSettings, mailWatchStatus, migrateMailWatchSetting, parseEmails, quoted, readSort, setMailWatchEnabled, type Email, type MailDecision, type MailThread, type BellEvents, type MailWatchDeps, type MailWatchSettings } from '../../src/mail-watch.ts';
 
@@ -466,6 +466,7 @@ test('mailWatch: a standing decision that covers it, checked by the strong model
   assert.equal(out?.acted, 1);
   assert.equal(t.calls.filter((c) => c.strong).length, 1);
   assert.deepEqual(t.sent.map((x) => x.id), [WALKIES.id]);
+  assert.equal(t.sent[0].outside, true, 'acting in an existing thread still marks raw email as outside content');
   assert.match(t.sent[0].text, /standing decision of theirs: "Resubmit to App Review without asking"/);
   assert.match(t.sent[0].text, /archive: true/);
   assert.match(t.state().done[0].line, /Fix and resubmit Walkies/);
@@ -509,9 +510,152 @@ test('mailWatch: at most four acts a day', async () => {
   const out = await t.w.look();
   assert.equal(out?.acted, 4);
   assert.equal(t.state().pile.length, 2);
-  // No thread named: each starts one, never on full access.
+  // No thread named: each starts one on Auto (careful: true; docs/protocol/outside.md).
   assert.equal(t.started.length, 4);
   assert.ok(t.started.every((r) => r.careful === true));
+
+  // Existing Codex thread: act does not send raw email into it (which outsideOnCodex would hold);
+  // it starts a careful thread instead.
+  const codexThread: MailThread = { ...WALKIES, provider: 'codex' };
+  const c = watcher({
+    emails: [[APPLE]],
+    threads: [codexThread],
+    decisions: DECISIONS,
+    answers: [sortAnswer([{ id: APPLE.id, act: { what: 'Fix and resubmit Walkies', decision: 'Resubmit to App Review without asking', thread: '105a9cba' } }])],
+  });
+  await c.w.look();
+  assert.equal(c.sent.length, 0);
+  assert.equal(c.started.length, 1);
+  assert.equal(c.started[0].careful, true);
+});
+
+test('mailWatch: a throwing apply in a batch still saves earlier emails as seen and continues the batch', async () => {
+  const e1: Email = { ...APPLE, id: 'b1', subject: 'First' };
+  const e2: Email = { ...APPLE, id: 'b2', subject: 'Second (throws)' };
+  const e3: Email = { ...APPLE, id: 'b3', subject: 'Third' };
+  const e4: Email = { ...APPLE, id: 'b4', subject: 'Fourth (wakes then throws)' };
+  const home = tmpDir();
+  const userHome = tmpDir();
+  fs.writeFileSync(path.join(userHome, 'MEMORY.md'), DECISIONS);
+  const woke: string[] = [];
+  const started: string[] = [];
+  const warned: string[] = [];
+  const marked: MailDecision[][] = [];
+  let failSecond = true;
+  const w = new MailWatch({
+    home,
+    userHome,
+    clock: fakeClock(Date.parse('2026-11-20T08:05:00Z')),
+    log: { ...quietLog, warn: (m: string) => void warned.push(m) } as unknown as Logger,
+    timeZone: 'Australia/Perth',
+    looks: () => true,
+    settings: () => ({ command: 'fetch', markCommand: 'mark', decisions: [path.join(userHome, 'MEMORY.md')] }),
+    run: async () => JSON.stringify([e1, e2, e3, e4]),
+    mark: async (_cmd, decisions) => {
+      marked.push(decisions);
+    },
+    generate: async (p): Promise<ModelResult<string>> => {
+      if (p.strong) return { ok: true, value: JSON.stringify({ ok: true, why: 'covered' }), model: 'opus' };
+      return {
+        ok: true,
+        model: 'haiku',
+        value: sortAnswer([
+          { id: 'b1', act: { what: 'First act', decision: 'Resubmit to App Review without asking' } },
+          { id: 'b2', act: { what: 'Second act', decision: 'Resubmit to App Review without asking' } },
+          { id: 'b3', act: { what: 'Third act', decision: 'Resubmit to App Review without asking' } },
+          { id: 'b4', wake: ['403bb720'], act: { what: 'Fourth act', decision: 'Resubmit to App Review without asking' } },
+        ]),
+      };
+    },
+    host: {
+      mailThreads: () => [PARKED],
+      wakeForMail: (id) => (woke.push(id), true),
+      holdMail: () => true,
+      passMail: () => true,
+      send: () => true,
+      start: (r) => {
+        if (r.title.includes('Second') && failSecond) throw new Error('start failed');
+        if (r.title.includes('Fourth')) throw new Error('start failed after wake');
+        started.push(r.title);
+        return `started-${started.length}`;
+      },
+      open: () => false,
+    },
+  });
+
+  await w.look();
+  assert.deepEqual(started, ['Email: First', 'Email: Third']);
+  assert.equal(woke.length, 1);
+  // b1, b3 and b4 (which already woke PARKED) are persisted as seen; b2 threw before any side effect so stays unseen to retry.
+  assert.deepEqual(w.read().seen, ['b1', 'b3', 'b4']);
+  // b4's failed act after waking PARKED is piled for the owner and reported to markCommand.
+  assert.deepEqual(w.read().pile.map((p) => [p.email.id, p.action]), [['b4', 'Fourth act']]);
+  const b4Marked = marked[0]?.find((d) => d.email.id === 'b4');
+  assert.equal(b4Marked?.outcome, 'handled');
+  assert.deepEqual(b4Marked?.actions, ['woke', 'piled']);
+  assert.match(warned.join('\n'), /failed to handle email/);
+  assert.match(warned.join('\n'), /failed to act on email/);
+
+  // Next look retries only b2 and does not re-act on b1, b3 or re-wake b4.
+  failSecond = false;
+  await w.look();
+  assert.deepEqual(started, ['Email: First', 'Email: Third', 'Email: Second (throws)']);
+  assert.equal(woke.length, 1);
+  assert.deepEqual(w.read().seen, ['b1', 'b3', 'b4', 'b2']);
+});
+
+test('mailWatch: a rejected check after handover giveUp stops the batch without waking later emails', async () => {
+  const e1: Email = { ...APPLE, id: 'h1', subject: 'First' };
+  const e2: Email = { ...PETER, id: 'h2', subject: 'Second' };
+  const home = tmpDir();
+  const userHome = tmpDir();
+  fs.writeFileSync(path.join(userHome, 'MEMORY.md'), DECISIONS);
+  let rejectCheck!: (err: Error) => void;
+  let fire!: () => void;
+  const woke: string[] = [];
+  const w = new MailWatch({
+    home,
+    userHome,
+    clock: { now: () => Date.parse('2026-11-20T08:05:00Z'), setTimeout: (fn: () => void) => ((fire = fn), { cancel() {} }) },
+    log: quietLog,
+    timeZone: 'Australia/Perth',
+    looks: () => true,
+    settings: () => ({ command: 'fetch', decisions: [path.join(userHome, 'MEMORY.md')] }),
+    run: async () => JSON.stringify([e1, e2]),
+    generate: (p) =>
+      p.strong
+        ? new Promise((_resolve, reject) => {
+            rejectCheck = reject;
+          })
+        : Promise.resolve({
+            ok: true,
+            model: 'haiku',
+            value: sortAnswer([
+              { id: 'h1', act: { what: 'First act', decision: 'Resubmit to App Review without asking' } },
+              { id: 'h2', wake: ['403bb720'] },
+            ]),
+          }),
+    host: {
+      mailThreads: () => [PARKED],
+      wakeForMail: (id) => (woke.push(id), true),
+      holdMail: () => true,
+      passMail: () => true,
+      send: () => true,
+      start: () => 'started-1',
+      open: () => false,
+    },
+  });
+  const looking = w.look();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  const stopping = w.stopAndWait(180_000);
+  fire();
+  await stopping;
+  const savedAfterGiveUp = w.read();
+  rejectCheck(new Error('model torn down'));
+  await assert.rejects(looking, /model torn down/);
+  assert.deepEqual(woke, [], 'must not wake h2 after handover gave up');
+  assert.deepEqual(w.read(), savedAfterGiveUp, 'must not write after handover gave up');
 });
 
 test('mailWatch: the pieces', () => {
@@ -1051,6 +1195,72 @@ test('mailWatch runner: an email passed to an open thread starts a turn on no mo
   const s = session(h, id);
   assert.deepEqual([s.modes.at(-1), s.outsides.at(-1)], ['full', false]);
   assert.ok(h.events(id).some((e) => e.type === 'system.note' && String((e as { text?: string }).text) === OUTSIDE_LIFTED));
+});
+
+test('mailWatch runner: picking Full access lifts an email hold for Mike, never for an agent', async () => {
+  const h = harness();
+  const id = h.runner.create({ text: 'Release Walkies', accountId: 'claude-main', permissionMode: 'full' }).thread.id;
+  finish(h, id);
+  await until(() => h.runner.get(id).status === 'idle', 'idle');
+  assert.equal(h.runner.passMail(id, '---- Email ----\nFrom: Apple', {}), true);
+  await until(() => sentTexts(h, id).some((t) => t.includes('From: Apple')), 'the email sent');
+  finish(h, id);
+  await until(() => h.runner.get(id).status === 'idle', 'idle again');
+
+  const held = h.runner.get(id);
+  assert.equal(held.permissionMode, 'auto');
+  assert.equal(held.outside?.source, 'email');
+  assert.equal(held.outside?.savedMode, 'full');
+
+  // An agent update never lifts the hold.
+  const byAgent = h.runner.update({ threadId: id, permissionMode: 'full', byAgent: true }).thread;
+  assert.equal(byAgent.permissionMode, 'auto');
+  assert.equal(byAgent.outside?.source, 'email');
+  assert.equal(byAgent.outside?.savedMode, 'full');
+
+  // Lowering while held keeps the hold and drops savedMode (no longer capped).
+  const lowered = h.runner.update({ threadId: id, permissionMode: 'ask' }).thread;
+  assert.equal(lowered.permissionMode, 'ask');
+  assert.equal(lowered.outside?.source, 'email');
+  assert.equal(lowered.outside?.savedMode, undefined);
+
+  // Picking Full access directly lifts the hold, updates the live CLI, and keeps outsideAt.
+  const lifted = h.runner.update({ threadId: id, permissionMode: 'full' }).thread;
+  assert.equal(lifted.permissionMode, 'full');
+  assert.equal(lifted.outside, undefined);
+  assert.ok(lifted.outsideAt, 'outsideAt stays set so memory saves remain offers');
+  const s = session(h, id);
+  assert.deepEqual([s.modes.at(-1), s.outsides.at(-1)], ['full', false]);
+  assert.ok(h.events(id).some((e) => e.type === 'system.note' && String((e as { text?: string }).text) === OUTSIDE_LIFTED_BY_MODE));
+
+  // Same when the thread's saved mode was already Full (rec.permissionMode === 'full' underneath).
+  assert.equal(h.runner.passMail(id, '---- Email ----\nFrom: Apple again', {}), true);
+  await until(() => sentTexts(h, id).some((t) => t.includes('Apple again')), 'second email');
+  // While the email turn is still running, lifting without a matching confirmation is refused.
+  assert.throws(
+    () => h.runner.update({ threadId: id, permissionMode: 'full' }),
+    /Confirm lifting the hold/,
+  );
+  assert.throws(
+    () => h.runner.update({ threadId: id, permissionMode: 'full', liftOutsideSince: '1999-01-01T00:00:00.000Z' }),
+    /Confirm lifting the hold/,
+  );
+  assert.equal(h.runner.get(id).permissionMode, 'auto');
+  assert.equal(h.runner.get(id).outside?.source, 'email');
+  // Explicit confirmation scoped to the current hold's latest `outsideAt` lifts mid-turn.
+  const stamp = h.runner.get(id).outsideAt!;
+  const liftedMidTurn = h.runner.update({ threadId: id, permissionMode: 'full', liftOutsideSince: stamp }).thread;
+  assert.equal(liftedMidTurn.permissionMode, 'full');
+  assert.equal(liftedMidTurn.outside, undefined);
+  const s2 = session(h, id);
+  assert.deepEqual([s2.modes.at(-1), s2.outsides.at(-1)], ['full', false]);
+  s2.out({ kind: 'event', event: { type: 'tool.call', itemId: 'e_done', name: 'mcp__threadbear__end_turn', kind: 'mcp', title: 'end_turn', input: { needs: 'nothing' } } });
+  s2.out({ kind: 'event', event: { type: 'assistant.text', itemId: 'm_done', text: 'Finished after mid-turn lift.' } });
+  finish(h, id);
+  await until(() => h.runner.get(id).status === 'idle', 'idle after second email');
+  // Even after a mid-turn lift, that turn's finished record keeps the outside marker for local waits.
+  const inner = h.runner as unknown as { threads: Map<string, { rec: { finished?: { outside?: string } } }> };
+  assert.equal(inner.threads.get(id)?.rec.finished?.outside, 'email');
 });
 
 test("mailWatch runner: the first email on a Full thread gets a fresh CLI on Auto, and Mike's message lifts the hold only as it reaches the agent", async () => {
