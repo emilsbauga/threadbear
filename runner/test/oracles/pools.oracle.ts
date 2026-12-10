@@ -104,10 +104,11 @@ import {
 } from '../../src/pools.ts';
 
 // Independent contract constants (never imported at runtime from production).
-const MODEL_PROVIDERS: readonly Provider[] = ['claude', 'codex', 'cursor', 'opencode', 'grok', 'antigravity'];
+const MODEL_PROVIDERS: readonly Provider[] = ['claude', 'codex', 'pi', 'cursor', 'opencode', 'grok', 'antigravity'];
 const MODEL_PROVIDER_NAMES: Record<Provider, string> = {
   claude: 'Claude',
   codex: 'Codex',
+  pi: 'Pi',
   cursor: 'Cursor',
   opencode: 'OpenCode',
   grok: 'Grok',

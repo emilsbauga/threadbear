@@ -200,6 +200,10 @@ export function wakesOf(schedules: ScheduleRow[]): Map<string, number> {
 // A starred thread is in the inbox list even while hibernating (API 27), and
 // so is one put away waiting on its own work (onThreads, landing,
 // appRestart), which goes under Running though it has a snooze.
+function isCoordinator(r: ThreadRow): boolean {
+  return typeof r.coordinatorProjectId === 'string' && r.coordinatorProjectId.trim().length > 0;
+}
+
 export function build<T extends ThreadRow>(rows: T[], now: number, wakes: Map<string, number>, order: InboxOrder) {
   const starred: T[] = [];
   const backlog: T[] = [];

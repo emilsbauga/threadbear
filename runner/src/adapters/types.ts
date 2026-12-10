@@ -394,7 +394,7 @@ export const MODEL_LIST_TIMEOUT_MS = 25_000;
 // again (Runner.rescanAccounts).
 export const MODEL_LIST_RETRY_MS = 5 * 60_000;
 
-export type SkillChoice = { name: string; title?: string; description: string; path: string; scope: string };
+type SkillChoice = { name: string; title?: string; description: string; path: string; scope: string };
 export type SkillList = { skills: SkillChoice[]; errors: string[] };
 
 export interface AgentAdapter<Identity = Account> {
