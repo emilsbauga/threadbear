@@ -212,6 +212,9 @@ export class SignInState {
       if (this.codexAuthUpdated(account, refusal)) return {};
       return { signedOut: true };
     }
+    // Antigravity's `agy` keeps its token in the Keychain, never read: a
+    // refused turn or usage read is all that says it's signed out.
+    if (account.provider === 'antigravity') return refusal && holding(refusal, now) ? { signedOut: true } : {};
     if (account.provider !== 'claude') return {};
     return viewOf(this.reading(account), !!refusal && holding(refusal, now) && (!account.yearToken || refusal.endsAt === this.reading(account)?.endsAt), now);
   }
@@ -265,11 +268,15 @@ export class SignInState {
   // out now (for holdMs, REFUSAL_HOLD_MS when not given), and for Claude the
   // CLI is asked again for its end date. For Codex, auth.json's mtimeMs is
   // recorded (never read) so `codex login` clears the refusal automatically.
-  noteRefused(accountId: string, holdMs?: number): void {
+  // since: when the refused request started (a limits read); a Codex sign-in
+  // written after then is newer than the refusal, which doesn't count.
+  // Returns whether the refusal was recorded.
+  noteRefused(accountId: string, holdMs?: number, since?: number): boolean {
     const account = this.o.accounts().find((a) => a.id === accountId);
     const before = account ? JSON.stringify(this.view(account)) : '';
     const endsAt = account ? this.reading(account)?.endsAt : this.readings.get(accountId)?.endsAt;
     const authMtime = account?.provider === 'codex' ? this.codexAuthMtime(account) : undefined;
+    if (since !== undefined && authMtime !== undefined && authMtime > since) return false;
     // Only allow a longer-than-default hold on a Codex login when auth.json is
     // present to detect re-login immediately; Keychain logins keep REFUSAL_HOLD_MS.
     const effectiveHold = account?.provider === 'codex' && authMtime === undefined && holdMs && holdMs > REFUSAL_HOLD_MS ? REFUSAL_HOLD_MS : holdMs;
@@ -283,6 +290,7 @@ export class SignInState {
     // The sweep every CHECK_MS tells listeners when the hold runs out.
     if (account && JSON.stringify(this.view(account)) !== before) this.changed();
     if (account?.provider === 'claude') void this.queue(() => this.check(account));
+    return true;
   }
 
   // A turn on it went through: whatever refused it before is over.
@@ -296,7 +304,11 @@ export class SignInState {
   // run Terminal on a login's sign-in (accounts.recheck), and the setup
   // card spins until the runner sees it. One login, or every Claude/Codex one.
   async checkNow(accountId?: string): Promise<void> {
-    const pruned = this.pruneCodexRefusals(accountId);
+    let pruned = this.pruneCodexRefusals(accountId);
+    // Antigravity's sign-in can't be asked about: Sign in… takes its word.
+    const agy = this.o.accounts().filter((a) => a.provider === 'antigravity' && (accountId === undefined || a.id === accountId) && this.refused.delete(a.id));
+    if (agy.length) this.save();
+    pruned ||= agy.length > 0;
     if (pruned) this.changed();
     const list = this.o.accounts().filter((a) => a.provider === 'claude' && (accountId === undefined || a.id === accountId));
     await this.queue(async () => {

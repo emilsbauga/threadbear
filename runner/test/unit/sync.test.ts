@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FakeAccounts, FakeAdapter, makeHarness, tick, tmpDir, withCodex } from '../helpers/fakes.ts';
-import { ConvexSync, forBackend, APPROVAL_REASON_API_VERSION, ASKED_API_VERSION, LINKS_API_VERSION, PROJECTS_DIFF_API_VERSION, STARS_API_VERSION, NETWORK_WAIT_API_VERSION, OPTION_NOTES_API_VERSION, NEXT_PICK_API_VERSION, MOBILE_PICKER_API_VERSION, BACKEND_API_VERSION, MAC_RUNNER_STATS_API_VERSION, TURNS_API_VERSION, ICONS_API_VERSION, RUNNER_ICON_API_VERSION, SCHEDULES_API_VERSION, SHARE_API_VERSION, WOKE_API_VERSION, STARTED_BY_API_VERSION, SECTIONS_API_VERSION, MODELS_API_VERSION, REPLY_IMAGES_API_VERSION, REPLY_IMAGES_LOOKBACK_MS, REPLY_IMAGES_SCANS_PER_FLUSH, toAccountDoc, PRESENCE_MS, SYNC_COALESCE_MS, HEARTBEAT_MS, SHARED_USAGE_POLL_MS, SYNC_BATCH, ensureRunnerId, toThreadDoc, convexPoster, convexUploader, pictureName, type ThreadDoc } from '../../src/sync.ts';
+import { ConvexSync, forBackend, APPROVAL_REASON_API_VERSION, RELAY_CARDS_API_VERSION, ASKED_API_VERSION, LINKS_API_VERSION, PROJECTS_DIFF_API_VERSION, STARS_API_VERSION, NETWORK_WAIT_API_VERSION, OPTION_NOTES_API_VERSION, NEXT_PICK_API_VERSION, MOBILE_PICKER_API_VERSION, BACKEND_API_VERSION, MAC_RUNNER_STATS_API_VERSION, TURNS_API_VERSION, ICONS_API_VERSION, RUNNER_ICON_API_VERSION, SCREEN_API_VERSION, SCREEN_PORT_API_VERSION, SCHEDULES_API_VERSION, SHARE_API_VERSION, WOKE_API_VERSION, STARTED_BY_API_VERSION, SECTIONS_API_VERSION, MODELS_API_VERSION, REPLY_IMAGES_API_VERSION, REPLY_IMAGES_LOOKBACK_MS, REPLY_IMAGES_SCANS_PER_FLUSH, toAccountDoc, PRESENCE_MS, SYNC_COALESCE_MS, HEARTBEAT_MS, SHARED_USAGE_POLL_MS, SYNC_BATCH, ensureRunnerId, toThreadDoc, convexPoster, convexUploader, pictureName, type ThreadDoc } from '../../src/sync.ts';
 import type { ModelChoice, Project, ThreadSummary } from '../../src/protocol.ts';
 import { phoneCommands } from '../../src/handover.ts';
 import { Scheduler, type ScheduleBackend } from '../../src/schedules.ts';
@@ -851,6 +851,14 @@ function setupFull(opts: { elsewhereThread?: (threadId: string) => ThreadSummary
         applied.push(`share ${logins.length}`);
         return opts.loginsShare ? opts.loginsShare(logins, sentAt) : { logins: [], removed: [] };
       },
+      screenSet: async (on, sentAt) => {
+        applied.push(`screenSet ${on} ${typeof sentAt}`);
+        return { state: on ? 'starting' : 'off' };
+      },
+      screenToken: (key) => {
+        applied.push(`screenToken ${key}`);
+        return { box: 'BOX', host: 'studio.example.ts.net', port: 6901 };
+      },
       getReview: (id, reviewId) => h.runner.getReview(id, reviewId),
       respondReview: (id, reviewId, revision, draft) => {
         applied.push(`respondReview ${id} ${reviewId}`);
@@ -1528,6 +1536,42 @@ test('an archive command an agent sent (by: "agent") says an agent archived it; 
   assert.equal(h.runner.get(a.id).archivedBy, 'agent');
   assert.notEqual(h.runner.get(b.id).archivedBy, 'agent');
   assert.ok(h.runner.get(b.id).archivedAt);
+});
+
+// 9 Dec 2026: an agent's send_message from the main Mac arrived as the
+// user's own words (his latest message, at the thread's full reach).
+test('a send command an agent sent (by: "agent") reaches the runner as not the user\'s, at its ceiling and with no answers; one without is his', async () => {
+  const { h, sync, push, calls } = setupFull();
+  sync.start();
+  await sync.flushNow();
+  const t = h.runner.create({ text: 'one', cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
+  const s = session(h, t.id);
+  s.init();
+  s.result('completed');
+  await tick();
+  const seen: unknown[] = [];
+  const send = h.runner.send.bind(h.runner);
+  h.runner.send = (id, text, images, o) => {
+    seen.push(o);
+    return send(id, text, images, o);
+  };
+  const mine = h.runner.threads.get(t.id)!.rec.lastMikeSeq;
+  push([{ commandId: 'as1', kind: 'send', threadId: t.id, args: { text: 'from an agent', by: 'agent', ceiling: 'ask', outside: 'gmail', answers: [{ action: 'a', answer: 'b' }], from: 'mac' }, createdAt: 1 }]);
+  await tick(10);
+  assert.deepEqual(seen, [{ notOwner: true, ceiling: 'ask', outside: 'gmail' }]);
+  assert.equal(h.runner.threads.get(t.id)!.rec.lastMikeSeq, mine, "not the user's latest message");
+  // A ceiling it can't read (a newer main Mac's) is refused, never sent at
+  // full reach; with none said (an owner's tool), it goes as given.
+  push([{ commandId: 'as2', kind: 'send', threadId: t.id, args: { text: 'another', by: 'agent', ceiling: 'root' }, createdAt: 2 }]);
+  await tick(10);
+  assert.equal(seen.length, 1);
+  assert.match(String(calls.findLast((c) => c.fn === 'sync:finishCommand')!.args.error ?? calls.findLast((c) => c.fn === 'sync:finishCommand')!.args.note), /can't read how far/);
+  push([{ commandId: 'as3', kind: 'send', threadId: t.id, args: { text: 'a tool', by: 'agent' }, createdAt: 3 }]);
+  await tick(10);
+  assert.deepEqual(seen[1], { notOwner: true });
+  push([{ commandId: 'as4', kind: 'send', threadId: t.id, args: { text: 'mine', from: 'mac' }, createdAt: 4 }]);
+  await tick(10);
+  assert.deepEqual(seen[2], {});
 });
 
 // 13 Nov: Continue now on for a Pixel thread at its limit, from the Mac,
@@ -2620,6 +2664,58 @@ test('schedules: a backend of API 9 gets the scheduler attached, and schedules s
   f.h.clock.advance(SYNC_COALESCE_MS);
   await tick();
   assert.equal(f.calls.filter((c) => c.fn === 'sync:setSchedules').length, 0);
+  await f.sync.stop();
+});
+
+// Runner screens (screen.ts): only the main Mac's commands reach this
+// runner's screen, and only fresh.
+test("screen.set and screen.token calls: only the main Mac's reach them, and only fresh", async () => {
+  const { sync, push, applied, calls, h } = setupFull();
+  sync.start();
+  await sync.flushNow();
+  const now = h.clock.now();
+  const KEY = Buffer.alloc(32, 1).toString('base64');
+  push([{ commandId: 'v1', kind: 'call', args: { method: 'screen.set', params: { on: true }, from: 'mac' }, createdAt: now }]);
+  await tick(10);
+  push([{ commandId: 'v2', kind: 'call', args: { method: 'screen.token', params: { key: KEY }, from: 'mac' }, createdAt: now }]);
+  await tick(10);
+  push([{ commandId: 'v3', kind: 'call', args: { method: 'screen.set', params: { on: true } }, createdAt: now }]);
+  await tick(10);
+  push([{ commandId: 'v4', kind: 'call', args: { method: 'screen.token', params: { key: KEY } }, createdAt: now }]);
+  await tick(10);
+  push([{ commandId: 'v5', kind: 'call', args: { method: 'screen.set', params: { on: true }, from: 'mac' }, createdAt: now - 6 * 60_000 }]);
+  await tick(10);
+  assert.deepEqual(applied.filter((a) => a.startsWith('screen')), ['screenSet true number', `screenToken ${KEY}`]);
+  const done = (id: string) => calls.find((c) => c.fn === 'sync:finishCommand' && c.args.commandId === id)!;
+  assert.deepEqual(JSON.parse(String(done('v1').args.result)), { screen: { state: 'starting' } });
+  assert.deepEqual(JSON.parse(String(done('v2').args.result)), { box: 'BOX', host: 'studio.example.ts.net', port: 6901 });
+  for (const id of ['v3', 'v4']) {
+    assert.equal(done(id).args.ok, false);
+    assert.match(String(done(id).args.note), /Only the main Mac/);
+  }
+  assert.match(String(done('v5').args.note), /a while ago/);
+  await sync.stop();
+});
+
+test("the heartbeat carries this Mac's screen once the backend takes it", async () => {
+  let api = SCREEN_API_VERSION - 1;
+  const f = setup({ answer: (fn) => (fn === 'sync:heartbeat' ? { apiVersion: api } : null), extra: { screen: () => ({ state: 'failed', message: 'Tailscale isn\'t running on this Mac.', port: 6901 }) } });
+  f.sync.start();
+  await tick();
+  const beats = () => f.calls.filter((c) => c.fn === 'sync:heartbeat').map((c) => (c.args.runner as { screen?: unknown }).screen);
+  assert.deepEqual(beats(), [undefined], 'not to an older backend, whose validator would refuse it');
+  api = SCREEN_API_VERSION;
+  f.h.clock.advance(HEARTBEAT_MS);
+  await tick();
+  f.h.clock.advance(HEARTBEAT_MS);
+  await tick();
+  assert.deepEqual(beats().at(-1), { state: 'failed', message: "Tailscale isn't running on this Mac." }, 'no port to a backend before it takes one');
+  api = SCREEN_PORT_API_VERSION;
+  f.h.clock.advance(HEARTBEAT_MS);
+  await tick();
+  f.h.clock.advance(HEARTBEAT_MS);
+  await tick();
+  assert.deepEqual(beats().at(-1), { state: 'failed', message: "Tailscale isn't running on this Mac.", port: 6901 });
   await f.sync.stop();
 });
 

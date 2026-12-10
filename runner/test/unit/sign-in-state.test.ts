@@ -365,6 +365,24 @@ test('Codex refusals are tracked as signedOut, clear when auth.json mtime update
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+// THREADBEAR-3T: a limits read's 401 counts a Codex login signed out, but not
+// when `codex login` wrote auth.json while that read was out.
+test('a Codex refusal from a request that started before the latest sign-in is ignored', () => {
+  const clock = new FakeClock(NOW);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-codex-since-'));
+  const authFile = path.join(root, 'auth.json');
+  fs.writeFileSync(authFile, '{}');
+  fs.utimesSync(authFile, new Date(NOW - 10_000), new Date(NOW - 10_000));
+  const codexMain: Account = { id: 'codex-main', provider: 'codex', title: 'Codex · main', configDir: root };
+  const state = new SignInState({ claudePath: '/bin/claude', accounts: () => [codexMain], env: () => ({}), clock, log: nullLogger, exec: async () => '{}' });
+  assert.equal(state.noteRefused('codex-main', undefined, NOW - 20_000), false);
+  assert.equal(state.view(codexMain).signedOut, undefined, 'signed in after the read started');
+  assert.equal(state.noteRefused('codex-main', undefined, NOW - 5_000), true);
+  assert.equal(state.view(codexMain).signedOut, true, 'the sign-in is older than the read');
+  state.stop();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
 test('stop cancels recurring check timer and blocks later queued checks', async () => {
   const clock = new FakeClock(NOW);
   const accounts = [account('claude-1')];
@@ -463,4 +481,27 @@ test('realExec never resolves a bare binary name from cwd even when PATH include
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('antigravity refusals mark the login signedOut until noteWorked, checkNow, or hold expiry', async () => {
+  const clock = new FakeClock(NOW);
+  const agy: Account = { id: 'antigravity-main', provider: 'antigravity', title: 'Gemini', configDir: '/tmp/agy' };
+  const state = new SignInState({ claudePath: 'c', accounts: () => [agy], env: () => ({}), clock, log: nullLogger });
+  assert.equal(state.view(agy).signedOut, undefined);
+
+  state.noteRefused(agy.id);
+  assert.equal(state.view(agy).signedOut, true, 'auth refusal marks antigravity signedOut');
+
+  await state.checkNow(agy.id);
+  assert.equal(state.view(agy).signedOut, undefined, 'explicit recheck clears antigravity refusal');
+
+  state.noteRefused(agy.id);
+  assert.equal(state.view(agy).signedOut, true);
+  state.noteWorked(agy.id);
+  assert.equal(state.view(agy).signedOut, undefined, 'successful turn or limit probe clears refusal');
+
+  state.noteRefused(agy.id);
+  clock.advance(REFUSAL_HOLD_MS + 1);
+  assert.equal(state.view(agy).signedOut, undefined, 'hold expires after REFUSAL_HOLD_MS');
+  state.stop();
 });

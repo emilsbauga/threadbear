@@ -385,6 +385,12 @@ pub(crate) enum MenuAction {
         path: String,
         selecting: Option<String>,
     },
+    /// A file panel's path bar folder, from its "…" menu.
+    FileCrumb {
+        panel: String,
+        path: String,
+        selecting: Option<String>,
+    },
     // A Scheduled row's (`scheduleRow`).
     EditSchedule {
         id: String,
@@ -439,6 +445,8 @@ pub(crate) struct SidePane {
     /// The chosen section per thread (`panelChoice`).
     pub(crate) chosen: HashMap<String, String>,
     pub(crate) previews: HashMap<String, PanePreview>,
+    /// Each place's Forward steps and grey trail (folders.rs, `Nav`).
+    pub(crate) navs: HashMap<String, crate::folders::Nav>,
     /// Each open gets a new number, even after closing the previous file.
     pub(crate) preview_opened: u64,
     /// Each thread's section and open file/folder panels as last left, saved
@@ -470,7 +478,7 @@ pub(crate) struct SidePane {
     /// list's columns: set from `widths` as each section draws.
     pub(crate) width: f32,
     /// How wide each section was last drawn: two side by side differ.
-    widths: HashMap<String, f32>,
+    pub(crate) widths: HashMap<String, f32>,
     /// What each section drew last, for the dump (`panels.drawn`).
     pub(crate) drawn: HashMap<String, String>,
     /// Words selected in a thread, explained (explain_pane.rs).
@@ -503,6 +511,7 @@ impl SidePane {
             collapsed: crate::highlights_store::load_collapsed(),
             chosen: HashMap::new(),
             previews: HashMap::new(),
+            navs: HashMap::new(),
             preview_opened: 0,
             places: crate::pane_store::load(),
             restored: HashSet::new(),
@@ -1093,6 +1102,18 @@ impl SidePane {
         let Some(current) = self.previews.get(thread_id).cloned() else {
             return;
         };
+        // A folder's step goes to Forward, and its trail follows: Back
+        // with no steps left is the section's own folder.
+        if matches!(current.target, Target::Folder(_)) {
+            let to = match current.back.last() {
+                Some(step) => crate::folders::path_of(step).map(str::to_owned),
+                None => self.thread(cx).map(|t| t.cwd),
+            };
+            if let Some(to) = to {
+                let key = crate::folders::nav_key(&current.from, thread_id);
+                self.note_move(&key, &current, &to, crate::folders::Move::Back);
+            }
+        }
         match current.back.split_last() {
             None => {
                 self.previews.remove(thread_id);
@@ -1230,6 +1251,16 @@ impl SidePane {
                 path,
                 selecting,
             } => self.run_folder_crumb_action(&key, path, selecting, thread, cx),
+            MenuAction::FileCrumb {
+                panel,
+                path,
+                selecting,
+            } => self.pick_crumb(
+                &crate::folders::CrumbPick::File { panel },
+                path,
+                selecting,
+                cx,
+            ),
             // A row of Threads it started: the thread, in the main panel or a
             // panel of its own (thread_panels.rs).
             MenuAction::OpenThread { id } => {
@@ -1298,6 +1329,10 @@ impl SidePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Any menu opened by hand owns the press that opened it: without this,
+        // a right-click bubbles on to the dock panel's own `.context_menu`
+        // (Hide Title, Open in New Window, Close), stacking two menus.
+        cx.stop_propagation();
         let entity = cx.entity().downgrade();
         let has_submenu = items.iter().any(|item| !item.children.is_empty());
         if crate::popup_host::supported() && !has_submenu {
@@ -3019,7 +3054,7 @@ impl SidePane {
 
     // MARK: the section's top bar
 
-    fn section_title(&self, thread: &ThreadSummary, section: &str) -> String {
+    pub(crate) fn section_title(&self, thread: &ThreadSummary, section: &str) -> String {
         match section {
             HIGHLIGHTS => "Highlights".to_owned(),
             PATCHES => "Patches".to_owned(),
@@ -3058,19 +3093,22 @@ impl SidePane {
             .border_b_1()
             .border_color(p.hairline);
         if let Some(preview) = &preview {
-            let thread_id = thread.id.clone();
-            let back_to = preview.back.last().map_or_else(
-                || self.section_title(thread, &preview.from),
-                |b| b.title.clone(),
-            );
-            row = row.child(self.header_button(
-                "hl-back",
-                "chevron.left",
-                format!("Back to {back_to}"),
-                p,
-                cx,
-                move |this, cx| this.preview_back(&thread_id.clone(), cx),
-            ));
+            // A folder's Back is on its path bar.
+            if !matches!(preview.target, Target::Folder(_)) {
+                let thread_id = thread.id.clone();
+                let back_to = preview.back.last().map_or_else(
+                    || self.section_title(thread, &preview.from),
+                    |b| b.title.clone(),
+                );
+                row = row.child(self.header_button(
+                    "hl-back",
+                    "chevron.left",
+                    format!("Back to {back_to}"),
+                    p,
+                    cx,
+                    move |this, cx| this.preview_back(&thread_id.clone(), cx),
+                ));
+            }
             row = row.child(
                 div()
                     .flex_1()

@@ -9,7 +9,6 @@
     "convex:deploy": "convex deploy",
     "web:dev": "vite --config web/vite.config.ts",
     "web:build": "vite build --config web/vite.config.ts",
-    "canvas:build": "vite build --config web/vite.canvas.config.ts",
     "pane:build": "vite build --config web/vite.pane.config.ts",
     "web:typecheck": "tsc --noEmit -p web",
     "web:test": "node --test web/src/*.test.ts",
@@ -32,6 +31,7 @@
     "remark-gfm": "4.0.1"
   },
   "devDependencies": {
+    "@tanstack/eslint-plugin-oracles": "^0.0.1",
     "@types/node": "26.6.5",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",

@@ -45,9 +45,6 @@ const REPLY_CHARS = 8_000;
 // ends settled it with no model asked. `strong`: the strong model's, the
 // one the quiet inbox goes by.
 export type Guess = { by: string; skip: boolean; why: string; strong?: true };
-// Kept on the thread until its next done card, so a wrongHide line can keep
-// the guess that hid it.
-export type InboxGuess = { seq: number; guesses: Guess[] };
 
 // Which prompt made a guess, on each guess line, so the check-in scores
 // each on its own. 2 (22 Nov 2026): the first one said "show" for any
@@ -163,7 +160,7 @@ export function earlierAnswer(runner: Runner, st: ThreadState, seq: number): Ear
     for (let i = page.length - 1; i >= 0; i--) {
       const e = page[i];
       if (cutOut(rec, e.seq)) continue;
-      if (e.type === 'user.message' && e.seq !== opening && fromMike(e.text, { origin: e.origin })) return last && { last: last.seq, reply, putAway };
+      if (e.type === 'user.message' && e.seq !== opening && fromMike(e.text, e)) return last && { last: last.seq, reply, putAway };
       if (e.type === 'turn.completed' && e.outcome === 'completed' && e.needs && !last) last = { seq: e.seq, turnId: e.turnId };
       // Its own last words, not a Codex sub-agent's (`<child>/<id>`) or a blank block.
       else if (e.type === 'assistant.text' && e.turnId === last?.turnId && !reply && !e.itemId?.includes('/') && e.text.trim()) reply = e.text;

@@ -595,6 +595,9 @@
 // 130: usagePools entries carry optional `folderKept: true` when a pool is
 //    tied to specific folders, so phones skip them as defaults and don't
 //    remember them in synced `lastPicker.poolId`.
+// 131: design reviews on another runner from the desktop app: relay:queueCommand
+//    accepts `designReviews` and `respondReview`, and relay:reviewImages reads
+//    the stills, clips, sounds and HTML files that runner uploaded for a review.
 // Note: Pocket and Quick Ask were removed without bumping API_VERSION;
 // `phone:pocket`, `phone:removePocketCard`, and `phone:quickAsk` remain as
 // legacy stubs for older mobile clients.
@@ -604,4 +607,21 @@
 // for anything new: phone:cancel refuses another token's send, and
 // phone:registerDevice, setNotifications and setViewing another token's phone
 // (registerDevice moves one with its pushKey).
-export const API_VERSION = 130;
+// 131: optional Linear-style task metadata on projectTasks (`list`, `priority`,
+//    `kind`, `links`). Runners strip these fields when writing to backends
+//    before 131 and preserve them locally across snapshots.
+// 132: runner screens (experiment runnerScreens, runner/src/screen.ts):
+//    sync:heartbeat takes an optional `screen` ({ state, needs?, message?,
+//    host? }, checked and cut to fit, never refused), kept on the runners row
+//    and returned by sync:runnersList and sync:otherRunnersList;
+//    relay:queueCommand's `call` takes `screen.set` ({ on }) and
+//    `screen.token` ({ key }, a raw X25519 public key in base64).
+// 133: the heartbeat's `screen` takes `port` (1 to 65535, else left out),
+//    the port the screen is served on, so the main Mac opens it only there.
+// 134: relay:queueCommand's `send` takes `by: "agent"` (an agent on the main
+//    Mac sent it, not Mike), with its `ceiling` (a permission mode) and
+//    `outside` (the source its sender is held back by, 40 characters), and
+//    then keeps no `answers`. A backend before it dropped all three and that
+//    runner took the words as Mike's, so a runner refuses to send an agent's
+//    message through one.
+export const API_VERSION = 134;

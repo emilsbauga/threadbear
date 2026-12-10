@@ -34,13 +34,14 @@ import { ConvexClient } from 'convex/browser';
 import { UNREAD_DECLARATION, mayDropTables, parseArtifactTables, type ArtifactTableSpec } from './artifact-tables.ts';
 import { phonePicture } from './project-icons.ts';
 import { RunnerStats, type MachineStats } from './runner-stats.ts';
+import { screenInfoOf, type ScreenInfo } from './screen.ts';
 import { draftFromPhone, mergePhoneMarks, phoneReview, reviewStills } from './phone-reviews.ts';
 import { imagesInEvent, PAGE_TYPE, pastedImagesInEvent, readReplyImage, readShareImage, readShareMedia, replyImagesInEvent, type ReplyImage, type ShareImage } from './share-images.ts';
 import { extForMediaType, MAX_PHONE_VIDEO_BYTES, readVideoInfo, sniffImage, type PhoneVideoInput } from './media.ts';
 import { makeFunctionReference } from 'convex/server';
 import type { Clock, TimerHandle } from './clock.ts';
 import type { Logger } from './log.ts';
-import { agentsStillWorking, ARCHIVE_VERDICTS, ErrorCode, isEffortLevel, isProvider, remoteCreateModeOf, sentByAgent } from './protocol.ts';
+import { agentsStillWorking, ARCHIVE_VERDICTS, ErrorCode, isEffortLevel, isPermissionMode, isProvider, remoteCreateModeOf, sentByAgent } from './protocol.ts';
 import type { AskViews } from './rule-cards.ts';
 import type { Account, ArchiveVerdict, ApprovalDecision, ApprovalOption, AskAnswer, DesignReview, EffortLevel, ReviewDraft, ImageRef, LabReviewLedger, OpenAsk, PermissionMode, PersistedEvent, Pool, Project, Provider, Question, ReplyButton, Schedule, ThreadSummary } from './protocol.ts';
 import { REMOTE_ALLOW_REFUSED, remoteAllowRefused, remoteCardShowsAll, summaryField } from './tools.ts';
@@ -182,7 +183,11 @@ export type SyncConfig = {
 // lower one means its backend hasn't been deployed since this runner was:
 // said in runner.status, tb status and the log rather than stopping, since
 // the runner only adds to what it sends while the number stays the same.
-export const BACKEND_API_VERSION = 130;
+// API 134: a `send` command can say an agent sent it (`by: "agent"`, with
+// its ceiling and outside source). relay.ts AGENT_SEND_API.
+export const BACKEND_API_VERSION = 134;
+// API 131: optional Linear-style metadata (`list`, `priority`, `kind`, `links`) on projectTasks.
+export const PROJECT_TASK_METADATA_API_VERSION = 131;
 // API 130: usagePools entries carry optional `folderKept: true` for pools tied
 // to specific folders, so phones skip them as defaults and don't remember them.
 export const POOL_FOLDER_KEPT_API_VERSION = 130;
@@ -232,6 +237,13 @@ export const MOBILE_PICKER_API_VERSION = 107;
 export const LIVE_REQUEST_API_VERSION = 108;
 // A logins call older than this is refused (the clocks' drift included).
 const SHARE_STALE_MS = 5 * 60_000;
+// Runner screens (experiment runnerScreens, screen.ts): the heartbeat's
+// `screen`, and the screen.set and screen.token calls.
+export const SCREEN_API_VERSION = 132;
+// The heartbeat's screen carries the port it's served on (screen.ts).
+export const SCREEN_PORT_API_VERSION = 133;
+// A screen call older than this is refused, like a logins one.
+const SCREEN_STALE_MS = 5 * 60_000;
 // From this one sync:removeThreads takes the runner's id and leaves a row
 // that's another runner's alone (a thread moved away), whatever the key.
 export const REMOVE_OWN_ROWS_API_VERSION = 92;
@@ -869,7 +881,9 @@ type Host = {
 // phoneCommands), so they can answer later; apply() waits for each.
 export type CommandHost = {
   // origin: absent for a message Mike sent from the main Mac (a command `from: "mac"`).
-  send(threadId: string, text: string, images: ImageRef[], opts: { origin?: 'phone'; answers?: AskAnswer[]; askViews?: AskViews; videos?: PhoneVideoInput[] }): unknown;
+  // notOwner, ceiling, outside: an agent on the main Mac sent it (a `send`
+  // command with `by: "agent"`), as rpc-gate.ts marks one sent on this runner.
+  send(threadId: string, text: string, images: ImageRef[], opts: { origin?: 'phone'; answers?: AskAnswer[]; askViews?: AskViews; videos?: PhoneVideoInput[]; notOwner?: true; ceiling?: PermissionMode; outside?: string }): unknown;
   confirmRequestStart?(threadId: string, approvalId: string, claim: string, release: boolean): unknown;
   respondApproval(p: { threadId: string; approvalId: string; decision: ApprovalDecision; message?: string; answers?: Record<string, string>; remote?: boolean }): unknown;
   answerSecret(p: { threadId: string; approvalId: string; secret?: string; decline?: boolean }): unknown;
@@ -918,6 +932,13 @@ export type CommandHost = {
   // is refused). Never on a box.
   loginsSealKey?: () => string;
   loginsShare?: (logins: { email: unknown; box: unknown }[], sentAt: number) => Promise<unknown>;
+  // The Runners panel's Screen switch and open button on the main Mac, for
+  // this runner (screen.ts): its new state, and its password sealed to the
+  // main Mac's key with where the screen is. Absent where there's no screen.
+  // A screen.set older than the newest applied (sentAt, its createdAt)
+  // changes nothing (screen.ts).
+  screenSet?: (on: boolean, sentAt: number) => Promise<unknown>;
+  screenToken?: (key: string) => unknown;
   // The phone's Reviews sheet (API 86).
   listReviews?: (threadId: string) => unknown;
   getReview?: (threadId: string, reviewId: string) => unknown;
@@ -974,6 +995,9 @@ export type SyncDeps = {
   sharedUsage?: { setShared(rows: SharedReading[]): void };
   // This machine's figures (runner-stats.ts). Absent in tests, which report none.
   sample?: () => Promise<MachineStats>;
+  // This Mac's own screen (screen.ts), for the heartbeat; undefined where
+  // there can't be one.
+  screen?: () => ScreenInfo | undefined;
   // Called when a sync flush fails because of a transport/network error, so
   // the runner knows connectivity was disrupted.
   onNetworkError?: () => void;
@@ -1727,7 +1751,9 @@ export function toMessageDoc(threadId: string, e: PersistedEvent, scrub: (text: 
     // recreated box thread's loss warning (boxLost), and a gone folder's move
     // to the default one (folder), and careful mode's start and end after an
     // email (outside, runner/outside.ts), so the phone and other Macs show it.
-    const text = e.login || e.folder || e.savedMessage || e.boxLost || e.outside || isPlaceNote(e.text) ? scrub(e.text).trim().slice(0, NOTE_CHARS) : '';
+    // And that an ask was ticked off the card as handled in another thread
+    // (elsewhere, cross-thread.ts): the card changes there too, so why does.
+    const text = e.login || e.folder || e.savedMessage || e.boxLost || e.outside || e.elsewhere || isPlaceNote(e.text) ? scrub(e.text).trim().slice(0, NOTE_CHARS) : '';
     return text ? { threadId, seq: e.seq, role: 'note', text, ...turn, at: e.ts } : undefined;
   }
   if (e.type === 'plan.proposed') {
@@ -5648,6 +5674,7 @@ export class ConvexSync {
         : {}),
       ...(this.deps.config.icon && (this.backendApiVersion ?? 0) >= RUNNER_ICON_API_VERSION ? { icon: this.deps.config.icon } : {}),
       ...(this.stats?.pressure && (this.backendApiVersion ?? 0) >= RUNNER_STATS_API_VERSION ? { pressure: this.stats.pressure } : {}),
+      ...this.screenField(),
       ...followProblem,
       ...updateFailed,
       // A box's machine (boxes.ts exchange's machineId): a box's backend is
@@ -5713,6 +5740,29 @@ export class ConvexSync {
       this.scheduleFlush();
     }
     this.heartbeatTimer = this.deps.clock.setTimeout(() => this.heartbeat(), HEARTBEAT_MS);
+  }
+
+  // This Mac's screen for the heartbeat, its message through the scrubber.
+  private screenField(): { screen?: ScreenInfo } {
+    if ((this.backendApiVersion ?? 0) < SCREEN_API_VERSION || this.deps.box) return {};
+    let screen: ScreenInfo | undefined;
+    try {
+      screen = this.deps.screen?.();
+    } catch (e) {
+      this.deps.log.debug('screen state unreadable', { error: String(e) });
+      return {};
+    }
+    if (!screen) return {};
+    const { port, ...rest } = screen;
+    const sent = (this.backendApiVersion ?? 0) >= SCREEN_PORT_API_VERSION && port !== undefined ? { ...rest, port } : rest;
+    return { screen: sent.message ? { ...sent, message: this.scrubber.safeText(sent.message).slice(0, 200) } : sent };
+  }
+
+  /** A heartbeat now, as something it carries has changed (screen.ts). */
+  beatNow(): void {
+    if (!this.running || this.superseded || !this.backendHeard) return;
+    this.heartbeatTimer?.cancel();
+    this.heartbeat();
   }
 
   // Box mode: the box key was turned down, which only happens once a newer
@@ -5791,7 +5841,7 @@ export class ConvexSync {
    * runner key, for this runner's own projects. Undefined with sync off,
    * before the backend says its version, or before PROJECT_TASKS_API_VERSION.
    */
-  tasksSource(): { post: Post; subscribe: Subscribe; key: string; runnerId: string } | undefined {
+  tasksSource(): { post: Post; subscribe: Subscribe; key: string; runnerId: string; apiVersion: number } | undefined {
     const subscriber = this.subscriber;
     if (this.off || !this.deps.key || !subscriber || this.deps.box || (this.backendApiVersion ?? 0) < PROJECT_TASKS_API_VERSION) return undefined;
     return {
@@ -5799,6 +5849,7 @@ export class ConvexSync {
       subscribe: (fn, args, onUpdate, onError) => subscriber.subscribe(fn, args, onUpdate, onError),
       key: this.deps.key,
       runnerId: this.runnerId,
+      apiVersion: this.backendApiVersion ?? 0,
     };
   }
 
@@ -6016,11 +6067,12 @@ export class ConvexSync {
         if (this.deps.key?.startsWith('tbr_')) return [];
         const rows = await call('query', 'sync:runnersList', {});
         return Array.isArray(rows)
-          ? (rows as { runnerId: string; name: string; lastSeenAt: number; icon?: string; version?: string; release?: string; startedAt?: string; draining?: boolean }[]).map((r) => ({
+          ? (rows as { runnerId: string; name: string; lastSeenAt: number; icon?: string; version?: string; release?: string; startedAt?: string; draining?: boolean; screen?: unknown }[]).map((r) => ({
               id: r.runnerId,
               name: r.name,
               lastSeenAt: r.lastSeenAt,
               ...(r.icon ? { icon: r.icon } : {}),
+              ...(screenInfoOf(r.screen) ? { screen: screenInfoOf(r.screen) } : {}),
               ...(r.version ? { version: r.version } : {}),
               ...(r.release ? { release: r.release } : {}),
               ...(r.startedAt ? { startedAt: r.startedAt } : {}),
@@ -6455,11 +6507,20 @@ export class ConvexSync {
     switch (c.kind) {
       case 'send': {
         const text = commandText(a);
-        const answers = phoneAnswers(a.answers);
+        // An agent on the main Mac sent it (its send_message, through the
+        // relay, API 134), not Mike: never his latest message, his answers
+        // to a card or the phone's, and no further than its sender's
+        // ceiling reaches (9 Dec 2026: these were dropped on the way, and
+        // it arrived as his own words at this thread's full reach).
+        const agent = a.by === 'agent';
+        // A ceiling this runner can't read (a newer main Mac's) is refused,
+        // not sent at full reach.
+        if (agent && a.ceiling !== undefined && !isPermissionMode(a.ceiling)) throw new Error("This runner can't read how far that message may reach. It works once this runner has updated.");
+        const answers = agent ? undefined : phoneAnswers(a.answers);
         const real = answers ? this.realAskAnswers(needThread(), answers) : undefined;
         await this.withPhoneMedia(a.images, a.videos, (images, videos) =>
           host.send(needThread(), text, images, {
-            ...origin,
+            ...(agent ? { notOwner: true as const, ...(isPermissionMode(a.ceiling) ? { ceiling: a.ceiling } : {}), ...(typeof a.outside === 'string' && a.outside ? { outside: a.outside.slice(0, 40) } : {}) } : origin),
             ...(real ? { answers: real.answers, ...(real.views.partial?.length || real.views.unclear?.length ? { askViews: real.views } : {}) } : {}),
             ...(videos.length ? { videos } : {}),
           }),
@@ -6635,6 +6696,22 @@ export class ConvexSync {
           if (!host.loginsShare) throw new Error("This runner can't take another Mac's logins.");
           if (!Array.isArray(params.logins)) throw new Error('Which logins?');
           return { result: await host.loginsShare(params.logins as { email: unknown; box: unknown }[], c.createdAt) };
+        }
+        // The Runners panel's Screen switch and open button on the main Mac
+        // (screen.ts): only a command the owner key queued (from: "mac"),
+        // and only fresh, as an old "on" could start a screen switched off
+        // since. The password goes sealed to the key it gave, never clear.
+        if (a.method === 'screen.set' || a.method === 'screen.token') {
+          if (a.from !== 'mac') throw new Error("Only the main Mac changes or opens this runner's screen.");
+          if (this.deps.clock.now() - c.createdAt > SCREEN_STALE_MS) throw new Error('That was sent a while ago; ask again.');
+          if (a.method === 'screen.set') {
+            if (!host.screenSet) throw new Error("This runner can't share its screen.");
+            if (typeof params.on !== 'boolean') throw new Error('on: true or false');
+            return { result: { screen: await host.screenSet(params.on, c.createdAt) } };
+          }
+          if (!host.screenToken) throw new Error("This runner can't share its screen.");
+          if (typeof params.key !== 'string') throw new Error('Which key?');
+          return { result: host.screenToken(params.key) };
         }
         if (a.method === 'accounts.yearToken') {
           if (!host.yearToken) throw new Error("This runner can't make tokens from another Mac.");

@@ -355,7 +355,11 @@ output cannot renew image work. Rejected oversized output imports no images.
   `schedule-ceilings.json`, for each schedule here that sends to a thread,
   the most access that thread may have when a run reaches it (never sent
   to your backend), `schedule-ceilings-since`, when this Mac first
-  kept them, `schedule-activating.json`, a thread's new schedules saved
+  kept them, `schedule-modes-since.json`, the new-thread schedules here
+  that take the default mode and that a thread made or changed before
+  8 Dec 2026, with when this Mac first kept them and the default then (ids
+  and times; their runs go no higher than that until you set one's
+  mode), `schedule-activating.json`, a thread's new schedules saved
   to the backend whose thread hasn't been checked again yet (ids, that
   thread and the mode it had; gone within seconds), and
   `run/error-exits.json`, when the runner last restarted itself after an
@@ -478,6 +482,21 @@ output cannot renew image work. Rejected oversized output imports no images.
   Another landing waits; exiting, including a crash, releases the lock.
   Beside it, `threadbear-land-times.log` records how long each landing's
   check took (branch, commit, step times, no output), cut back at 1 MiB.
+  Once it has landed, for each `package-lock.json` whose `node_modules` in
+  the main checkout another worktree links to, and which is behind that
+  lock (whether this landing moved it or an unvouched sync did) (`runner/src/main-installs.ts`), it runs `npm
+  ci` of main's commit, when `runner/landed-main.json` vouches for it, in
+  `runner/npm-builds/` in the data dir, from that commit's package.json,
+  lock, `.npmrc` and tarballs alone (read with git and checked against
+  their hashes),
+  renames the result over the main checkout's `node_modules` and removes
+  the old one. npm never runs in the checkout itself. One at a time per
+  checkout, under a lock file beside its build folder. It writes
+  `node_modules/.threadbear-installed.json` (the lock's hash). A folder
+  whose package.json has install scripts of its own, a binding.gyp, a
+  shrinkwrap or linked folders is left alone, with a line saying so; so are
+  pnpm, yarn and bun installs, and Windows. `scripts/sync-main.sh` and this
+  repo's `worktree-setup.sh` do the same.
   In a repo with a GitHub workflow marked `# tb land: hold while red`
   (in this one, every workflow but `mac-release.yml`), it runs your `gh` to ask GitHub how that
   workflow's last runs on main went, when the landing changes files it
@@ -673,6 +692,55 @@ output cannot renew image work. Rejected oversized output imports no images.
   deleted, the folder moved to `accounts/.removed/`), and never one you
   signed in there yourself. Only your main Mac's key can send these, and the
   runner checks so again.
+- **This Mac's screen, if you switch it on** (the `runnerScreens`
+  experiment, off unless you turn it on; `runner/src/screen.ts`): the Screen
+  switch on a runner in the Runners panel (for another Mac, asked of its
+  runner through your Convex backend, only with your main Mac's key, which
+  that runner checks again) saves `screen: { on, port? }` in that Mac's
+  `runner.json`, and its runner then, on an Apple silicon Mac only:
+  downloads Voxl (a remote screen, github.com/tembo/voxl) from a release of
+  Mike's repo on GitHub (2 minutes and 200 MB at most) and uses it only if
+  the tarball's SHA-256 and that of the `voxl` in it match the ones pinned in
+  `screen.ts` (the tarball is unpacked under `<data dir>/screen/` and
+  deleted after); puts it in `~/Applications/Threadbear Screen.app`, signed
+  with your first Apple Development identity or ad hoc (`security
+  find-identity`, `codesign`), and keeps the signed binary's SHA-256 in
+  `<data dir>/secrets/screen-voxl.sha256`: it's made again for a new Voxl
+  version, or whenever the installed binary isn't that one (looked at about
+  once a minute); makes the screen's password once,
+  `<data dir>/secrets/screen-password` (only you can read it, and no thread:
+  it's with the runner's other secrets, which the scrubber takes out of
+  everything sent); writes
+  `~/Library/LaunchAgents/com.mikerosoft.threadbear.screen.plist` and loads
+  it with `launchctl bootstrap` (launchd runs Voxl, on `127.0.0.1:6901` or
+  the port you set, reading the password from that file, so it's on no
+  command line, and not starting it at all without one), Voxl writing to
+  `~/Library/Logs/Threadbear/screen.log` (trimmed past 1 MB, and followed
+  about once a minute for its state; where it got to is kept, with the port
+  it was set up on and the newest switch from your main Mac, in
+  `<data dir>/screen/state.json`); and runs `tailscale status --json` (for
+  this Mac's tailnet name), `tailscale serve status --json`, and, once Voxl
+  says it's listening, `tailscale serve --bg --https=6901
+  http://127.0.0.1:6901`, so the screen is on your tailnet only, over HTTPS.
+  It won't set up on a port Tailscale Funnel or anything else already has.
+  Voxl shows and drives this Mac's screen to whoever has the password; macOS
+  asks you once to allow it Screen Recording and Accessibility. Its state
+  (and this Mac's tailnet name) goes in the heartbeat to your Convex
+  deployment. Opening it from your main Mac, that Mac's runner seals the
+  password to your main Mac runner's key (X25519, HKDF-SHA256, AES-256-GCM)
+  and sends it through the backend, which holds only the sealed bytes; your
+  main Mac keeps it in memory (10 minutes at most) and opens the address
+  with it in your browser, only at a host its own `tailscale status` lists
+  as a peer. Only the runner on the real data folder does any of this, never
+  a dev runner or a box.
+  For another Mac, Allow starts a thread on your main Mac that asks you for
+  that Mac's login password (ask_secret) and turns the permissions on over
+  ssh and a VNC connection to it (Screen Sharing must be on there). Switched
+  off: `launchctl bootout`, the plist deleted, and `tailscale serve
+  --https=6901 off` (only when that port serves the screen, never a
+  Funnel's); if either won't go it says so and tries again, and a runner
+  started with the switch off takes down whatever is left. The app and the
+  password stay, so macOS's permission does too.
 - **A cloud token for virtual runners, if you make one** (the
   `virtualRunners` experiment, off unless you turn it on;
   `runner/src/virtual-runners.ts`, `runner/src/cloud-token-helper.py`): Make
@@ -703,19 +771,25 @@ output cannot renew image work. Rejected oversized output imports no images.
   (`seen.mjs`, which does nothing) whose running Grok reports, so a thread
   whose plugin didn't load is stopped. The guard reads
   `~/.grok/trusted_folders.toml` (`runner/src/adapters/acp/grok-guard.ts`).
-- **When Google's antigravity-acp (Gemini) is set up and signed in**
-  (`antigravityPath` in `runner.json`, or an `agy_acp_server.par` on your
-  PATH, signed by Google), it starts that for threads on Gemini, runs
-  `/usr/bin/codesign --verify` on it and the `localharness_external` beside
-  it, and runs it with `--version` when the runner starts. Each session opens
-  in an empty folder under your temp folder (`threadbear-acp-session-*`),
-  removed when it ends, as Antigravity writes a `skills/` folder into the
-  folder its session opens in. Threadbear never updates or downloads it.
-  To show how much of your Google plan is left, it also starts it for a few
-  seconds a minute after the runner starts, every 10 minutes after that and
-  shortly after each Gemini turn (at most every 2 minutes), in an empty
-  folder under your temp folder (`threadbear-acp-*`, removed after), and asks
-  it `/usage`, which the server answers itself without a model turn
+- **When Google's Antigravity (shown as Gemini) is set up and signed in**
+  (`antigravityPath` in `runner.json`, else `~/.local/bin/agy`, `agy` on
+  your PATH (on a Mac only) or an `agy_acp_server.par` on your PATH, the
+  first signed in; each signed by Google), it starts the file a link to it
+  really leads to, as checked, for threads on Gemini (`agy acp` for `agy`), runs
+  `/usr/bin/codesign --verify` on it (and on the `localharness_external`
+  beside a `.par`), and runs it with `--version` when the runner starts.
+  Each session opens in an empty folder under your temp folder
+  (`threadbear-acp-session-*`), removed when it ends, as the `.par` writes a
+  `skills/` folder into the folder its session opens in. Threadbear never
+  updates or downloads it (`agy` updates itself).
+  To show how much of your Google plan is left, it also reads it a minute
+  after the runner starts, every 10 minutes after that and shortly after each
+  Gemini turn (at most every 2 minutes), in an empty folder under your temp
+  folder (`threadbear-acp-job-*`, removed after, and swept if a crash left
+  it): `agy usage --json` for `agy` (a process group of its own, ended
+  after 50 seconds, along with anything it left running), or for a `.par`,
+  starting it and asking it `/usage`. Either asks Google
+  without a model turn
   (`runner/src/adapters/acp/agy-usage.ts`, `runner/src/limit-recheck.ts`).
 - **New installs start threads on Auto.** On Auto, Claude runs with its
   safety check approving or blocking each action, and Codex asks before
@@ -901,6 +975,18 @@ output cannot renew image work. Rejected oversized output imports no images.
 - **Memory benchmark** (`features/tools/memory-perf.ts`), only when run
   explicitly: runs macOS's `footprint` on the dev app it started, against
   the mock runner. It never touches the installed app or the real runner.
+- **The repo rules eval** (`runner/scripts/eval-repo-rules.ts`,
+  runner/evals/repo-rules/README.md), only when run explicitly: starts the
+  official `claude` CLI under one of your logins, once for each case and
+  run, to see whether a rule in `AGENTS.md` changes what an agent does.
+  Each run works in a throwaway repo under `$TMPDIR`, removed at the end,
+  with its HOME and PATH inside that folder and, on a Mac, under
+  `sandbox-exec`, so it can't reach the runner, your processes or your
+  home. It reads `~/.claude/CLAUDE.md` and `~/.claude/rule-topics/` to give
+  the agent your global rules, and keeps each run's commands, last message
+  and changed files in `~/Library/Caches/Threadbear/repo-rules-eval`
+  (`THREADBEAR_REPO_RULES_EVAL_DIR` names another folder), which nothing
+  deletes.
 - **Pushing main after landing** (`pushMain` in `runner/src/worktrees.ts`):
   only for repos listed in `pushAfterLanding` in `runner.json`, which
   nothing sets for you. After `tb land` moves main there, it runs `git fetch
@@ -1098,6 +1184,12 @@ output cannot renew image work. Rejected oversized output imports no images.
   second opinion on any proposed relay) to steer running threads, settle
   stale inbox duplicates, or queue quiet notes for the next turn without
   pushing into snoozed, archived, private or outside-tainted threads.
+  A few seconds after you write in a thread, and when a turn ends with a
+  card of questions, the same two models are also sent your latest message
+  there (with its agent's words just before and since) and, for idle inbox
+  threads that name that thread or read alike, their open questions and
+  the start of their agent's last message, to tick off any you have
+  already settled.
   Mike's publishing runner also sends commit messages to Opus through its
   Claude pool when preparing a daily release, to write the plain-language release notes.
   The input includes subjects and bodies of merged commits, including pull requests.
@@ -1206,8 +1298,27 @@ output cannot renew image work. Rejected oversized output imports no images.
   server with the same name as one of Threadbear's, so a look-alike server
   still asks before running: `~/.cursor/mcp.json`,
   `~/.config/opencode/opencode.json` (or `.jsonc`), `~/.grok/config.toml`,
-  and `$GEMINI_HOME`'s `settings.json`, `antigravity/mcp_config.json` and
-  `antigravity-acp/settings.json`, plus each one's copy in the folder. OpenCode itself reads
+  and `$GEMINI_HOME`'s `settings.json`, `config/mcp_config.json`,
+  `config/plugins/*/mcp_config.json`, `antigravity/mcp_config.json` and
+  `antigravity-acp/settings.json`, plus `.gemini/settings.json` in the
+  thread's folder, and `mcp_config.json` in `.agents/`, `.agent/`,
+  `_agents/` and `_agent/` in the thread's folder and each folder above it
+  up to its git repository's top, a linked folder's too (each other tool's
+  copy is in the folder), each read where it is; such a folder that's a
+  link isn't gone into and counts as naming it. A repository's plugins
+  there (a `plugins` folder or a `plugins.json`) aren't followed: any there
+  counts as naming it, so in that repository Threadbear's own tools ask in
+  Gemini threads. Your own `config/plugins.json` is followed to the plugin
+  folders it names and the `*plugins*.json` manifests it inherits from,
+  wherever they are, 64 of each at most. One it can't follow for certain
+  (a network path, more than that, a file, or a link to one, not named
+  like a manifest or in Antigravity's sign-in folders) isn't opened and
+  counts as naming it, as does a config that isn't a plain file, has
+  another hard link, links into those folders (or, in a repository, links
+  at all) or is on a network path, and any look that opens more than 512
+  files or 4 MB in all. Each file is read once, at its real place. Agent
+  Archive's name is looked for the same way.
+  OpenCode itself reads
   `~/.config/opencode` and, as it does anywhere, your `~/.claude/skills`; a
   folder's own OpenCode config and plugins are turned off. To show OpenCode's
   tokens and estimated API spend in Usage, `runner/src/token-tally.ts` also
@@ -1226,7 +1337,10 @@ output cannot renew image work. Rejected oversized output imports no images.
   (never opened). Grok itself reads `~/.grok`, and as it does anywhere your
   `~/.claude` settings, hooks, skills and `CLAUDE.md`; its threads run your
   own Grok and Claude hooks.
-- Whether `$GEMINI_HOME/antigravity-acp/acp_token.json` (`~/.gemini` by
+- Whether `~/.local/bin/agy`, or `agy` or `agy_acp_server.par` on your PATH,
+  exists and where it really leads, whether
+  `$GEMINI_HOME/antigravity-cli/cache/onboarding.json` (for `agy`) or
+  `$GEMINI_HOME/antigravity-acp/acp_token.json` (for a `.par`; `~/.gemini` by
   default) exists (never opened), and on an Antigravity thread whether its
   own `$GEMINI_HOME/antigravity-acp/brain/<sessionId>/mcp` directory exists
   (never opened, so Antigravity can read its lazy MCP tool schemas without
@@ -1331,6 +1445,7 @@ output cannot renew image work. Rejected oversized output imports no images.
 | Your update build hosts, over ssh | yours | Only from the installed GPUI app, when `runner.json` has `updateBuildHosts` and main's `desktop/` has changed: a copy of your main's files to build it from, rsynced to `~/.cache/threadbear-check/gpui` on the first one that's a Mac and answers, and the two built binaries copied back (`desktop/scripts/stage-update.sh`) |
 | threadbear.mikecann.app | Mike (the What's new page) | Only in a fork, while one of Mike's releases is waiting: at each release check (every 6 hours) the runner reads `/changelog.json` (about 20 KB, 15-second timeout, nothing sent with it), and the GPUI app then downloads the pictures of the cards its Updates panel shows (at most 4 MB each, public addresses only), once each while it runs. Nothing from it is run or merged. |
 | GitHub | Mike's repo | Release tags fetched every 6 hours (15 minutes after a failed look); the fork at setup; from `tb land`, through your `gh`, a marked workflow's recent runs on main; after a thread pushes, runs `gh workflow run` or `gh run rerun`, or passes `waitForRuns` to `end_turn`, through your `gh`, the workflow runs it set off while any are queued or running (`runner/src/ci-runs.ts`); when you open a PR link or view Highlights' Pull requests in the desktop app, through your `gh`, that PR, its diff, its checks, its repo's merge settings, and the status/state of PRs a thread links to; every minute while any PR's auto-fix wand is on (`runner/src/pr-watch.ts`, state in `pr-watch.json`, optional rules in `~/.threadbear/pr-auto-fix.md`), a GraphQL look at watched PRs; a check-up comment on Mike's check-ups Discussion, through your `gh`, only after you say Send on its card (`runner/src/checkup.ts`); and only when you press its button, a merge, close, reopen, review or the comment you typed (`runner/src/github-pr.ts`). A runner that publishes releases (`releases.publish`) also pushes a settled main and each release tag to your origin, reads that commit's Actions runs from api.github.com (no token), and starts each new release's Mac build through your `gh` (`runner/src/upstream.ts`) |
+| github.com/mikecann/threadbear releases | Mike | Only with the `runnerScreens` experiment on and a Mac's Screen switched on (`runner/src/screen.ts`): that Mac downloads the pinned Voxl tarball (`voxl/<version>` release, which GitHub redirects to its own file storage) once per Voxl version, and checks its SHA-256 before using it |
 | index.crates.io | crates.io (Rust's package registry) | With the daily CEF check above, the installed Mac runner reads `/3/c/cef`, the list of published releases of cef-rs (CEF's Rust bindings), so the warning can say whether a newer CEF can be moved to yet. It sends nothing else and keeps only the newest version in `<home>/runner/web-runtime-check.json`. |
 | cef-builds.spotifycdn.com | Spotify (CEF's official builds) | The installed Mac runner, only while a web runtime is installed, reads `/index.json` once a day, a minute after starting if due, to warn when this release's CEF pin is over 14 days behind stable (or checks fail for 3 days). Dev runners/tests do not poll; `THREADBEAR_CLI_UPDATES=off` disables it too. It sends no user content and stores the check in `<home>/runner/web-runtime-check.json`. From the GPUI app, only when you press Install web runtime: one download of the pinned build (141 MB), which nothing is sent with. Threadbear will publish its own signed copy later. Chromium itself then goes online only for the pages the GPUI app's web panels show; its own background requests are off (`--disable-background-networking`), and an agent's html and diagrams reach nothing (`desktop/web/src/mac/sealed.rs`). |
 | downloads.claude.ai, registry.npmjs.org, github.com/openai/codex | Anthropic, npm, OpenAI | CLI version checks and installs (Codex's archives come from its GitHub releases, checked against pins in the runner first); `npm ci` |
@@ -1347,30 +1462,80 @@ output cannot renew image work. Rejected oversized output imports no images.
 | Agent Archive's repo, its server, and the machines you list for it, over ssh | yours | Only with the archive experiment on: every ten minutes a GET of `/api/health` on the archive server the sync is set up with, with nothing sent but the request. With `archive.repo` set: `git ls-remote` and `git fetch` of that repo every ten minutes, `npm ci` from the npm registry when its main moves, and the built sync copied over ssh to each machine in `archive.pushTo`. The runner sends nothing to the archive itself: Agent Archive's own sync does, to the archive it was set up with, and the archive's own command sends your thread search's words when you search. |
 | Sentry | Mike's | Nothing from your copy. Only a copy whose `origin` is Mike's own repo reports errors (`runner/src/sentry.ts`). The installed GPUI app of Mike's repo, on the real data folder, sends its panics, crashes and freezes of 15 seconds or more, each as one POST to Sentry's endpoint with the function names and nothing typed or opened (`desktop/core/src/crash_report.rs`, `desktop/gpui/src/crash_reporting.rs`); it uploads no symbols. The App Store iPhone app sends anonymous crash reports. |
 
-On macOS 14+, the comparison canvas renders the shared HTML board inside a
-sealed `WKWebView` (`desktop/gpui/native/canvas_webkit.m`,
+On macOS 14+, the review pane renders the selected option's stacked shots inside
+a sealed `WKWebView` (`desktop/gpui/native/canvas_webkit.m`,
 `desktop/gpui/src/review_window/html_canvas.rs`,
-`web/src/review-canvas-view.tsx`) using a non-persistent store, a dead proxy
+`web/src/review-pane-host.tsx`) using a non-persistent store, a dead proxy
 (`127.0.0.1:9`), WebRTC disabled, and a WebKit content rule list blocking all
-network loads. The trusted board loads from `tb-canvas:` (serving only the
-embedded board bundle, bundled font, and allowlisted review stills/media with
-HTTP Range support) and accepts bridge messages only from the main frame. Each
-HTML option card renders live and directly interactive inside an opaque
+network loads. The trusted pane loads from `tb-canvas:` (serving only the
+embedded pane bundle and allowlisted review stills/media with HTTP Range
+support) and accepts bridge messages only from the main frame. Each HTML option
+shot renders live and directly interactive inside an opaque
 `<iframe sandbox="allow-scripts">` served from its own `tb-card://<token>`
 origin backed by `LocalPreviewSite` (single-file digest-checked, zero network,
-clipboard/drag/print/file-picker blocked). Mouse-wheel and trackpad-pinch zoom
-work over the entire board, including over non-scrollable HTML cards. Only a
-live HTML card that actually has scrollable content takes plain wheel and
-trackpad scroll (each card's isolated `defaultClientWorld` guard injects
-`overscroll-behavior: contain` and reports a single boolean to `tbCardScroll`;
-the board sends card rects and tokens as `scrollZones`; ⌘/Ctrl+wheel and pinch
-still zoom there, a spin stays with where it started until a 0.4 s pause, and
-leftover notches after leaving a scrollable card are dropped rather than panning
-or zooming the board). Holding Space, middle-dragging, or switching to a mark
-tool routes pointer input back to the board; if an HTML file changes on disk it
-reverts to its snapshot with a dismissible media notice. Videos and sounds play
-inline with native controls. On older macOS, Windows, and Linux, the GPUI
-canvas fallback keeps HTML as a snapshot until Interact.
+clipboard/drag/print/file-picker blocked). Each card runs at most four workers
+at once (none in a frame inside it or in a worker), ended with its page
+(`desktop/gpui/native/card_workers.js`). The app watches the pane from
+outside (`desktop/gpui/src/review_window/card_watch.rs`): once a second it asks
+the pane which cards are running and how long its main thread was held up (a
+50 ms beat in a script world no page reaches, counting each time it's over
+25 ms late while the page is in sight, up to 5 seconds at a time), and reads
+with `proc_pid_rusage` the processor time and memory of WebKit's web content,
+GPU and networking processes (only review panes use WebKit in the app; a
+page's Blobs are held in the networking one), and from the IORegistry the GPU
+process's graphics chip time (the GPU driver's `accumulatedGPUTime` for that
+process's queues, each matched to what it was at the last read, at most 2
+seconds a read, a read the registry changed under retried, and one that
+still can't be read counting as not read). The chip's time only tells a page
+waiting on it is working: it's no budget, as the driver's queues can't be
+told apart reliably enough to stop a page on. "Busy" below means, in sight, those processes used a
+quarter of a core or the GPU process a quarter of the graphics chip while
+the pane waited, and out of sight the web content process alone (the other
+two may be working for another pane). The pane is stopped if it doesn't answer for 5 seconds
+while they're busy, or for 20 seconds in sight whatever they're doing; if,
+while they're busy, it's held up more than 15 seconds in all of any 30 (in
+sight all the while by the beat, busy from the ask before, else by how long
+its answers took; the
+first time in a review it's only loaded again, with nothing held: heavy
+pages loading over and over can add up to it too); if they use more than 25
+seconds of processor time in any 30, or more than 2 GB together (each at
+its most since the last read, if that rose, after the first); or if its process
+crashes or WebKit ends it over a limit while in sight, or out of sight while
+cards were running, over WebKit's own limit, or for a crash or an ending
+WebKit doesn't explain over 1 GB (macOS ends a process out of sight to free
+memory, and WebKit calls that a crash). An ending the app asked for never
+counts. The app then kills the
+web content process (SIGKILL, only after checking it's WebKit's WebContent
+process) and the networking one if it holds more than 256 MB, and once it has
+ended loads the pane again, showing the cards to blame as their stills with a
+line saying why, for as long as the app runs. After three stops a review's
+pages show as stills, and after five the pane draws the review itself; stops
+are counted per review for as long as the app runs, and after ten stops of
+pages in all its reviews (a stop with none running isn't theirs) no review's
+pages run until the app is opened again. MediaRecorder, WebCodecs, media
+sources and WebGPU are off in the pane (WebKit's settings, checked before the
+pane is used, and the card and worker guards), speech is taken away from
+cards, and a card's policy has `media-src 'none'`, so no card keeps the
+Mac's media encoders or decoders, or speech, busy outside the budget. A card
+that keeps the graphics chip busy without holding the pane up, or makes
+macOS's compositor work hard, isn't stopped while the pane is in sight (out
+of sight its pages are taken down after 10 seconds). If the
+processes can't be read for 10 seconds, no page runs until they can. "Out of
+sight" includes the window minimised or covered and the app hidden. Any other
+ending while the pane is out of sight isn't counted, and the pane loads again
+when it's back. Out of sight for 10
+seconds, the pane's pages are taken down (their workers end with them) and
+load again when it's back. A
+card's own pictures are charged to its page's request and byte budget, and
+one refused for good isn't decoded again. Videos and sounds play inline with
+native controls. On Windows, Linux, and older macOS, the review pane renders
+pictures, hand-drawn agent marks, and notes directly in GPUI
+(`desktop/gpui/src/review_window/pane/native_body.rs`) and opens clips, sounds, and
+pages through the open gate. When opening a design review from a thread on
+another runner, this runner downloads its stills, clips, sounds, and single HTML
+files from your Convex deployment into a private local cache folder
+(`cache/remote-reviews/`, `0700`/`0600`) and displays them through the same
+sealed review pane.
 
 An HTML file opened in the side pane (a mockup or report an agent made,
 a page in a project) talks to nothing. The app shows the page in its web runtime, from an
@@ -1479,7 +1644,10 @@ retries at the next hourly release check. This file contains tag names only.
 **Agent plugins** (`runner/src/agent-plugins.ts`).
 Threadbear stores your added local plugin folders and trust
 digests in `<home>/agent-plugins.json`, keeps per-plugin writable `PLUGIN_DATA`
-folders under `<home>/agent-plugins-data/<id>/`, and records the exact skill
+folders under `<home>/agent-plugins-data/<id>/`, keeps a read-only copy of each
+trusted plugin folder (what its MCP servers start from) under
+`<home>/agent-plugins-snapshots/<digest>/`, removed when it's trusted again or
+removed, and records the exact skill
 symlinks it creates in `<home>/agent-plugins-links.json`. Enabled plugins link
 their `skills/<name>` folders into existing `~/.claude/skills`, `~/.codex/skills`
 and `~/.config/opencode/skills` folders (never overwriting user-owned skills)

@@ -2150,6 +2150,29 @@ test('end_turn asks once for a card with answers to be read as the user will, in
   }
 });
 
+// The two-checks note (needs.ts, picksFromSeveral): the plain-card note's
+// place, for a card with three or more answers.
+test('end_turn asks a card with three answers for worked examples first, then plain words', async () => {
+  const h = makeHarness();
+  const { thread, s } = start(h);
+  s.text('m1', 'Three ways it could go.');
+  const t = buildThreadbearTools(h.runner, thread.id, Date.now, undefined, undefined, undefined, { oneReply: () => true, sleep: async () => undefined }).find((x) => x.name === 'end_turn')!;
+  const endTurn = async (args: Record<string, unknown>) => {
+    const r = (await t.handler(args as never, {})) as { content: { text: string }[]; isError?: boolean };
+    return { text: r.content.map((c) => c.text).join('\n'), error: Boolean(r.isError) };
+  };
+  const card = { asks: [{ question: 'When an email arrives for an open thread, how should its agent handle it?', options: [{ label: 'Start, careful mode' }, { label: 'Wait for my tap' }, { label: 'Start, full access' }] }] };
+  toolCall(s, 'e1', END_TURN, card);
+  const refused = await endTurn(card);
+  assert.equal(refused.error, true);
+  assert.ok(refused.text.startsWith(PLAIN_CARD_NUDGE), refused.text);
+  assert.match(refused.text, /worked example/);
+  s.out({ kind: 'event', event: { type: 'tool.result', itemId: 'e1', ok: false, text: refused.text, truncated: false, images: [] } });
+  toolCall(s, 'e2', END_TURN, card);
+  const taken = await endTurn(card);
+  assert.equal(taken.error, false, taken.text);
+});
+
 // The sketch-first note (needs.ts, defersPicture): the same once-a-turn card
 // note, in other words, for a card that offers the picture after the pick.
 test('end_turn asks once for the picture before the pick, and that is the turn\'s one card note', async () => {
@@ -2951,6 +2974,8 @@ function farRelay(opts: { takes?: boolean } = {}) {
   const relay = new Relay({
     source: () => ({
       key: 'owner',
+      // One that keeps an agent's mark on a send (API 134).
+      apiVersion: 134,
       post: async (_kind, fn, args) => {
         calls.push({ fn, args });
         if (fn === 'relay:remoteThread') return { runnerId: 'cloud', status: 'idle', needs: 'nothing' };
@@ -3014,6 +3039,10 @@ test("another runner's threads: listed with their runner, searched, read and mes
   assert.equal(q.args.threadId, f.FAR);
   assert.equal(q.args.kind, 'send');
   assert.match(String((q.args.args as { text: string }).text), /^\[Sent by the agent in the thread "Review the YouTube comments"[\s\S]*How far did the Linux port get\?$/);
+  // Said to be an agent's, with how far it reaches, as a send on this
+  // runner is (9 Dec 2026: neither went, so that runner had no ceiling for it).
+  assert.equal((q.args.args as { by?: string }).by, 'agent');
+  assert.equal((q.args.args as { ceiling?: string }).ceiling, 'full');
 
   // The tools that change a thread here say where it is, not that it's missing.
   const moved = await call('update_thread', { threadId: 'ba5bb5ec', title: 'x' });
@@ -3345,7 +3374,6 @@ test("a short id is found on the other runner of a handover once it answers, and
   assert.equal(ok.error, false, ok.text);
   assert.equal(slept, 2);
   assert.deepEqual(sent.map((s) => (s as { method: string }).method), ['threads.send']);
-
   // It answers, without the thread at first.
   slept = 0;
   missing = 1;
