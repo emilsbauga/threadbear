@@ -274,8 +274,6 @@ const BACKLOG_API_VERSION = 127;
 // pending approval carries its event's seq (docs/protocol/runners.md, "Other
 // runners' threads through the backend").
 const RELAY_API_VERSION = 44;
-// Pictures in a message to another runner's thread (relay.ts, relay:queueCommand's images).
-const RELAY_PICTURES_API_VERSION = 64;
 // From this one a user's message row says how many pictures it came with
 // (`pictures`), and the main Mac's relay reads them (relay:picturesAtSeqs),
 // so another Mac shows them without guessing from the words.
