@@ -90,6 +90,15 @@ test("finding an icon: the app icon over favicons and logos, never another thing
   assert.equal(await findIcon([other]), undefined);
   assert.equal(await findIcon([folder(root, 'nothing', { 'src/a.ts': '' })]), undefined);
 
+  // A demo or template app's icon is the template's placeholder, not the project's.
+  const demos = folder(root, 'convex', {
+    'npm-packages/demos/react-native/app.json': JSON.stringify({ expo: { icon: './assets/icon.png' } }),
+    'npm-packages/demos/react-native/assets/icon.png': png(1024, 1024),
+    'samples/app/icon.png': png(1024, 1024),
+    'templates/web/public/apple-touch-icon.png': png(180, 180),
+  });
+  assert.equal(await findIcon([demos]), undefined);
+
   assert.deepEqual(await imageSize(path.join(other, 'public/inventory/icon.svg'), '.svg'), { width: 512, height: 512 });
   assert.ok(SYMBOLS.includes('film') && new Set(SYMBOLS).size === SYMBOLS.length);
 });

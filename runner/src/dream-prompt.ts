@@ -36,7 +36,7 @@ const shownIndex = (idx: string) => {
   return cut >= 0 ? idx.slice(0, cut + 1) : '';
 };
 
-export type DreamGist = { first?: string; recent: { who: 'user' | 'assistant'; text: string }[] };
+type DreamGist = { first?: string; recent: { who: 'user' | 'assistant'; text: string }[] };
 
 export type DreamThread = { id: string; title: string; repoFolder?: string; projectIds: string[]; gist: DreamGist };
 

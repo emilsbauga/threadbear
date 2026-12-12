@@ -1,13 +1,16 @@
 // PR auto-fix's watch (pr-watch.ts): kept in
 // <home>/pr-watch.json, looked at every minute while anything is watched,
-// and its messages and snoozes done here. Each method's `this` is the
-// Runner; runner.ts puts them on its prototype.
+// and its messages and snoozes done here. A PR a thread opens with
+// `gh pr create` is watched by itself (Settings.prAutoFix). Each method's
+// `this` is the Runner; runner.ts puts them on its prototype.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { Runner } from '../runner.ts';
+import type { Runner, ThreadState } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
-import { ErrorCode, RpcError } from '../protocol.ts';
+import { ErrorCode, RpcError, type EventBody } from '../protocol.ts';
+import { createdPrs, createsPr } from '../highlights.ts';
+import { prAutoFixOn } from '../settings.ts';
 import { atomicWriteFileSync } from '../fsutil.ts';
 import { gh as realGh } from '../land-gate.ts';
 import { parsePrUrl } from '../github-pr.ts';
@@ -19,7 +22,7 @@ const LOOK_MS = 60_000;
 const FIRST_LOOK_MS = 2_000;
 // Where the user can keep their own auto-fix rules; the fix message points
 // the thread at it when it's there.
-export const RULES_FILE = path.join(os.homedir(), '.threadbear', 'pr-auto-fix.md');
+const RULES_FILE = path.join(os.homedir(), '.threadbear', 'pr-auto-fix.md');
 
 export const prWatchPart = {
   prWatchFile(this: Runner): string {
@@ -59,8 +62,40 @@ export const prWatchPart = {
     return { watched: Object.values(state).map((e) => e.url) };
   },
 
-  listPrWatch(this: Runner): { watches: { url: string; threadId: string; since: string; sentAt?: string; error?: string }[] } {
-    return { watches: Object.values(this.prWatchState()).map((e) => ({ url: e.url, threadId: e.thread, since: e.since, ...(e.sentAt ? { sentAt: e.sentAt } : {}), ...(e.error ? { error: e.error } : {}) })) };
+  listPrWatch(this: Runner): { watches: { url: string; threadId: string; since: string; auto?: true; sentAt?: string; error?: string }[] } {
+    return { watches: Object.values(this.prWatchState()).map((e) => ({ url: e.url, threadId: e.thread, since: e.since, ...(e.auto ? { auto: true as const } : {}), ...(e.sentAt ? { sentAt: e.sentAt } : {}), ...(e.error ? { error: e.error } : {}) })) };
+  },
+
+  // Each event as a thread logs it: a `gh pr create` that worked has its PR
+  // watched for that thread, as if its wand had been clicked, while
+  // Settings.prAutoFix is on. Once only, at the moment it's opened: a wand
+  // turned off after stays off, and old PRs aren't picked up. One another
+  // thread watches is left with that thread.
+  prWatchEvent(this: Runner, st: ThreadState, body: EventBody): void {
+    if (body.type === 'tool.call') {
+      const command = (body.input as { command?: unknown } | undefined)?.command;
+      if (typeof command === 'string' && createsPr(command)) (st.rt.prCalls ??= new Map()).set(body.itemId, command);
+      return;
+    }
+    if (body.type !== 'tool.result') return;
+    const command = st.rt.prCalls?.get(body.itemId);
+    if (command === undefined) return;
+    st.rt.prCalls!.delete(body.itemId);
+    if (!body.ok || st.rt.deleted || !prAutoFixOn(this.cfg.home)) return;
+    const state = this.prWatchState();
+    let added = false;
+    for (const url of createdPrs(command, body.text ?? '').slice(0, 5)) {
+      const ref = parsePrUrl(url);
+      if (!ref || state[prKey(ref)]) continue;
+      state[prKey(ref)] = { url: `https://github.com/${ref.owner}/${ref.repo}/pull/${ref.number}`, thread: st.rec.id, since: this.isoNow(), seen: [], auto: true };
+      added = true;
+    }
+    if (!added) return;
+    this.savePrWatch();
+    // Its own Highlights haven't read this event yet, so prWatchTouched
+    // would miss it.
+    this.highlightsChanged(st);
+    this.armPrWatch(FIRST_LOOK_MS, true);
   },
 
   /** Whether a PR link is watched, for its highlight's wand. */
@@ -89,6 +124,16 @@ export const prWatchPart = {
     this.prWatchTimer = undefined;
     if (this.stopping || this.draining || this.prWatchBusy) return;
     const state = this.prWatchState();
+    // Turned off in Settings: the PRs it watched by itself are let go, and
+    // their wands go out. Ones a click turned on stay.
+    if (!prAutoFixOn(this.cfg.home)) {
+      const auto = Object.keys(state).filter((k) => state[k]!.auto);
+      for (const k of auto) delete state[k];
+      if (auto.length) {
+        this.savePrWatch();
+        this.prWatchTouched();
+      }
+    }
     if (!Object.keys(state).length) return;
     this.prWatchBusy = true;
     try {

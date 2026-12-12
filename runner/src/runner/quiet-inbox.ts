@@ -17,7 +17,7 @@ import type { LooseEnd } from '../protocol.ts';
 import { sentByAgent } from '../protocol.ts';
 import { turnVisualOrPinWhy } from './inbox-guess.ts';
 
-export const HELPER_ARCHIVED_NOTE = 'Archived: another thread started this one, and it finished with nothing left for you.';
+const HELPER_ARCHIVED_NOTE = 'Archived: another thread started this one, and it finished with nothing left for you.';
 
 export const quietInboxPart = {
   // After a turn that finished for good (completeTurn's `finished`, with no

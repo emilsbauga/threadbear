@@ -3,10 +3,10 @@ import type { ArtifactTableSpec } from '../runner/src/artifact-tables.ts';
 
 export const ARTIFACT_PATH = '/a/';
 export const ARTIFACT_AUTH_PATH = '/a/auth';
-export const ARTIFACT_DATA_SUFFIX = '/data';
-export const ARTIFACT_ACCESS_REQUEST_SUFFIX = '/access-request';
-export const ARTIFACT_ACCESS_STATUS_SUFFIX = '/access-status';
-export const ARTIFACT_REQUESTER_NAME_MAX = 40;
+const ARTIFACT_DATA_SUFFIX = '/data';
+const ARTIFACT_ACCESS_REQUEST_SUFFIX = '/access-request';
+const ARTIFACT_ACCESS_STATUS_SUFFIX = '/access-status';
+const ARTIFACT_REQUESTER_NAME_MAX = 40;
 export const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024;
 export const ARTIFACT_SLUG = /^[a-f0-9]{32}$/;
 export const ARTIFACT_TICKET_COOKIE = 'tb_a';
@@ -160,7 +160,7 @@ export type ArtifactDataConfig = {
 // A new document in the frame (a reload) cancels what the old one asked for,
 // but the budget carries on.
 export const DATA_BRIDGE_LIMITS = { inFlight: 4, queue: 64, burst: 40, perSecond: 2, timeoutMs: 20_000, maxBytes: 32 * 1024 };
-export type DataBridgeLimits = typeof DATA_BRIDGE_LIMITS;
+type DataBridgeLimits = typeof DATA_BRIDGE_LIMITS;
 
 // The bridge goes first, straight after a leading doctype so the page stays
 // in standards mode, and before any authored markup: a search for <head>
@@ -227,7 +227,7 @@ const VIEWER_URL = '"tb:viewer-url"';
 // a guard that finds the body already started stops the page.
 // Anything this can't set up stops the page before authored markup loads.
 // Everything it uses later is taken now, before the page can replace it.
-export const DSD_OFF = 'tbDsdOff';
+const DSD_OFF = 'tbDsdOff';
 const FRAME_GUARD = `(()=>{const W=window,D=document,O=Object,apply=Reflect.apply,def=O.defineProperty,own=O.getOwnPropertyDescriptor,proto=O.getPrototypeOf;
 try{
 if(D.body!==null)throw 0;

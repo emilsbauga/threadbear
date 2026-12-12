@@ -270,7 +270,7 @@ export function cardInput(input: Record<string, unknown>, decisive: readonly str
 // Codex asking for more access, never does, as its words are more than one
 // line. Those cards offer only Deny there, and an allow from there is
 // refused (Runner.respondApproval). An edit shows its path, as before.
-export const REMOTE_COMMAND_CHARS = 160;
+const REMOTE_COMMAND_CHARS = 160;
 // What such a card says there, and what an allow from there is told.
 export const REMOTE_ALLOW_REFUSED = "It can't be shown in full here, so it can only be allowed in the Mac app connected straight to its runner.";
 // The same, naming the runner, for a card's title (sync.ts). A runner puts
@@ -349,7 +349,7 @@ const REMOTE_EDIT_TOOLS = new Set([...EDIT_TOOLS, 'NotebookEdit', 'apply_patch']
 // connected straight to its runner, which names each one (the app's
 // ApprovalText.shown). Security review and Codex's review of the fix,
 // 9 Nov 2026.
-export const REMOTE_LINE = /^[\x20-\x7e]*$/;
+const REMOTE_LINE = /^[\x20-\x7e]*$/;
 
 // Whether `v` draws on a remote card exactly as it reads (REMOTE_LINE).
 export function drawnAsWritten(v: string): boolean {

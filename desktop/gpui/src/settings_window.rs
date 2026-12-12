@@ -1164,10 +1164,17 @@ impl SettingsWindow {
         let Some(settings) = settings else {
             return vec![plain_note(&waiting_text(&self.app, cx), cx)];
         };
+        let mut sections = Vec::new();
         if let Some(review) = self.code_review_section(settings, None, cx) {
-            return vec![review];
+            sections.push(review);
         }
-        vec![plain_note("This runner doesn't support code review.", cx)]
+        if let Some(prs) = self.pull_requests_section(settings, None, cx) {
+            sections.push(prs);
+        }
+        if sections.is_empty() {
+            return vec![plain_note("This runner doesn't support code review.", cx)];
+        }
+        sections
     }
 
     fn render_advanced(
@@ -1358,6 +1365,31 @@ impl SettingsWindow {
                     .into_any_element(),
             )
         }
+    }
+
+    fn pull_requests_section(
+        &mut self,
+        settings: &RunnerSettings,
+        crumb: Option<SearchCrumb>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let on = settings.pr_auto_fix?;
+        let switch = self.switch(
+            "settings-pr-auto-fix-switch",
+            on,
+            "Turn on the auto-fix wand for each pull request a thread opens",
+            cx,
+            |this, on, cx| this.update(json!({ "prAutoFix": on }), cx),
+        );
+        Some(section_in(
+            "settings-pull-requests",
+            "Pull requests",
+            "With this on, a pull request a thread opens has its auto-fix wand on from the start: the runner looks at it every minute, and a failing check, a merge conflict or a review comment goes to that thread, even one you've archived. The thread fixes what's obvious and asks you about the rest. It never merges by itself. Comments from people who can't push to the repo start nothing. Turn a pull request's wand off in its thread's Highlights; you can turn one on there for any other pull request.",
+            "explain what a pull request's auto-fix did, or turn it on or off for you.",
+            crumb,
+            vec![row("Fix pull requests a thread opens", switch, cx)],
+            cx,
+        ))
     }
 
     fn quiet_inbox_section(
@@ -3516,6 +3548,7 @@ impl SettingsWindow {
             "fullSync": settings.as_ref().and_then(|s| s.full_sync),
             "spareWeek": settings.as_ref().and_then(|s| s.spare_week),
             "quietInbox": settings.as_ref().and_then(|s| s.quiet_inbox),
+            "prAutoFix": settings.as_ref().and_then(|s| s.pr_auto_fix),
             // Usage's switch for a model's own week, while a login has one.
             "modelWeeks": self.app.upgrade().and_then(|a| {
                 let a = a.read(cx);

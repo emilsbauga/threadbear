@@ -483,6 +483,48 @@ phone keeps each thread the phone has in its own section, and puts the
 rest after its archived ones. An older phone sends no `everywhere` and gets
 what it did before.
 
+## Asking for a thread
+
+With the `askBox` experiment on (docs/experiments.md), the Open Anything box
+(⌘K) can be told what a thread is about in a sentence, for when its name
+won't come: "the thread uploading the footage from filming today" found
+"Upload SF office takes to Bruce" (Mike, 10 Dec 2026, who had typed
+`footage`, got eight other threads, and started a new thread to ask where
+it was). A name he's sure of still opens as before, with no model call.
+
+`ask.threads` hands the words to the runner's small model (Haiku, on the
+pool, as the librarian's other calls are) with a list of candidates, one
+line each: the first 8 characters of its id, its state (running, open,
+hibernating, archived), when it last did anything, its title, the
+librarian's brief and its search words. The candidates are every thread
+that isn't archived, the 50 archived ones that did something most
+recently, and the 100 other archived ones that share most words with the
+text (title, brief, search words and last reply, common words left out).
+A thread in a private folder is never listed, and other runners' threads
+aren't: only this runner's own.
+
+```ts
+type AskHit = {
+  threadId: string
+  sure: boolean     // the model would bet on this one; false is a maybe
+  brief?: string    // the librarian's line on where it's up to, when it has one
+}
+```
+
+The answer is at most 3 hits, best first, and none when nothing fits. Only
+a first hit that is `sure` may be opened without the user picking it.
+
+The model's process takes about half a second to start and the answer
+about two (measured 10 Dec 2026: 0.7 s to the first token, then a second
+of the model thinking, which the CLI has no switch for on Haiku). So the
+app sends `ask.warm` as the box opens and again after each answer while
+it's still up: the runner starts the process then, on the login the call
+would use, and the next `ask.threads` writes its question to it. One warm
+process at a time, stopped after 90 seconds unasked, when the runner
+stops, and never left behind by an ask that used it. With none warm,
+`ask.threads` starts one and waits. Each ask is one line in the model
+ledger (`feature: "ask"`).
+
 ## Searching Agent Archive
 
 With the `archive` experiment on (docs/experiments.md) and Agent Archive

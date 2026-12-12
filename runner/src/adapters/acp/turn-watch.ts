@@ -123,7 +123,7 @@ export const ACP_STOP_GRACE_MS = 8_000;
 // How long a process look may take before it counts as one that can't tell.
 export const ACP_LOOK_MS = 60_000;
 
-export type TurnKind = 'prompted' | 'unsolicited';
+type TurnKind = 'prompted' | 'unsolicited';
 
 // What the turn is waiting on, read from the session (AcpSession.waitOf).
 // since: when the open work's first frame came (less slack), for the look.
@@ -374,7 +374,7 @@ export function moveWatch(state: Watch, event: WatchEvent, facts: WatchFacts, t:
   }
 }
 
-export function formatStallDuration(ms: number): string {
+function formatStallDuration(ms: number): string {
   if (ms >= 2 * 60 * 60_000 && ms % (60 * 60_000) === 0) return `${ms / (60 * 60_000)} hours`;
   if (ms >= 60_000) {
     const minutes = Math.round(ms / 60_000);

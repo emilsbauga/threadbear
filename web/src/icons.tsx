@@ -280,3 +280,51 @@ export const Note = () => (
     <circle cx="11.5" cy="10.5" r="1.6" />
   </svg>
 );
+// Desktop transcript work-line and code-block icons (desktop/gpui/src/rows/parts.rs).
+export const Hammer = () => (
+  <svg {...base} viewBox="0 0 24 24" strokeWidth={1.9}>
+    <path d="m15 12-8.373 8.373a1 1 0 1 1-3-3L12 9" />
+    <path d="m18 15 4-4" />
+    <path d="m21.5 11.5-1.914-1.914A2 2 0 0 1 19 8.172V7l-2.26-2.26a6 6 0 0 0-4.202-1.756L9 2.96l.92.82A6.18 6.18 0 0 1 12 8.4V10l2 2h1.172a2 2 0 0 1 1.414.586L18.5 14.5" />
+  </svg>
+);
+export const Terminal = () => (
+  <svg {...base} viewBox="0 0 24 24" strokeWidth={1.9}>
+    <polyline points="4 17 10 11 4 5" />
+    <line x1="12" x2="20" y1="19" y2="19" />
+  </svg>
+);
+export const FileText = () => (
+  <svg {...base} viewBox="0 0 24 24" strokeWidth={1.9}>
+    <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+    <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+    <path d="M10 9H8" />
+    <path d="M16 13H8" />
+    <path d="M16 17H8" />
+  </svg>
+);
+export const PencilLine = () => (
+  <svg {...base} viewBox="0 0 24 24" strokeWidth={1.9}>
+    <path d="M12 20h9" />
+    <path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z" />
+  </svg>
+);
+export const Wrench = () => (
+  <svg {...base} viewBox="0 0 24 24" strokeWidth={1.9}>
+    <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z" />
+  </svg>
+);
+export const PawPrint = () => (
+  <svg {...base} viewBox="0 0 24 24" strokeWidth={1.9}>
+    <circle cx="11" cy="4" r="2" />
+    <circle cx="18" cy="8" r="2" />
+    <circle cx="20" cy="16" r="2" />
+    <path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z" />
+  </svg>
+);
+export const Copy = () => (
+  <svg {...base} viewBox="0 0 24 24" strokeWidth={1.9}>
+    <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+    <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+  </svg>
+);

@@ -482,8 +482,11 @@ fn peak(bytes: &[u8]) -> u64 {
 }
 
 /// A raster picture decoded within `image_budget`'s limits, or an SVG
-/// drawn within them.
-fn decode(bytes: &[u8], renderer: &SvgRenderer) -> Result<Ready, Refused> {
+/// drawn within them. With `fit`, a raster one is shrunk to at most that
+/// many pixels a side by averaging, as a small icon is drawn: the GPU
+/// samples a picture without mipmaps, so a 256 px icon drawn at 44 px
+/// skipped most of its pixels and came out jagged.
+fn decode(bytes: &[u8], renderer: &SvgRenderer, fit: Option<u32>) -> Result<Ready, Refused> {
     if image_budget::is_svg(bytes) {
         let (image, cost) = image_budget::render_svg(bytes, renderer)?;
         let size = image.size(0);
@@ -494,7 +497,7 @@ fn decode(bytes: &[u8], renderer: &SvgRenderer) -> Result<Ready, Refused> {
             cost,
         });
     }
-    let decoded = image_budget::decode(bytes, &LIMITS)?;
+    let decoded = image_budget::decode(bytes, &fit_limits(fit))?;
     let cost = decoded.cost();
     Ok(Ready {
         source: decoded.source,
@@ -503,13 +506,29 @@ fn decode(bytes: &[u8], renderer: &SvgRenderer) -> Result<Ready, Refused> {
     })
 }
 
+/// `LIMITS`, kept to `fit` pixels a side when there is one.
+fn fit_limits(fit: Option<u32>) -> DecodeLimits {
+    match fit {
+        Some(side) => {
+            let side = side.clamp(1, LIMITS.max_side);
+            DecodeLimits {
+                max_side: side,
+                shown_pixels: u64::from(side) * u64::from(side),
+                ..LIMITS
+            }
+        }
+        None => LIMITS,
+    }
+}
+
 /// Decodes `bytes` off the main thread within the budget and keeps it
-/// under `key`. `reader` is the room the bytes were read into, given back
+/// under `key`, a raster one shrunk to `fit` pixels a side when given. `reader` is the room the bytes were read into, given back
 /// once they're reserved for.
 pub(crate) async fn decode_kept(
     key: String,
     bytes: Bytes,
     svg: bool,
+    fit: Option<u32>,
     reader: Reader,
     cx: &mut AsyncApp,
 ) -> Result<(), Refused> {
@@ -539,7 +558,7 @@ pub(crate) async fn decode_kept(
     let renderer = cx.update(|cx| cx.svg_renderer());
     let ready = cx
         .background_executor()
-        .spawn(async move { decode((*bytes).as_ref(), &renderer) })
+        .spawn(async move { decode((*bytes).as_ref(), &renderer, fit) })
         .await?;
     cx.update(|cx| {
         let reserved = std::mem::take(&mut lease.bytes);
@@ -555,8 +574,13 @@ pub(crate) async fn decode_kept(
 #[derive(Clone)]
 enum Origin {
     /// A file on this Mac, read under the path guard; an SVG drawn only
-    /// when `svg` (a project's icon, not a transcript's picture).
-    File { path: PathBuf, svg: bool },
+    /// when `svg` (a project's icon, not a transcript's picture); a raster
+    /// one shrunk to `fit` pixels a side when given (an icon's drawn size).
+    File {
+        path: PathBuf,
+        svg: bool,
+        fit: Option<u32>,
+    },
     /// Bytes in hand (the viewer's, the pane's, a patch's); an SVG drawn
     /// only when `svg` (a file the viewer or the pane opened), so a panel
     /// or a thumbnail that changes every few seconds can't keep starting
@@ -584,7 +608,11 @@ enum Load {
 /// cheap to read), so a file written again is read again.
 pub(crate) fn file_source(path: PathBuf, stamp: String) -> ImageSource {
     let key = format!("file\n{}\n{stamp}", path.to_string_lossy());
-    let origin = Origin::File { path, svg: false };
+    let origin = Origin::File {
+        path,
+        svg: false,
+        fit: None,
+    };
     ImageSource::Custom(Arc::new(move |_window, cx| budgeted(&key, &origin, cx)))
 }
 
@@ -620,12 +648,31 @@ pub(crate) fn draw_bytes(
 
 /// A project's icon or a recipe's header, a picture file a repo or an
 /// agent can name, a raster one or an SVG: through the books, read under
-/// the path guard, as a thread's pictures are.
-pub(crate) fn icon_source(path: &str) -> ImageSource {
+/// the path guard, as a thread's pictures are. `side` is the size it's
+/// drawn at, in points, when it's known: a raster one is then shrunk to
+/// that many of the window's pixels before the GPU gets it (`decode`).
+pub(crate) fn icon_source(path: &str, side: Option<f32>) -> ImageSource {
     let path = PathBuf::from(path);
-    let key = format!("icon\n{}\n{}", path.to_string_lossy(), stamp_of(&path));
-    let origin = Origin::File { path, svg: true };
-    ImageSource::Custom(Arc::new(move |_window, cx| budgeted(&key, &origin, cx)))
+    // The size ahead of the stamp: a key ending in a newline has none.
+    let rest = format!("{}\n{}", path.to_string_lossy(), stamp_of(&path));
+    ImageSource::Custom(Arc::new(move |window, cx| {
+        let fit = side.map(|side| icon_pixels(side, window.scale_factor()));
+        let key = match fit {
+            Some(fit) => format!("icon {fit}\n{rest}"),
+            None => format!("icon\n{rest}"),
+        };
+        let origin = Origin::File {
+            path: path.clone(),
+            svg: true,
+            fit,
+        };
+        budgeted(&key, &origin, cx)
+    }))
+}
+
+/// The pixels an icon `side` points across takes at `scale`.
+pub(crate) fn icon_pixels(side: f32, scale: f32) -> u32 {
+    (side * scale).ceil().clamp(1., LIMITS.max_side as f32) as u32
 }
 
 /// A file's size and time, for its key, looked at most every few seconds
@@ -728,7 +775,7 @@ fn budgeted(
     );
     cx.spawn(async move |cx| {
         let done = match origin {
-            Origin::File { path, .. } => {
+            Origin::File { path, fit, .. } => {
                 // Its size first, then room for it, and only then is it
                 // opened: one held open while it waited its turn was a
                 // descriptor, and hundreds waiting ran the app out of them
@@ -752,7 +799,7 @@ fn budgeted(
                                 // Down to what was read, if it's shrunk since.
                                 let mut room = room;
                                 room.read(bytes.len() as u64);
-                                decode_kept(key.clone(), Arc::new(bytes), svg, room, cx).await
+                                decode_kept(key.clone(), Arc::new(bytes), svg, fit, room, cx).await
                             }
                             Err(refused) => Err(refused),
                         }
@@ -769,7 +816,8 @@ fn budgeted(
                 let room = reader(Reads::Here, len, cx).await;
                 match weak.upgrade() {
                     Some(image) => {
-                        decode_kept(key.clone(), Arc::new(Encoded(image)), svg, room, cx).await
+                        decode_kept(key.clone(), Arc::new(Encoded(image)), svg, None, room, cx)
+                            .await
                     }
                     None => Err(Refused::Unreadable("Gone.".into())),
                 }

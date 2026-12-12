@@ -76,6 +76,9 @@ night. An all-green run says nothing.
   this one (`../repo-rules/README.md`) grades what an agent ran, for the
   repo's `AGENTS.md`.
 - The made-up vault is small and tidy; the real one has hundreds of
-  topics. Recall on the real vault can be worse than here.
+  topics. Two recall cases (`long_index`, `crowd` in cases.json) put their
+  entry in an index of 150 others, one among the newest and one far down
+  the older ones, and the contract suite checks the brief still names
+  both. The rest of recall on the real vault can be worse than here.
 - A model that changes behind the same name (the `opus` alias moving, a
   Codex update) is caught by the weekly run, not on the day.

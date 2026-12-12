@@ -28,13 +28,13 @@ import { CodexCopies, NPM_LATEST, codexPackageVersion, type CodexHold, type Code
 import { VERSION_RE, compareVersions, defaultExec, defaultFetchText, type Exec, type FetchText } from './exec.ts';
 import { UpdateHistory, type ProviderState, type UpdatesFile } from './history.ts';
 
-export const FIRST_CHECK_MS = 60_000;
-export const CHECK_JITTER_MS = 5 * 60_000;
-export const LOOKUP_TIMEOUT_MS = 5_000;
-export const RUN_TIMEOUT_MS = 5 * 60_000;
-export const CLAUDE_LOCK_RETRY_MS = 10 * 60_000;
-export const CLAUDE_LOCK_TRIES = 3;
-export const RESTART_RETRY_MS = 60_000;
+const FIRST_CHECK_MS = 60_000;
+const CHECK_JITTER_MS = 5 * 60_000;
+const LOOKUP_TIMEOUT_MS = 5_000;
+const RUN_TIMEOUT_MS = 5 * 60_000;
+const CLAUDE_LOCK_RETRY_MS = 10 * 60_000;
+const CLAUDE_LOCK_TRIES = 3;
+const RESTART_RETRY_MS = 60_000;
 
 export type CliUpdatesHooks = {
   restartPending(): boolean;
@@ -826,7 +826,7 @@ export class CliUpdates {
 // Updaters draw in colour and box characters (on Windows, letters such as
 // "x" and "T" stand in for them, set off by two spaces), and often end on a
 // bare "Failed" after the line with the reason.
-export function failureLine(output: string): string {
+function failureLine(output: string): string {
   const lines = output
     .replace(/\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g, '')
     .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, '')
@@ -848,6 +848,6 @@ function sameHold(a: CodexHold | undefined, b: CodexHold): boolean {
 }
 
 // npm's 404 for the release's own download, as against any other failure.
-export function unpublished(output: string, version: string): boolean {
+function unpublished(output: string, version: string): boolean {
   return /\bE404\b/.test(output) && output.includes(`/codex-${version}.tgz`);
 }

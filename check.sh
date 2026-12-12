@@ -21,7 +21,9 @@
 #                 when deploy/launcher files changed, plus
 #                 the desktop app's core and client tests when
 #                 desktop/ changed, the unused exports check
-#                 (scripts/unused-exports.mjs) when any code changed,
+#                 (scripts/unused-exports.mjs) when any code changed, the
+#                 counts a change raised in eslint-suppressions.json
+#                 (scripts/check-suppressions.mjs) when it changed,
 #                 the public site's build (site/)
 #                 when it or the guide changed, and the GPUI specs'
 #                 pairing check (features/verify-pairing.mjs) when a
@@ -868,7 +870,24 @@ if [ "$RUNNER_ONLY" = 0 ]; then
   # every old one of that rule in the file, so a single new `any` read as
   # dozens (Ville, 22 Nov). The log says so.
   if [ "$FAILED" != "$lint_before" ] && [ -f "$LOGS/lint.log" ]; then
-    printf '\nA file over its count in eslint-suppressions.json shows every old problem of that rule in it, not just the new one.\nFix the one this change added (git diff shows which); the rest were there before. Never hand-edit the file: npx eslint <file> --suppress-rule <rule> records one that must stay.\n' >>"$LOGS/lint.log"
+    printf '\nA file over its count in eslint-suppressions.json shows every old problem of that rule in it, not just the new one.\nFix the one this change added (git diff shows which); the rest were there before. Never hand-edit the file (a count raised by hand fails the "lint suppressions" step): npx eslint <file> --suppress-rule <rule> records one that must stay.\n' >>"$LOGS/lint.log"
+  fi
+  # A count in eslint-suppressions.json this change raised, or an entry it
+  # added, has to be what ESLint finds (scripts/check-suppressions.mjs says
+  # why): one bumped by hand past the real number is slack the next problems
+  # hide in, and the lint above passes it. Only when the file changed from
+  # main, and it lints just the files whose counts rose; nothing rose, no
+  # lint. A check host's copy has no history, so main's copy of the file
+  # comes with it (scripts/check-remote.sh, .check-suppressions-base).
+  # grep to /dev/null, not -q (see links_out).
+  if printf '%s\n' "$CHANGED" | grep -x 'eslint-suppressions\.json' >/dev/null; then
+    SUPPRESSIONS_BASE=()
+    if [ -n "${THREADBEAR_CHECK_CHANGED_FILE:-}" ]; then
+      SUPPRESSIONS_BASE=(--base-file "$(dirname "$THREADBEAR_CHECK_CHANGED_FILE")/.check-suppressions-base")
+    fi
+    step "lint suppressions" "$ROOT" node scripts/check-suppressions.mjs ${SUPPRESSIONS_BASE[@]+"${SUPPRESSIONS_BASE[@]}"}
+  elif in_part "lint suppressions"; then
+    printf 'skip  %-20s (%s)\n' "lint suppressions" "eslint-suppressions.json is as main has it"
   fi
   # An export nothing imports any more: dead code, or an old API left for the
   # next agent to copy (Mike, 8 Dec 2026). scripts/unused-exports.mjs reads

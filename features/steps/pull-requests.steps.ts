@@ -4,7 +4,7 @@ import { pane } from '../support/pane.ts';
 import type { Dump } from '../support/driver.ts';
 
 // A PR open as a dock panel (`prPanels` in the GPUI app's dump).
-type PrDump = { url: string; tab?: string | null; busy?: string | null; error?: string | null; pr: { title: string; state: string; status: string; checks: string; failed?: string | null; files: string[]; filesLater?: boolean; activity: string[] } | string };
+type PrDump = { url: string; tab?: string | null; busy?: string | null; error?: string | null; pr: { title: string; state: string; status: string; checks: string; failed?: string | null; files: string[]; filesLater?: boolean; activity: string[]; diffHighlights?: { syntaxLines: number; wordDiffLines: number } } | string };
 type PrPanelEntry = { id: string; url: string; title?: string | null; tip?: string | null; showing: boolean; floating: boolean; perThread: boolean; pr: PrDump };
 const prPanels = (d: Dump): PrPanelEntry[] => ((d as unknown as { prPanels?: PrPanelEntry[] }).prPanels ?? []);
 const pr = (d: Dump): PrDump | undefined => prPanels(d).find((p) => p.showing)?.pr;
@@ -46,6 +46,13 @@ Then('the PR tab is on {string}', async function (this: ThreadbearWorld, tab: st
 
 Then('the PR lists the file {string}', async function (this: ThreadbearWorld, path: string) {
   await this.until(`"${path}" in the PR`, (d) => Boolean(loaded(d)?.files.includes(path)));
+});
+
+Then('the PR diff has syntax and word-diff highlights', async function (this: ThreadbearWorld) {
+  await this.until('syntax and word-diff highlights in the PR diff', (d) => {
+    const h = loaded(d)?.diffHighlights;
+    return Boolean(h && h.syntaxLines >= 4 && h.wordDiffLines >= 2);
+  });
 });
 
 When("I press the PR's button {string}", async function (this: ThreadbearWorld, tip: string) {

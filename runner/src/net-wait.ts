@@ -82,7 +82,7 @@ export type NetWaitEvent =
 
 // What the runner does after a move: a note in the thread, and the carry-on
 // to send (with the outage it counts against).
-export type NetWaitEffect =
+type NetWaitEffect =
   | { kind: 'note'; note: 'lost' | 'gaveUp' }
   | { kind: 'carryOn'; since: string; tries: number };
 

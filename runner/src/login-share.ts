@@ -27,19 +27,19 @@ import type { Logger } from './log.ts';
 /** The file in a login folder that says it came from the main Mac, and for which email. */
 export const MARKER_FILE = 'threadbear-shared.json';
 /** What a shared login links back to in that runner's own claude-main folder. */
-export const SHARED_LINKS = ['CLAUDE.md', 'settings.json', 'skills'] as const;
+const SHARED_LINKS = ['CLAUDE.md', 'settings.json', 'skills'] as const;
 /** At most this many go in one share (convex/relay.ts SHARED_LOGINS_MAX). */
-export const MAX_SHARED = 20;
+const MAX_SHARED = 20;
 /**
  * A sealed box's base64 is at most this long (convex/relay.ts
  * SHARED_BOX_MAX): 20 of them stay under the backend's 64 KB of args. A
  * token and a trimmed profile come to about 1.3 KB.
  */
-export const MAX_BOX = 2800;
+const MAX_BOX = 2800;
 /** What's kept of a login's oauthAccount: short plain values, at most this much JSON. */
 const PROFILE_MAX = 1200;
 /** How often the main Mac looks again while a switch is on, and retries one that failed. */
-export const RECHECK_MS = 10 * 60_000;
+const RECHECK_MS = 10 * 60_000;
 const REMOVED_DIR = '.removed';
 const TOKEN_SHAPE = /^sk-ant-oat01-[A-Za-z0-9_-]{40,}$/;
 const EMAIL_SHAPE = /^[^\s@]{1,100}@[^\s@]{1,100}$/;
@@ -52,8 +52,8 @@ export function sealInfo(runnerId: string, email: string): string {
 /** One login as it travels, sealed: never written anywhere but its new folder. */
 export type SharedLogin = { email: string; token: string; madeAt?: string; oauthAccount: Record<string, unknown> };
 export type SealedLogin = { email: string; box: string };
-export type ShareState = 'added' | 'updated' | 'same' | 'adopted' | 'here' | 'failed';
-export type ShareResult = { email: string; state: ShareState; accountId?: string; message?: string };
+type ShareState = 'added' | 'updated' | 'same' | 'adopted' | 'here' | 'failed';
+type ShareResult = { email: string; state: ShareState; accountId?: string; message?: string };
 export type ShareAnswer = { logins: ShareResult[]; removed: { email: string; accountId: string }[] };
 
 // ------------------------------------------------------------ the main Mac's side
@@ -80,7 +80,7 @@ export function shareable(accounts: Account[], pools: Pool[]): Account[] {
 }
 
 /** A .claude.json's oauthAccount, or undefined. Nothing else in it is kept. */
-export function readOauthAccount(claudeJson: string): Record<string, unknown> | undefined {
+function readOauthAccount(claudeJson: string): Record<string, unknown> | undefined {
   try {
     const o = (JSON.parse(fs.readFileSync(claudeJson, 'utf8')) as { oauthAccount?: unknown }).oauthAccount;
     return o && typeof o === 'object' && !Array.isArray(o) ? (o as Record<string, unknown>) : undefined;
@@ -514,7 +514,7 @@ export async function applyShared(layout: ShareLayout, wanted: SharedLogin[], fa
 
 // ------------------------------------------------------------ the switches, on the main Mac
 
-export type ShareRowState = 'off' | 'sending' | 'ok' | 'waiting' | 'failed';
+type ShareRowState = 'off' | 'sending' | 'ok' | 'waiting' | 'failed';
 /** runners.sharedLogins's row for one runner. */
 export type ShareRow = { runnerId: string; on: boolean; state: ShareRowState; at?: string; message?: string; logins?: ShareResult[] };
 

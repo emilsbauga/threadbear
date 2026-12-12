@@ -2277,6 +2277,54 @@ test('handing back a failed start reopens the normal decline on the asking runne
   assert.equal((await card).status, 'declined');
 });
 
+test('a draining runner that finished with its last word unread is no crash to report, one that left its drain file is', async () => {
+  const { Peers, writeDrainInfo, removeDrainInfo, drainFile } = await import('../../src/handover.ts');
+  type PeerClient = import('../../src/handover.ts').PeerClient;
+  for (const finished of [true, false]) {
+    const h = makeHarness();
+    const pid = finished ? 424280 : 424281;
+    writeDrainInfo(h.home, { pid, port: 1, version: 'old', since: new Date().toISOString(), threads: ['t-last'] });
+    let closed!: () => void;
+    let alive = true;
+    const said: string[] = [];
+    const adopted = Promise.withResolvers<{ crashed?: boolean } | undefined>();
+    const say = (level: string) => (msg: string) => void said.push(`${level}: ${msg}`);
+    const peers = new Peers({
+      home: h.home, token: 't', log: { ...nullLogger, info: say('info'), warn: say('warn'), error: say('error') },
+      goneWaitMs: 15, alive: () => alive, sweep: async () => {},
+      runner: { adopt: (_id, opts) => (adopted.resolve(opts), undefined), publish: () => {}, waitedOnDeleted: () => {} },
+      connect: async () => ({
+        call: async (method: string) => (method === 'drain.hello' ? { threads: ['t-last'] } : method === 'threads.list' ? { threads: [{ id: 't-last', title: 'Last', lastActivityAt: '' }] } : {}),
+        // Its drain.handedOver never arrives: the socket went with it unread.
+        onNotification: () => () => {},
+        waitClosed: () => new Promise<void>((r) => (closed = r)),
+        close: () => {},
+      }) as unknown as PeerClient,
+    });
+    await peers.connectAll();
+    peers.startAdopting();
+    // As main.ts's stop does on the way out of a runner that handed everything over.
+    if (finished) removeDrainInfo(h.home, pid);
+    alive = false;
+    closed();
+    // Taken in as before either way: that ends a turn in flight and leaves a thread at rest alone.
+    assert.deepEqual(await adopted.promise, { crashed: true });
+    const crash = said.filter((l) => /as after a crash/.test(l));
+    const quiet = said.filter((l) => /finished before its last word was read/.test(l));
+    if (finished) {
+      assert.deepEqual(crash, []);
+      assert.equal(quiet.length, 1);
+      assert.match(quiet[0]!, /^info: /);
+    } else {
+      assert.equal(crash.length, 1);
+      assert.match(crash[0]!, /^warn: /);
+      assert.deepEqual(quiet, []);
+    }
+    assert.equal(fs.existsSync(drainFile(h.home, pid)), false);
+    peers.close();
+  }
+});
+
 test('Peers.takeIn escalates SIGTERM to SIGKILL and never adopts while the draining process still lives', async () => {
   const { Peers, writeDrainInfo, drainFile } = await import('../../src/handover.ts');
   // Case 1: ignores SIGTERM, dies on SIGKILL -> swept and adopted only after exit.

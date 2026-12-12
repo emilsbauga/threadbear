@@ -88,7 +88,7 @@ export type ReplyFields = Pick<Turn, ReplyField>;
 type PhaseFlags = Pick<Turn, 'tookEndTurn' | 'ended' | 'replyAfter' | 'cardReopened' | 'replyRewrite' | 'yielding' | 'owedReply' | 'finalTexts'>;
 
 // The agent's latest end_turn call.
-export type Call = {
+type Call = {
   input?: Record<string, unknown>; // endTurn: its arguments, as they stand
   before?: Record<string, unknown>; // endTurnBefore: the ones it replaced, until its result says whether it did
   by?: Turn['endTurnBy']; // the least access the thread had at any call this turn
@@ -96,7 +96,7 @@ export type Call = {
 };
 
 // What the turn has said.
-export type Said = {
+type Said = {
   lastText?: string; // its latest own text, or the summary bullets
   narrationItem?: string; // that text was only a narration block's summary
   summarized?: true; // end_turn's bullets are in the events as its reply

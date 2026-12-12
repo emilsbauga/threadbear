@@ -24,7 +24,7 @@ type Store = { create(p: NewTask): ProjectTask; get(id: string): ProjectTask | u
 // Per project, board task or work item id to project task id.
 type Moved = Record<string, Record<string, string>>;
 
-export const MOVED_FILE = 'coordinator-tasks-moved.json';
+const MOVED_FILE = 'coordinator-tasks-moved.json';
 
 function short(title: string): { title: string; rest?: string } {
   const t = title.replace(/\s+/g, ' ').trim().replace(/\.$/, '') || 'Untitled';

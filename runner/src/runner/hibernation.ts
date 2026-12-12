@@ -38,7 +38,7 @@ export function leastAuthority(a: Authority | undefined, b: Authority): Authorit
 // snooze, so one that never hears still comes back.
 export const WAIT_FOR_DEFAULT_MS = 86_400_000;
 // How much of each finished thread's reply the waiting one is handed.
-export const WAIT_FOR_REPLY_CHARS = 2000;
+const WAIT_FOR_REPLY_CHARS = 2000;
 
 export const hibernationPart = {
   // Hibernates a thread until when Mike said, in his own words

@@ -21,7 +21,7 @@ import { CODEX_PINS } from './codex-pins.ts';
 import { CodexIntegrity, recordTestInstall, testInstallIntact } from './codex-integrity.ts';
 import { VERSION_RE, compareVersions, type Exec } from './exec.ts';
 
-export const CODEX_PACKAGE = '@openai/codex';
+const CODEX_PACKAGE = '@openai/codex';
 export const NPM_LATEST = 'https://registry.npmjs.org/@openai/codex/latest';
 
 // A's resolver (adapters/codex/appserver.ts resolveCodexBinary): from an

@@ -33,7 +33,7 @@ export function convexSite(raw: string | undefined): string | null {
   return `https://${u.hostname}`;
 }
 
-export const VERIFY_TIMEOUT_MS = 5_000;
+const VERIFY_TIMEOUT_MS = 5_000;
 // A yes is `{"ok":true}`; anything much longer isn't one.
 
 

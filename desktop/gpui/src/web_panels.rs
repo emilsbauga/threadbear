@@ -413,12 +413,7 @@ fn sweep(
     let mut kit_covered = false;
     let mut story_flipped = false;
     for kept in &panels.read(cx).pages {
-        let (mut stamp, mut b) = kept.drawn.get();
-        if stamp != frame {
-            if let Some(at) = card_replayed(&kept.drawn, frame) {
-                (stamp, b) = (frame, at);
-            }
-        }
+        let (stamp, b) = kept.drawn.get();
         // A menu opens down and to the right of where it was asked for, about
         // this wide: one reaching the page's column covers it.
         let menu_over = menu_at
@@ -751,168 +746,39 @@ thread_local! {
 /// A local web page in the pane (`file.htmlpreview`), sealed: a page of the
 /// pool like a panel's, but in the sealed context, reading only its own
 /// folder's named assets (threadbear_web::preview_rules), with its scripts on
-/// only for `scripts_for`'s bytes. `real` is the file the open gate found;
-/// `opened` makes opening it again a fresh page, read again.
+/// only for `scripts_for`'s bytes. When `live_digest` is `Some` (opened from a
+/// live page bar in the transcript), it is sealed to that single file alone
+/// (`Site::page_only`) and may start blob workers when its scripts run.
+/// `real` is the file the open gate found; `opened` makes opening it again a
+/// fresh page, read again.
 pub(crate) fn local_page(
     real: &str,
     scripts_for: Option<&str>,
+    live_digest: Option<&str>,
     opened: u64,
     main: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     sealed_page(
-        &preview_key(real, scripts_for, opened),
+        &preview_key(real, scripts_for, live_digest.is_some(), opened),
         real,
         scripts_for,
-        false,
-        false,
+        live_digest,
         main,
         window,
         cx,
     )
 }
 
-/// A live page's card in the transcript (live_pages.rs): the same sealed
-/// page with its scripts on for `digest`'s bytes, a fresh one for each Run
-/// (`run`). Shown only while the whole card is inside the transcript: its
-/// native view can't be cut to the scrolled list, so partly out it hides,
-/// and Chromium pauses a hidden page. `in_pane`: the same page opened big in
-/// the side pane (Full size), placed whole as the pane's other pages are.
-pub(crate) fn live_page(
-    real: &str,
-    digest: &str,
-    run: u64,
-    in_pane: bool,
-    main: bool,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    sealed_page(
-        &live_key(real, digest, run),
-        real,
-        Some(digest),
-        !in_pane,
-        true,
-        main,
-        window,
-        cx,
-    )
-}
-
-thread_local! {
-    /// The height, in points, each transcript last showed a running live
-    /// page's card in, by the transcript's list, and the transcript being
-    /// laid out now (`transcript_mark`). Each its own: two transcripts with a
-    /// card for one page (the thread and one in a panel beside it) would
-    /// otherwise overwrite one number with theirs each frame, each asking for
-    /// a fresh layout, every frame (Codex's and Gemini's review, 25 Nov).
-    static LIVE_ROOM: std::cell::RefCell<HashMap<EntityId, f32>> =
-        std::cell::RefCell::new(HashMap::new());
-    static TRANSCRIPT: Cell<Option<EntityId>> = const { Cell::new(None) };
-    /// The main panel's frames (shell.rs, a cached view), from `main_panel_mark`.
-    static MAIN: Cell<MainFrames> = const { Cell::new(MainFrames { laid_out: 0, drawn: 0, opaque: false, inside: false, ghost: false }) };
-    /// The running live page's card as the main panel's last layout painted
-    /// it: its page, that layout's frame, and where.
-    static CARD: std::cell::RefCell<Option<(Rc<Cell<(u64, Bounds<Pixels>)>>, u64, Bounds<Pixels>)>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[derive(Clone, Copy)]
-struct MainFrames {
-    /// The last frame it was laid out afresh, and the last it was drawn at
-    /// all (afresh or replayed from GPUI's cache), and whether fully opaque
-    /// then (a drag dims it).
-    laid_out: u64,
-    drawn: u64,
-    opaque: bool,
-    /// Between its start and end marks as it's laid out, and inside the
-    /// drag ghost's copy of it.
-    inside: bool,
-    ghost: bool,
-}
-
-/// Where `main_panel_mark` goes.
-#[derive(Clone, Copy)]
-pub(crate) enum MainMark {
-    /// First and last inside the main panel's cached view, so they run only
-    /// when it's laid out afresh.
-    Start,
-    End,
-    /// Beside the cached view, so it runs whenever the panel's drawn.
-    Drawn,
-    /// Around the drag ghost's copy, which places nothing.
-    GhostStart,
-    GhostEnd,
-}
-
-/// Marks for the main panel's frames. On a frame that only redraws something
-/// else (a running thread's spinner, the sidebar's ticking "20s") GPUI replays
-/// the cached panel as it was, so a live page's card never places its page;
-/// `sweep` then leaves the page where that layout painted it rather than
-/// hiding it. Without this the page blinked on and off (Mike, 25 Nov).
-pub(crate) fn main_panel_mark(mark: MainMark) -> AnyElement {
-    canvas(
-        move |_, window, _| {
-            let frame = frame_now();
-            let mut m = MAIN.with(Cell::get);
-            match mark {
-                MainMark::Start => {
-                    m.laid_out = frame;
-                    m.inside = true;
-                    CARD.with(|c| c.borrow_mut().take());
-                }
-                MainMark::End => m.inside = false,
-                MainMark::Drawn => {
-                    m.drawn = frame;
-                    m.opaque = window.element_opacity() >= 0.999;
-                }
-                MainMark::GhostStart => m.ghost = true,
-                MainMark::GhostEnd => m.ghost = false,
-            }
-            MAIN.with(|c| c.set(m));
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .size_0()
-    .into_any_element()
-}
-
-/// Where `drawn`'s card was painted in the main panel's last layout, if this
-/// frame drew that layout again from GPUI's cache, fully opaque.
-fn card_replayed(drawn: &Rc<Cell<(u64, Bounds<Pixels>)>>, frame: u64) -> Option<Bounds<Pixels>> {
-    let m = MAIN.with(Cell::get);
-    if m.drawn != frame || !m.opaque || m.laid_out == frame {
-        return None;
-    }
-    CARD.with(|c| match &*c.borrow() {
-        Some((card, at, bounds)) if *at == m.laid_out && Rc::ptr_eq(card, drawn) => Some(*bounds),
-        _ => None,
-    })
-}
-
-/// How tall the transcript is where a live page last ran, if one has.
-pub(crate) fn live_room() -> Option<f32> {
-    let transcript = TRANSCRIPT.with(Cell::get)?;
-    LIVE_ROOM.with(|r| r.borrow().get(&transcript).copied())
-}
-
-/// Drawn just before a transcript's list (`Some`, its id) and just after
-/// (`None`): the list lays its rows out, cards and all, in between, so a
-/// card reads and measures its own transcript's room.
-pub(crate) fn transcript_mark(transcript: Option<EntityId>) -> AnyElement {
-    canvas(
-        move |_, _, _| TRANSCRIPT.with(|t| t.set(transcript)),
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .size_0()
-    .into_any_element()
-}
-
-fn preview_key(real: &str, scripts_for: Option<&str>, opened: u64) -> String {
-    format!("preview:{opened}:{}:{real}", scripts_for.unwrap_or(""))
+fn preview_key(real: &str, scripts_for: Option<&str>, live: bool, opened: u64) -> String {
+    let mode = match (live, scripts_for) {
+        (true, Some(digest)) => format!("live+{digest}"),
+        (true, None) => "live".to_owned(),
+        (false, Some(digest)) => digest.to_owned(),
+        (false, None) => String::new(),
+    };
+    format!("preview:{opened}:{mode}:{real}")
 }
 
 /// Whether `other` is an earlier opening of the local page `key` opens (the
@@ -948,126 +814,26 @@ pub(crate) fn close_local_pages(real: &str, cx: &mut App) {
     });
 }
 
-fn live_key(real: &str, digest: &str, run: u64) -> String {
-    format!("live:{run}:{digest}:{real}")
-}
-
-/// Whether the live page made for this Run has its view hidden now (the
-/// sweep hides it each frame its card isn't wholly in sight), or None
-/// before it's made.
-pub(crate) fn live_page_hidden(real: &str, digest: &str, run: u64, cx: &App) -> Option<bool> {
-    let key = live_key(real, digest, run);
-    panels(cx)?.read(cx).page(&key).map(|page| page.hidden())
-}
-
-/// Closes every live page's view but the one running now, if any: a
-/// stopped page doesn't wait in the pool, running hidden.
-pub(crate) fn close_live_pages(keep: Option<(&str, &str, u64)>, cx: &mut App) {
-    let Some(panels) = panels(cx) else { return };
-    let keep = keep.map(|(real, digest, run)| live_key(real, digest, run));
-    panels.update(cx, |p, _| {
-        // Nor is one asked for this frame made after all (Gemini's fifth review).
-        p.making
-            .retain(|k| !k.starts_with("live:") || Some(k) == keep.as_ref());
-        let gone: Vec<String> = p
-            .pages
-            .iter()
-            .map(|k| k.key.clone())
-            .filter(|k| k.starts_with("live:") && Some(k) != keep.as_ref())
-            .collect();
-        for key in gone {
-            p.forget(&key);
-        }
-    });
-}
-
-/// What a placement's paint does to `CARD`.
-#[derive(Clone, Copy)]
-enum Painted {
-    /// Placed whole in the main panel's layout: where a replayed frame leaves it.
-    Record,
-    /// Placed in the side pane (Full size): no card of it to replay.
-    Clear,
-    Leave,
-}
-
-/// Placed this frame: whole, or (`clip`, a card in a transcript) only if
-/// all of it is inside what the window shows of its scrolled parent.
-fn placed(drawn: Rc<Cell<(u64, Bounds<Pixels>)>>, clip: bool) -> AnyElement {
+/// Placed whole in the pane this frame, unless dimmed under a drag.
+fn placed(drawn: Rc<Cell<(u64, Bounds<Pixels>)>>) -> AnyElement {
     canvas(
-        {
-            let drawn = drawn.clone();
-            move |bounds, window, _| {
-                let frame = frame_now();
-                let m = MAIN.with(Cell::get);
-                // The drag ghost's small copy of the panel, and a panel
-                // dimmed under a drag, place nothing and measure nothing: an
-                // opaque page over either would hide the drag.
-                if window.element_opacity() < 0.999 || (clip && m.ghost) {
-                    return Painted::Leave;
-                }
-                if !clip {
-                    drawn.set((frame, bounds));
-                    return Painted::Clear;
-                }
-                // How tall the transcript shows, in points, for the card to
-                // fit next frame (`live_room`): the answer card under the
-                // reply can leave less room than the card's own height, and
-                // then it would never show. Laid out again on the next frame,
-                // as asking now, mid-draw, does nothing.
-                let mask = window.content_mask().bounds;
-                let room = f32::from(mask.size.height) / style::zoom_scale();
-                if let Some(transcript) = TRANSCRIPT.with(Cell::get) {
-                    let was = LIVE_ROOM.with(|r| r.borrow_mut().insert(transcript, room));
-                    if was.is_none_or(|was| (was - room).abs() > 1.) {
-                        window.on_next_frame(|window, _| window.refresh());
-                    }
-                }
-                // Partly out of sight it isn't placed. Another card for the
-                // same file may be, so this one leaves the page alone.
-                if mask.intersect(&bounds) != bounds {
-                    return Painted::Leave;
-                }
-                drawn.set((frame, bounds));
-                if m.inside {
-                    Painted::Record
-                } else {
-                    Painted::Leave
-                }
+        move |bounds, window, _| {
+            if window.element_opacity() < 0.999 {
+                return;
             }
+            drawn.set((frame_now(), bounds));
         },
-        // Painted only for the layout GPUI kept: the place a replayed frame
-        // leaves the page (`card_replayed`).
-        move |bounds, painted, _, _| {
-            CARD.with(|c| {
-                let mut c = c.borrow_mut();
-                match painted {
-                    Painted::Record => *c = Some((drawn.clone(), frame_now(), bounds)),
-                    Painted::Clear
-                        if c.as_ref()
-                            .is_some_and(|(card, _, _)| Rc::ptr_eq(card, &drawn)) =>
-                    {
-                        *c = None;
-                    }
-                    _ => {}
-                }
-            });
-        },
+        |_, _, _, _| {},
     )
     .size_full()
     .into_any_element()
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "baselined when the lint was turned on (20 Nov 2026); take it off when this is next split up"
-)]
 fn sealed_page(
     key: &str,
     real: &str,
     scripts_for: Option<&str>,
-    clip: bool,
-    live: bool,
+    live_digest: Option<&str>,
     main: bool,
     window: &mut Window,
     cx: &mut App,
@@ -1085,19 +851,19 @@ fn sealed_page(
     LOCAL_PAGE.with(|l| *l.borrow_mut() = "running".into());
     let key = key.to_owned();
     if let Some(drawn) = panels.update(cx, |p, _| p.touch(&key)) {
-        return placed(drawn, clip);
+        return placed(drawn);
     }
     if let Some(why) = panels.read(cx).failed.get(&key).cloned() {
         return note(&format!("Couldn't show this page: {why}"), cx);
     }
     if panels.update(cx, |p, _| p.making.insert(key.clone())) {
         // A live page gets its own bytes and nothing beside it.
-        let site = match (live, scripts_for) {
-            (true, Some(digest)) => threadbear_core::local_preview::Site::page_only(
+        let site = match live_digest {
+            Some(digest) => threadbear_core::local_preview::Site::page_only(
                 std::path::Path::new(real),
                 digest.to_owned(),
             ),
-            _ => threadbear_core::local_preview::Site::new(
+            None => threadbear_core::local_preview::Site::new(
                 std::path::Path::new(real),
                 scripts_for.map(str::to_owned),
             ),
@@ -1105,7 +871,7 @@ fn sealed_page(
         match site {
             Some(site) => {
                 let site = Arc::new(site);
-                let preview = if live {
+                let preview = if live_digest.is_some() && scripts_for.is_some() {
                     threadbear_web::PreviewSite::live(site)
                 } else {
                     threadbear_web::PreviewSite::new(site, scripts_for.is_some())
@@ -2687,18 +2453,29 @@ mod preview_tests {
 
     #[test]
     fn opening_a_local_page_again_lets_go_of_its_earlier_openings() {
-        let now = preview_key("/r/a:b.html", Some("d1"), 3);
-        assert!(earlier_preview(&now, &preview_key("/r/a:b.html", None, 2)));
+        let now = preview_key("/r/a:b.html", Some("d1"), false, 3);
+        let live_now = preview_key("/r/a:b.html", Some("d1"), true, 4);
         assert!(earlier_preview(
             &now,
-            &preview_key("/r/a:b.html", Some("d1"), 1)
+            &preview_key("/r/a:b.html", None, false, 2)
+        ));
+        assert!(earlier_preview(
+            &now,
+            &preview_key("/r/a:b.html", Some("d1"), false, 1)
+        ));
+        assert!(earlier_preview(&live_now, &now));
+        assert!(earlier_preview(
+            &live_now,
+            &preview_key("/r/a:b.html", None, true, 2)
         ));
         assert!(!earlier_preview(&now, &now));
-        assert!(!earlier_preview(&now, &preview_key("/r/a.html", None, 2)));
-        assert!(!earlier_preview(&now, "live:2:d1:/r/a:b.html"));
+        assert!(!earlier_preview(
+            &now,
+            &preview_key("/r/a.html", None, false, 2)
+        ));
         assert!(!earlier_preview(&now, "/r/a:b.html"));
         assert_eq!(super::preview_file(&now), Some("/r/a:b.html"));
-        assert_eq!(super::preview_file("live:2:d1:/r/a.html"), None);
+        assert_eq!(super::preview_file(&live_now), Some("/r/a:b.html"));
     }
 }
 

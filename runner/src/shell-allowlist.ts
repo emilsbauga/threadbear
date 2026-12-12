@@ -87,7 +87,7 @@ export type AllowOptions = FollowOptions & {
 };
 
 // The most of a command this reads; a longer one fails closed.
-export const MAX_COMMAND_BYTES = 64 * 1024;
+const MAX_COMMAND_BYTES = 64 * 1024;
 const MAX_NESTING = 16;
 const MAX_DEPTH = 12;
 const MAX_VISITS = 600;

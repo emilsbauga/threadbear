@@ -175,23 +175,23 @@ export class MacScreen {
   }
 }
 
-export function noticeTitle(machine: string): string {
+function noticeTitle(machine: string): string {
   return `${machine} needs someone at its screen`;
 }
 
-export function dialogText(machine: string, minutes: number): string {
+function dialogText(machine: string, minutes: number): string {
   return `A macOS dialog has been waiting on ${machine}'s screen for ${minutes} minutes. If it's a privacy prompt, everything else that needs the same folder or drive can be held up until someone answers it, and it stays up even if what asked has gone. Open Screen Sharing to ${machine} and answer it. To stop these prompts on that Mac, give Threadbear Runner Full Disk Access in System Settings > Privacy & Security.`;
 }
 
-export function goneText(machine: string): string {
+function goneText(machine: string): string {
   return `The dialog on ${machine}'s screen has gone.`;
 }
 
-export function accessText(machine: string): string {
+function accessText(machine: string): string {
   return `Threadbear Runner doesn't have Full Disk Access on ${machine}, and nobody's likely to be at its screen. When an agent there touches Desktop, Documents, Downloads or a removable drive, macOS waits for someone to answer a prompt, and that can hold up other apps using the same drive. In System Settings > Privacy & Security > Full Disk Access on ${machine}, turn on Threadbear Runner. Agents there can then read everything your account can.`;
 }
 
-export function accessGrantedText(machine: string): string {
+function accessGrantedText(machine: string): string {
   return `Threadbear Runner has Full Disk Access on ${machine} now, so folder prompts won't hold up its agents.`;
 }
 

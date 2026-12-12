@@ -732,9 +732,8 @@ fn step(
         // The sidebar's commands (sidebar.rs). Guarded ones only take the forms
         // that name a section, a row or a tip; the others fall through below.
         "hover" | "sort" | "archive-more" | "should-have-shown" | "star" | "unstar"
-        | "unarchive" | "realMenu" | "menu-popover" | "group" | "inbox-group" => {
-            crate::sidebar::automation(app, cmd, window, cx)
-        }
+        | "unarchive" | "realMenu" | "menu-popover" | "group" | "inbox-group"
+        | "sidebar-scroll" => crate::sidebar::automation(app, cmd, window, cx),
         "new" | "options" => crate::new_thread::automation(app, cmd, window, cx),
         // A threadbear:// link handed over as macOS hands one (deep_links.rs).
         "open-url" => crate::deep_links::automation(app, cmd, window.window_handle(), cx),
@@ -1485,6 +1484,14 @@ fn step(
                 MouseButton::Left
             };
             let count = cmd["count"].as_u64().unwrap_or(1).clamp(1, 3) as usize;
+            // A menu floating over the window (filming's popup panel) takes
+            // the click where it covers the point, as it would a person's.
+            #[cfg(target_os = "macos")]
+            if button == MouseButton::Left && count == 1 {
+                if let Some(said) = crate::popup_host::click_at_main(window, at, cx) {
+                    return Ok(json!(said));
+                }
+            }
             let before = dialogs_up(window);
             click_at(window, at, button, count, cx);
             Ok(json!(clicked("click-at ok", &before, window, cx)))

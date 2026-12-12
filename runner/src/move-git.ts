@@ -12,7 +12,7 @@ import { untrustedGit } from './safe-git.ts';
 import { checkMoveGitBundle, checkMoveGitTree } from './move-git-budget.ts';
 
 // A full SHA-1 or SHA-256 commit id.
-export function isObjectId(v: unknown): v is string {
+function isObjectId(v: unknown): v is string {
   return typeof v === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(v);
 }
 

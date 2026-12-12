@@ -24,14 +24,14 @@ import type { Logger } from './log.ts';
 // The same rule as convex/memorySync.ts MEMORY_PATH (memory-sync.test.ts
 // holds them to each other). Releases carry runner/ alone, so it's a copy.
 export const MEMORY_PATH = /^(?:global\/CLAUDE\.md|memory\/~(?:-[A-Za-z0-9-]*)?\/[A-Za-z0-9][A-Za-z0-9._-]*\.md|vault\/(?:global\/(?:RULES|MEMORY)\.md|global\/topics\/[A-Za-z0-9][A-Za-z0-9._-]*\.md|projects\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/(?:GOALS|STATE|NOTES|CREW|COORDINATOR|MEMORY)\.md|projects\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/topics\/[A-Za-z0-9][A-Za-z0-9._-]*\.md|repos\/~(?:-[A-Za-z0-9-]*)?\/(?:MEMORY\.md|topics\/[A-Za-z0-9][A-Za-z0-9._-]*\.md)))$/;
-export const MAX_MEMORY_PATH = 240;
+const MAX_MEMORY_PATH = 240;
 export const MAX_MEMORY_FILE = 128 * 1024;
 // One call's files, by count and by bytes of text (the backend refuses more,
 // convex/memorySync.ts MAX_MEMORY_BATCH and MAX_BATCH_BYTES).
-export const MEMORY_BATCH = 50;
-export const MEMORY_BATCH_BYTES = 1024 * 1024;
+const MEMORY_BATCH = 50;
+const MEMORY_BATCH_BYTES = 1024 * 1024;
 export const GLOBAL_PATH = 'global/CLAUDE.md';
-export const MEMORY_TICK_MS = 60_000;
+const MEMORY_TICK_MS = 60_000;
 export const MEMORY_API_VERSION = 84;
 // API 117: backend accepts `vault/...` paths for the unified Memory Vault.
 export const VAULT_SYNC_API_VERSION = 117;
@@ -58,7 +58,7 @@ export type MemoryBackend = {
   take(taken: { id: string; hash: string }[]): Promise<void>;
 };
 
-export type MemoryVaultSync = {
+type MemoryVaultSync = {
   on: () => boolean;
   dir: string;
   scan: () => Map<string, string>;
@@ -141,7 +141,7 @@ export function memoryPathOk(p: string): boolean {
   return typeof p === 'string' && p.length <= MAX_MEMORY_PATH && MEMORY_PATH.test(p) && !p.includes('..');
 }
 
-export function sha256(text: string): string {
+function sha256(text: string): string {
   return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
@@ -266,7 +266,7 @@ function memoryFiles(home: string, claudeDirs: string[]): Map<string, string[]> 
 // one (else the first login's that has one). Where two logins hold the same
 // memory path in different folders (logins not linked to one memory), the
 // newer file wins.
-export function scanLocal(home: string, claudeDirs: string[]): Map<string, string> {
+function scanLocal(home: string, claudeDirs: string[]): Map<string, string> {
   const dirs = claudeDirsOf(home, claudeDirs);
   const out = new Map<string, string>();
   for (const d of dirs) {
@@ -294,7 +294,7 @@ export function scanLocal(home: string, claudeDirs: string[]): Map<string, strin
 
 // Where a path goes on this runner: one file per distinct real place, across
 // every login (and Codex's AGENTS.md for the global one, where Codex is).
-export function targetsOf(p: string, home: string, claudeDirs: string[], codexDirs: string[]): string[] {
+function targetsOf(p: string, home: string, claudeDirs: string[], codexDirs: string[]): string[] {
   if (!memoryPathOk(p)) return [];
   const claude = claudeDirsOf(home, claudeDirs);
   let files: string[];

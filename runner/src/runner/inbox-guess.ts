@@ -29,7 +29,7 @@ import { markdownImageSources } from '../share-images.ts';
 import { isCodeModeVisualCall } from '../visual-tool.ts';
 
 // Model usage feature tag (kept as 'inboxGuess' for continuity in usage logs).
-export const INBOX_GUESS = 'inboxGuess';
+const INBOX_GUESS = 'inboxGuess';
 // In the runner's data folder: guesses, quiet archives, wrong hides and revives.
 export const INBOX_GUESS_FILE = 'inbox-guess.jsonl';
 // The most of his message and of the reply a model is shown. A longer
@@ -61,8 +61,8 @@ export type Guess = { by: string; skip: boolean; why: string; strong?: true };
 // happens is a show (the Walkies 1.0.2 release, below, pendingStepWhy).
 // 6 (3 Dec 2026): a turn started by something else after a reply to him he
 // has already seen gets that reply too, as already seen (earlierAnswer).
-export const GUESS_PROMPT = 6;
-export const GUESS_SYSTEM = `You help the user of Threadbear, an app that runs AI coding agents in threads, keep their inbox short. A thread's agent has just finished a turn and says it needs nothing more from the user. Decide whether the user needs to read its reply, or whether the thread could have gone straight to the archive unread.
+const GUESS_PROMPT = 6;
+const GUESS_SYSTEM = `You help the user of Threadbear, an app that runs AI coding agents in threads, keep their inbox short. A thread's agent has just finished a turn and says it needs nothing more from the user. Decide whether the user needs to read its reply, or whether the thread could have gone straight to the archive unread.
 
 The user runs many threads at once and archives most finished ones after a glance: about nine in ten, they later say they didn't need to see. Each one they open costs them a few seconds of reloading what it was about. So "skip" is the usual answer. Answer "show" only when the reply holds something they'd be sorry to have missed.
 
@@ -468,7 +468,7 @@ const clip = (text: string, most: number): string => (text.length <= most ? text
 // it, the reply it finished with, and any suggested follow-ups on its done card.
 // `earlier`: the latest reply to his latest message from an earlier turn,
 // which he has seen (one he hasn't keeps the thread by rule).
-export function guessPrompt(runner: Runner, st: ThreadState, reply: string, next: readonly string[] = [], tag = crypto.randomBytes(9).toString('hex'), earlier?: string): string {
+function guessPrompt(runner: Runner, st: ThreadState, reply: string, next: readonly string[] = [], tag = crypto.randomBytes(9).toString('hex'), earlier?: string): string {
   const { rec } = st;
   const { mike, other } = latestMessages(runner, st);
   const started = rec.startedBy ? `${rec.startedBy.kind}${rec.startedBy.label ? ` (${rec.startedBy.label})` : ''}` : 'the user';
@@ -724,6 +724,6 @@ export type InboxGuessPart = RunnerPart<typeof inboxGuessPart>;
 // while Mike archived the same threads by hand ("I'm getting a lot of crap in
 // my inbox"). Codex had earned it by then: of 47 of its skips he labelled from
 // the Archive menu, he agreed with 46. Grok missed 1 of its 4, so not Grok.
-export function decides(by: string): boolean {
+function decides(by: string): boolean {
   return [OPUS, 'codex default'].some((m) => by === m || by.startsWith(`${m} on `));
 }

@@ -62,7 +62,7 @@ export function statusOf(t: ProjectTask, live: (threadId: string) => ThreadLive 
   return 'todo';
 }
 
-export type TaskRow = { task: ProjectTask; depth: number; status: Status };
+type TaskRow = { task: ProjectTask; depth: number; status: Status };
 export type TaskGroup = { status: Status; rows: TaskRow[] };
 
 const byOrder = (a: ProjectTask, b: ProjectTask) => a.order - b.order || a.number - b.number;
@@ -123,7 +123,7 @@ export function withTicks(tasks: ProjectTask[], ticks: ReadonlyMap<string, Tick>
 
 // Adding one (phone:createTask, API 126): a backend older than that has no way
 // to, so the section stays hidden there until a project has tasks.
-export const CREATE_TASK_API = 126;
+const CREATE_TASK_API = 126;
 export const canAddTasks = (apiVersion: number | undefined) => apiVersion !== undefined && apiVersion >= CREATE_TASK_API;
 
 // The server's limit (runner/src/project-task-limits.ts, TASK_TITLE_MAX).

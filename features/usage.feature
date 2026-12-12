@@ -8,8 +8,10 @@ Feature: The Usage panel and its honey pot
 
   # The numbers come at once, from what the runner has kept: the refresh the
   # panel asks for as it opens can take 20 seconds (the mock's does).
+  # The chart's menu has Today, 7, 30 and 90 days, and the third tile follows
+  # it (option C of Mike's 9 Dec review).
   @usage.spend
-  Scenario: The panel says what's been spent, by the hour today or by the day this week
+  Scenario: The panel says what's been spent, by the hour today, by the day, or by the week over 90 days
     When I click the honey pot in the activity bar
     Then the Usage panel is open
     And the Usage panel's tiles are "Today, Last hour, 7 days", each with a number
@@ -17,6 +19,12 @@ Feature: The Usage panel and its honey pot
     When I show the last 7 days on the Usage chart
     Then the Usage chart is "Tokens by day"
     And the Usage chart's key names "alex, work, alex+3, alex+4, Codex"
+    When I show the last 30 days on the Usage chart
+    Then the Usage chart is "Tokens by day"
+    And the Usage panel's tiles are "Today, Last hour, 30 days", each with a number
+    When I show the last 90 days on the Usage chart
+    Then the Usage chart is "Tokens by week"
+    And the Usage panel's tiles are "Today, Last hour, 90 days", each with a number
 
   @usage.pools
   Scenario: A card for each pool, with what each login has left

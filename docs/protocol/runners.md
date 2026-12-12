@@ -334,7 +334,19 @@ only way the app opens another runner's thread.
   know is refused, here, in the backend and by that runner, never dropped
   (Daybreak, 7 Nov 2026). It's answered with a summary of the new thread once
   that runner has made it, which this runner then answers for until the
-  sidebar list has it. `remoteThreads.logins { runnerId }` gives that runner's
+  sidebar list has it. One an agent's thread asked for (a thread's key, or
+  `create_thread` with `runner`) carries `by: "agent"` and `starter`, that
+  thread's id (API 136), and that runner records it as started by that
+  thread (`startedBy: { kind: "thread", label: "Agent", threadId }`,
+  `detached`), with its first message `notOwner`, so it isn't one the user
+  started. It's `detached` because that runner can't tell whether its result
+  reaches its starter, so it is never put away as a finished helper. The
+  brief's first line still names the thread, but only holds the message to
+  the new thread's mode: the user pasting such a line is still the user. A
+  backend from before API 136 would drop both and that runner take the
+  thread as the user's own, so this runner refuses an agent's create through
+  one; `by: "agent"` with no `starter` is refused by the backend and by that
+  runner. A runner from before API 136 ignores both until it updates. `remoteThreads.logins { runnerId }` gives that runner's
   logins for the pickers, from the backend's `accounts` rows (no pools;
   `defaults.cwd` is the folder of its newest thread). Since API 101 it also
   gives `usagePools?: Pool[]`, that runner's effective pools from its
@@ -437,11 +449,15 @@ runner that's this one is the usual create.
 
 - **On the main Mac** (the owner key) it's started straight away, as the
   app's `threads.create` with a `runnerId` is (Other runners' threads
-  through the backend, "New threads there").
+  through the backend, "New threads there"). From a thread outside content
+  holds back (outside.md) the `create` command carries `outside`, its
+  source, and that runner starts the thread held back (backend API 135).
 - **On a runner key** (the cloud, Bruce) the runner may not queue work for
   another runner (Runner keys), so it asks. It files the whole request with
   `relay:fileRequest` (text, title, folder, model, effort, permission mode,
-  why; the backend keeps it in `runnerRequests` under the card's id, from
+  why, and `outside` when outside content holds the asking thread back, which
+  its runner says and the card doesn't show: the thread the main Mac starts
+  for it starts held back, there or on another runner; the backend keeps it in `runnerRequests` under the card's id, from
   a thread of its own whose id is only letters, digits, `-` and `_`, and
   nothing can change it after), then shows an `approval.requested` in the
   asking thread named `threadbear.start_thread`, with the request as its

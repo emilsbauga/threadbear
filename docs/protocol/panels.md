@@ -359,7 +359,18 @@ each answer kept 30 seconds (`PrStatus`: `title`, `state`, `ci`, `review`,
 watched, the runner checks GitHub every minute and sends the thread a message
 for new problems (conflict, failing CI, unresolved review threads, changes
 requested, or new non-bot reviews/comments), asks whether to merge once
-approved, and snoozes for a day while all watched PRs wait for review.
+approved, and snoozes for a day while all watched PRs wait for review. The
+message has the thread fix what's obvious and ask about the rest. An archived
+thread is sent it too (which brings it back), told to archive itself after.
+
+A PR a thread opens (a `gh pr create` tool call whose result is ok and prints
+its link) is watched for that thread from then on, marked `auto`, while
+`Settings.prAutoFix` is on (runner.json `prAutoFix`, on unless false). Once,
+as it's opened: a wand turned off stays off, and a PR another thread watches
+stays with it. An `auto` watch leaves out review threads, reviews and comments
+whose author can't push to the repo (`authorAssociation` other than `OWNER`,
+`MEMBER` or `COLLABORATOR`, and not a bot or you), and never snoozes its
+thread. With the setting off, the next look drops the `auto` watches.
 
 ## Connectors
 

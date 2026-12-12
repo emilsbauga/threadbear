@@ -41,7 +41,7 @@ export { BORROW_FILE };
 // How long a borrow nobody's said is still theirs sits unused before it
 // goes back. A day: a thread that borrowed and is still working commits,
 // rebases or lands well inside that.
-export const BORROW_IDLE_MS = 24 * 3_600_000;
+const BORROW_IDLE_MS = 24 * 3_600_000;
 // Git's own markers of something half done in a checkout.
 const HALF_DONE = ['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'sequencer', 'BISECT_LOG'];
 
@@ -70,7 +70,7 @@ export type SweepOptions = {
   cwds?: () => Promise<string[] | undefined>;
 };
 
-export type Reclaimed = { path: string; branch?: string; to: 'spare' | 'removed'; why: string; thread?: string };
+type Reclaimed = { path: string; branch?: string; to: 'spare' | 'removed'; why: string; thread?: string };
 export type SweepResult = { reclaimed: Reclaimed[]; branches: string[]; skipped: { path: string; why: string }[] };
 
 // Tests' hooks into the moments a race would hit.

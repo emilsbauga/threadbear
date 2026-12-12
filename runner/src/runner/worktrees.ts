@@ -1195,7 +1195,7 @@ export type WorktreesPart = RunnerPart<typeof worktreesPart>;
 type Stayed = { st: ThreadState; w: WorktreeRecord; reason: string };
 
 // How long a thread is archived before its worktree that stays is asked about.
-export const ASK_AFTER_MS = 2 * 86_400_000;
+const ASK_AFTER_MS = 2 * 86_400_000;
 
 // The daily cleanup: archived threads' worktrees that stayed get another
 // go (sweepArchivedWorktrees). Ten minutes after start, then every day.

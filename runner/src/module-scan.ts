@@ -463,14 +463,14 @@ const LAUNCHER_PACKAGES = new Set([
 // Whether a bare module specifier names a direct process-launcher package or
 // builtin (Daybreak 205). Strips `node:` and any query/hash before matching
 // the package root (`@scope/pkg` or `pkg`).
-export function isLauncherSpecifier(specifier: string): boolean {
+function isLauncherSpecifier(specifier: string): boolean {
   const bare = specifier.replace(/^node:/, '').replace(/[?#].*$/, '');
   const root = bare.split('/').slice(0, bare.startsWith('@') ? 2 : 1).join('/');
   return LAUNCHER_PACKAGES.has(root);
 }
 
 // Whether a bare module specifier names a dynamic code-loader builtin.
-export function isLoaderSpecifier(specifier: string): boolean {
+function isLoaderSpecifier(specifier: string): boolean {
   const clean = specifier.replace(/[?#].*$/, '');
   return LOADER_MODULES.includes(clean) || LOADER_MODULES.includes(clean.replace(/^node:/, ''));
 }

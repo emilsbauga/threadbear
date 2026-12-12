@@ -79,9 +79,6 @@ pub(crate) struct PanePreview {
     pub memory: FolderMemory,
     /// A text file with its own text up, raw (the Markdown menu's Markdown).
     pub editing: bool,
-    /// A live page opened big from its card (live_pages.rs, Full size): the
-    /// running page shows here in place of the file's own preview.
-    pub live: bool,
     /// The lines a reply's link named (`a.ts:12-18`), first and last,
     /// counted from 1: tinted and scrolled to once its text is up.
     pub lines: Option<(usize, usize)>,
@@ -97,7 +94,6 @@ impl PanePreview {
             back: vec![],
             memory: Default::default(),
             editing: false,
-            live: false,
             lines: None,
         }
     }

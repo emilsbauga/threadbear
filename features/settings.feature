@@ -67,6 +67,15 @@ Feature: Settings
     When I press "Archive finished threads of yours when a model judges you didn't need to see the reply" in Settings
     Then Settings says Quiet inbox is on
 
+  # A pull request a thread opens has its auto-fix wand on from the start
+  # (Settings.prAutoFix, on unless turned off; Mike, 10 Dec 2026).
+  @settings.general
+  Scenario: Turning off fixing pull requests a thread opens changes the runner's setting
+    When I open Settings on "code-review"
+    Then Settings says pull requests a thread opens are fixed
+    When I press "Turn on the auto-fix wand for each pull request a thread opens" in Settings
+    Then Settings says pull requests a thread opens aren't fixed
+
   @settings.models
   Scenario: A private folder can be taken off
     When I open Settings on "models"

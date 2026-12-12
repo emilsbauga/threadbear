@@ -8,18 +8,20 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { tmpDir } from '../helpers/tmp.ts';
 import { testSkippedOnWindows } from '../helpers/platform.ts';
+import { backendRepo } from '../helpers/backend-repo.ts';
 
 // deploy-backend.mjs deploys Mike's own Convex backend with a PATH of /usr/bin:/bin and the Mac's tools, and is not ported to Windows.
 const test = testSkippedOnWindows("deploy-backend.mjs deploys Mike's own Convex backend from a Mac (its PATH is /usr/bin:/bin), and isn't ported to Windows");
 
-const repo = path.resolve(import.meta.dirname, '../../..');
+const checkout = path.resolve(import.meta.dirname, '../../..');
+const repo = backendRepo();
 
 function deploy(home: string, ...args: string[]) {
   return deployWithEnv(home, {}, ...args);
 }
 
 function deployWithEnv(home: string, env: NodeJS.ProcessEnv, ...args: string[]) {
-  return spawnSync(process.execPath, [path.join(repo, 'runner/scripts/deploy-backend.mjs'), '--home', home, '--repo', repo, ...args], { encoding: 'utf8', env: { ...process.env, VITE_CONVEX_SITE_URL: undefined, ...env, PATH: '/usr/bin:/bin' } });
+  return spawnSync(process.execPath, [path.join(checkout, 'runner/scripts/deploy-backend.mjs'), '--home', home, '--repo', repo, ...args], { encoding: 'utf8', env: { ...process.env, VITE_CONVEX_SITE_URL: undefined, ...env, PATH: '/usr/bin:/bin' } });
 }
 
 function selfHostedHome(): string {

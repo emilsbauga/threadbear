@@ -35,7 +35,7 @@ import { atomicWriteFileSync } from './fsutil.ts';
 export const EXPOSURE_SLACK_MS = 2000;
 // Windows older than this are forgotten (a patch folder first looked at
 // later than that, untouched since, isn't held).
-export const EXPOSURE_KEPT_MS = 90 * 24 * 60 * 60 * 1000;
+const EXPOSURE_KEPT_MS = 90 * 24 * 60 * 60 * 1000;
 const MAX_WINDOWS = 5000;
 // Closed windows are written a moment after the last closes, so a run of
 // edits is one write; until then the open start on disk stands for them.

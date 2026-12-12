@@ -38,7 +38,7 @@ import { plainShell } from './system-tools.ts';
 // The cap keeps a stuck check from holding a runner's stop for long.
 export const CHECK_TIMEOUT_MS = 60_000;
 export const MAX_CHECK_TIMEOUT_SECS = 300;
-export const CHECK_OUTPUT_CHARS = 8000;
+const CHECK_OUTPUT_CHARS = 8000;
 export const MAX_CHECK_CHARS = 2000;
 
 export type CheckResult = { ok: true; output: string } | { ok: false; output: string; why: string };

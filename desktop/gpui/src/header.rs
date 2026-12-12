@@ -782,6 +782,14 @@ impl Threadbear {
                 .hover(move |s| s.bg(hover)),
             tip
         )
+        // A press on the button with the popover up is the button's to
+        // close: put away by the popover's press-outside first, the click
+        // that followed opened it again. Capture runs before the popover's
+        // own, which is drawn later.
+        .capture_any_mouse_down(cx.listener(move |this, e: &MouseDownEvent, _, _| {
+            // Only a left press clicks; any other still closes it as outside.
+            this.share_press_on_button = open && e.button == MouseButton::Left;
+        }))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.toggle_share_popover(id.clone(), window, cx)
@@ -948,62 +956,76 @@ impl Threadbear {
                     .child("Copy link"),
                 )
         });
-        deferred(
-            anchored().child(
-                div()
-                    .id("share-popover")
-                    .occlude()
-                    .w(px(380.))
-                    .p(px(16.))
-                    .rounded(px(12.))
-                    .bg(bg)
-                    .border_1()
-                    .border_color(border)
-                    .shadow_lg()
-                    .track_focus(&self.share_focus)
-                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                        if ev.keystroke.key == "escape" {
-                            this.close_share_popover(window, cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                        this.close_share_popover(window, cx)
-                    }))
-                    .child(
-                        v_flex()
-                            .gap(px(12.))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(style::size::LABEL))
-                                    .child("Share this thread"),
-                            )
-                            .child(
-                                h_flex()
-                                    .id("share-who")
-                                    .test_support()
-                                    .role(Role::RadioGroup)
-                                    .aria_label("Who can read it")
-                                    .gap(px(4.))
-                                    .children(rows),
-                            )
-                            .when(busy, |s| {
-                                s.child(
-                                    div().size(px(14.)).child(
-                                        Spinner::new()
-                                            .icon(IconName::LoaderCircle)
-                                            .color(secondary)
-                                            .with_size(px(14.)),
-                                    ),
+        // Under the button, its right edge on the button's, kept in the
+        // window: anchored at the button's own top corner, it was drawn over
+        // the bar and covered the ... button beside it, so a click on More
+        // landed on the popover and did nothing (fuzzing, 10 Dec 2026).
+        let popover = deferred(
+            anchored()
+                .anchor(Anchor::TopRight)
+                .snap_to_window_with_margin(px(8.))
+                .child(
+                    div()
+                        .id("share-popover")
+                        .occlude()
+                        .w(px(380.))
+                        .p(px(16.))
+                        .rounded(px(12.))
+                        .bg(bg)
+                        .border_1()
+                        .border_color(border)
+                        .shadow_lg()
+                        .track_focus(&self.share_focus)
+                        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                            if ev.keystroke.key == "escape" {
+                                this.close_share_popover(window, cx);
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                            if !std::mem::take(&mut this.share_press_on_button) {
+                                this.close_share_popover(window, cx)
+                            }
+                        }))
+                        .child(
+                            v_flex()
+                                .gap(px(12.))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(px(style::size::LABEL))
+                                        .child("Share this thread"),
                                 )
-                            })
-                            .when_some(link_row, |s, l| s.child(l)),
-                    ),
-            ),
+                                .child(
+                                    h_flex()
+                                        .id("share-who")
+                                        .test_support()
+                                        .role(Role::RadioGroup)
+                                        .aria_label("Who can read it")
+                                        .gap(px(4.))
+                                        .children(rows),
+                                )
+                                .when(busy, |s| {
+                                    s.child(
+                                        div().size(px(14.)).child(
+                                            Spinner::new()
+                                                .icon(IconName::LoaderCircle)
+                                                .color(secondary)
+                                                .with_size(px(14.)),
+                                        ),
+                                    )
+                                })
+                                .when_some(link_row, |s, l| s.child(l)),
+                        ),
+                ),
         )
-        .with_priority(2)
-        .into_any_element()
+        .with_priority(2);
+        div()
+            .absolute()
+            .right_0()
+            .top(px(30.))
+            .child(popover)
+            .into_any_element()
     }
 
     fn small_button(

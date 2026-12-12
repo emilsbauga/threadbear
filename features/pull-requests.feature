@@ -27,11 +27,12 @@ Feature: Pull requests open beside the thread
     And the link opens where a web link opens
 
   @pane.prs
-  Scenario: The diff tab lists the changed files
+  Scenario: The diff tab lists the changed files with syntax and word-diff highlights
     When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
     And I press "Diff" in the PR tab
     Then the PR tab is on "Diff"
     And the PR lists the file "runner/src/swift-changes.ts"
+    And the PR diff has syntax and word-diff highlights
 
   @pane.prs
   Scenario: Closing it shows at once, then the PR reads closed

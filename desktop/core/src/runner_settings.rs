@@ -236,6 +236,10 @@ pub struct RunnerSettings {
     /// true): a strong model archives finished threads you didn't need to see.
     /// None from a runner from before it, and Settings then hides the switch.
     pub quiet_inbox: Option<bool>,
+    /// A pull request a thread opens is watched for it, as if its auto-fix
+    /// wand had been clicked (runner.json `prAutoFix`, on unless false). None
+    /// from a runner from before it, and Settings then hides the switch.
+    pub pr_auto_fix: Option<bool>,
     pub bring_in: BringIn,
     pub bring_in_supported: bool,
     /// The pool whose logins answer small jobs (titles, the librarian);
@@ -289,6 +293,7 @@ impl RunnerSettings {
             full_sync: v["fullSync"].as_bool(),
             spare_week: v["spareWeek"].as_bool(),
             quiet_inbox: v["quietInbox"].as_bool(),
+            pr_auto_fix: v["prAutoFix"].as_bool(),
             bring_in_supported: bring_in.is_some(),
             bring_in: bring_in.unwrap_or(BringIn::STANDARD),
             pool: models["pool"]
@@ -751,7 +756,7 @@ mod tests {
     #[test]
     fn settings_read_leniently() {
         let s = RunnerSettings::decode(&json!({
-            "defaultCwd": "/Users/alex/code/misc", "labReview": false, "keepAwake": true, "fullSync": false, "spareWeek": false, "quietInbox": true, "bringIn": "important",
+            "defaultCwd": "/Users/alex/code/misc", "labReview": false, "keepAwake": true, "fullSync": false, "spareWeek": false, "quietInbox": true, "prAutoFix": false, "bringIn": "important",
             "models": { "pool": "claude", "privateFolders": ["~/private"] },
             "experiments": [{ "id": "gpuiApp", "name": "GPUI app", "does": "The `GPUI`  app.", "on": true }, { "id": "bare" }],
         }));
@@ -760,6 +765,7 @@ mod tests {
         assert_eq!(s.full_sync, Some(false));
         assert_eq!(s.spare_week, Some(false));
         assert_eq!(s.quiet_inbox, Some(true));
+        assert_eq!(s.pr_auto_fix, Some(false));
         assert_eq!(s.bring_in, BringIn::Important);
         assert_eq!(s.pool.as_deref(), Some("claude"));
         assert_eq!(s.private_folders, vec!["~/private"]);
@@ -785,6 +791,10 @@ mod tests {
         assert!(
             old.quiet_inbox.is_none(),
             "an older runner shows no Quiet inbox switch"
+        );
+        assert!(
+            old.pr_auto_fix.is_none(),
+            "an older runner shows no pull request switch"
         );
         let none = RunnerSettings::decode(&json!({ "models": { "pool": null } }));
         assert!(

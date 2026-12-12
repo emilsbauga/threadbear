@@ -125,3 +125,27 @@ When('I drop the dragged section heading', async function (this: ThreadbearWorld
 When('I cancel the section heading drag', async function (this: ThreadbearWorld) {
   await this.app.do({ cmd: 'section-drag', cancel: true });
 });
+
+When('I scroll the sidebar to the bottom', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'sidebar-scroll', to: 'bottom' });
+});
+
+Then('the sidebar pins the {string} sticky header', async function (this: ThreadbearWorld, title: string) {
+  await this.until(`sticky header ${title}`, (d) => d.sidebar.stickySection === title);
+});
+
+Then('the sidebar has no sticky header', async function (this: ThreadbearWorld) {
+  await this.until('no sticky header', (d) => !d.sidebar.stickySection);
+});
+
+Then('the sidebar is scrolled back to the top', async function (this: ThreadbearWorld) {
+  await this.until('sidebar at top', (d) => (d.sidebar.scrollTop ?? 0) <= 1);
+});
+
+When('I click the sticky header to fold {string}', async function (this: ThreadbearWorld, title: string) {
+  await this.app.do({ cmd: 'click', tip: `Fold ${title} and return to top` });
+});
+
+When('I click the sticky header scroll-to-top button', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'click', tip: 'Scroll to top' });
+});

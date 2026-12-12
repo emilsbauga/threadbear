@@ -15,7 +15,7 @@ import { convexCloudUrl, convexDeploymentName, findUp, isConvexProject, parseEnv
 import { ErrorCode, RpcError } from './protocol.ts';
 
 export type ConvexKey = { deployment: string; deploymentUrl: string; adminKey: string };
-export type ConvexDeploymentChoice = { deployment: string; deploymentUrl: string; label: string };
+type ConvexDeploymentChoice = { deployment: string; deploymentUrl: string; label: string };
 export type ConvexDeployments = { deployments: ConvexDeploymentChoice[]; note?: string };
 // A sign-in started from the panel (`panels.convexLogin`). `url` is the page
 // to approve it on, `code` the one that page shows.
@@ -41,7 +41,7 @@ export const CONVEX_CLI = `${shellQuote(process.execPath)} ${shellQuote(convexBi
 export const CONVEX_BIN = convexBin;
 
 // secrets/made-deploy-keys: the names of deploy keys this Mac made, one a line.
-export function recordMadeKey(secretsDir: string, name: string): void {
+function recordMadeKey(secretsDir: string, name: string): void {
   try {
     fs.appendFileSync(path.join(secretsDir, 'made-deploy-keys'), name + '\n', { mode: 0o600 });
   } catch {

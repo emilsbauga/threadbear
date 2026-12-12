@@ -24,7 +24,7 @@ export const WEEK_MS = 7 * 86_400_000;
 // again the next night (the check only starts runs 3:00 to 6:30), not every
 // half hour.
 export const RETRY_MS = 12 * 3_600_000;
-export const HISTORY = 8;
+const HISTORY = 8;
 export const RERUNS = 3;
 
 export function stateDir(): string {
@@ -119,7 +119,7 @@ export function suspects(rows: Row[], history: State['history']): Row[] {
 }
 
 /** Two or more of the reruns failing (and graded) make it a confirmed drop. */
-export function confirmed(reruns: Row[]): boolean {
+function confirmed(reruns: Row[]): boolean {
   return reruns.filter((r) => graded(r) && !r.passed).length >= 2;
 }
 

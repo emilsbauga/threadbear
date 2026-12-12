@@ -979,7 +979,7 @@ export function applyNoteEdits(notes: string, edits: unknown, append?: string): 
 
 // Each a web address with a title (the host when there's none), no two the
 // same, at most LINKS_MAX.
-export function checkLinks(links: unknown): ProjectLink[] {
+function checkLinks(links: unknown): ProjectLink[] {
   if (!Array.isArray(links)) throw bad('links must be a list of { title, url }');
   const out: ProjectLink[] = [];
   for (const l of links) {
@@ -1122,7 +1122,7 @@ function bool(p: Record<string, unknown>, k: string): boolean | undefined {
 
 // The Projects calls the agent tools make, which a draining runner's tools
 // make on the primary instead (projectRouter in handover.ts).
-export const DRAIN_PROJECT_OPS = ['list', 'get', 'find', 'create', 'update', 'editNotes', 'appendNote', 'addLinks', 'removeLinks', 'changeMembership', 'chooseIcon'] as const;
+const DRAIN_PROJECT_OPS = ['list', 'get', 'find', 'create', 'update', 'editNotes', 'appendNote', 'addLinks', 'removeLinks', 'changeMembership', 'chooseIcon'] as const;
 export type DrainProjectOp = (typeof DRAIN_PROJECT_OPS)[number];
 
 // drain.projects (docs/protocol/updates.md, "Handovers"): a kept thread's project

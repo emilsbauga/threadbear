@@ -156,30 +156,42 @@ impl UsageState {
     }
 }
 
+/// `usage.stats` (or `usage.refresh`, with `force`) for `days` days. A
+/// runner from before 9 Dec 2026 takes up to 14 and answers `-32602` for
+/// more: it gets 14, and the 30 and 90 days' charts show what it has.
+async fn usage_call(
+    client: Arc<threadbear_client::runner::Client>,
+    method: &'static str,
+    days: i64,
+    force: Option<bool>,
+) -> Result<Value, threadbear_client::runner::RpcError> {
+    let params = |days: i64| match force {
+        Some(force) => json!({ "days": days, "force": force }),
+        None => json!({ "days": days }),
+    };
+    match call(client.clone(), method, params(days)).await {
+        Err(e) if e.code == -32602 && days > 14 => call(client, method, params(14)).await,
+        other => other,
+    }
+}
+
 async fn fetch_usage(
     client: Arc<threadbear_client::runner::Client>,
     try_refresh: bool,
     force: bool,
+    days: i64,
 ) -> (Result<Value, threadbear_client::runner::RpcError>, bool) {
     if try_refresh {
-        let res = call(
-            client.clone(),
-            "usage.refresh",
-            json!({ "days": 14, "force": force }),
-        )
-        .await;
+        let res = usage_call(client.clone(), "usage.refresh", days, Some(force)).await;
         match res {
             Err(e) if e.code == -32601 => {
-                let fallback = call(client, "usage.stats", json!({ "days": 14 })).await;
+                let fallback = usage_call(client, "usage.stats", days, None).await;
                 return (fallback, true);
             }
             other => return (other, false),
         }
     }
-    (
-        call(client, "usage.stats", json!({ "days": 14 })).await,
-        false,
-    )
+    (usage_call(client, "usage.stats", days, None).await, false)
 }
 
 impl Threadbear {
@@ -196,11 +208,12 @@ impl Threadbear {
                 if asked.is_none_or(|at| at.elapsed() >= REFRESH) {
                     let first = asked.is_none();
                     asked = Some(Instant::now());
-                    let Ok((client, try_refresh, cached)) = this.read_with(cx, |t, _| {
+                    let Ok((client, try_refresh, cached, days)) = this.read_with(cx, |t, _| {
                         (
                             t.client.clone(),
                             first && t.usage.refresh_supported != Some(false),
                             t.usage.stats.is_some(),
+                            t.usage.range.stats_days(),
                         )
                     }) else {
                         break;
@@ -209,9 +222,7 @@ impl Threadbear {
                     // up to 20 seconds: draw what the runner already has first,
                     // so the charts aren't a blank space until it lands.
                     if try_refresh && !cached {
-                        if let Ok(v) =
-                            call(client.clone(), "usage.stats", json!({ "days": 14 })).await
-                        {
+                        if let Ok(v) = usage_call(client.clone(), "usage.stats", days, None).await {
                             this.update(cx, |t, cx| {
                                 if t.usage.stats.is_none() {
                                     t.usage.stats = Some(Stats::decode(&v));
@@ -222,9 +233,12 @@ impl Threadbear {
                             .ok();
                         }
                     }
-                    // Two weeks: the charts show one, and both tell whether a
-                    // login keeps its weekends quiet (`usage::quiet_weekends`).
-                    let (res, refresh_missing) = fetch_usage(client, try_refresh, false).await;
+                    // Two weeks at least: the charts show one, and both tell
+                    // whether a login keeps its weekends quiet
+                    // (`usage::quiet_weekends`); 30 or 90 days when the chart
+                    // shows those.
+                    let (res, refresh_missing) =
+                        fetch_usage(client, try_refresh, false, days).await;
                     let more = this.update(cx, |t, cx| {
                         if refresh_missing {
                             t.usage.refresh_supported = Some(false);
@@ -232,6 +246,9 @@ impl Threadbear {
                             t.usage.refresh_supported = Some(true);
                         }
                         match res {
+                            // Asked before the range went longer: the call
+                            // set_usage_range made has the days it needs.
+                            Ok(_) if days < t.usage.range.stats_days() => {}
                             Ok(v) => {
                                 t.usage.stats = Some(Stats::decode(&v));
                                 t.usage.supported = Some(true);
@@ -275,8 +292,9 @@ impl Threadbear {
         }
         let client = self.client.clone();
         let try_refresh = self.usage.refresh_supported != Some(false);
+        let days = self.usage.range.stats_days();
         self.usage.refresh_task = Some(cx.spawn(async move |this, cx| {
-            let (res, refresh_missing) = fetch_usage(client, try_refresh, force).await;
+            let (res, refresh_missing) = fetch_usage(client, try_refresh, force, days).await;
             this.update(cx, |t, cx| {
                 if t.usage.refresh_gen != gen {
                     return;
@@ -287,6 +305,7 @@ impl Threadbear {
                     t.usage.refresh_supported = Some(true);
                 }
                 match res {
+                    Ok(_) if days < t.usage.range.stats_days() => {}
                     Ok(v) => {
                         t.usage.stats = Some(Stats::decode(&v));
                         t.usage.supported = Some(true);
@@ -315,15 +334,34 @@ impl Threadbear {
         }
     }
 
-    /// The chart's Today and 7 days: shown at once, and remembered.
+    /// The chart's range: shown at once from what the panel has, and
+    /// remembered. A longer one than the last answer covered asks the runner
+    /// for its days now rather than at the next minute's poll.
     pub(crate) fn set_usage_range(&mut self, range: Range, cx: &mut Context<Self>) {
         if self.usage.range == range {
             return;
         }
+        let more = range.stats_days() > self.usage.range.stats_days();
         self.usage.range = range;
         self.usage.hovered = None;
         self.settings.saved.usage_chart_range = Some(range.name().to_owned());
         self.save_settings_soon(cx);
+        if more && self.usage.supported == Some(true) {
+            let client = self.client.clone();
+            let days = range.stats_days();
+            cx.spawn(async move |this, cx| {
+                let res = usage_call(client, "usage.stats", days, None).await;
+                this.update(cx, |t, cx| {
+                    // Only if the range hasn't moved on since.
+                    if let (Ok(v), true) = (res, t.usage.range.stats_days() == days) {
+                        t.usage.stats = Some(Stats::decode(&v));
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
         cx.notify();
     }
 
@@ -590,7 +628,7 @@ impl Threadbear {
             );
         }
         if let Some(stats) = stats.filter(|_| accounts.iter().any(|a| a.provider_id() != "pi")) {
-            let tiles = rules::tiles(stats, accounts, now, &zone);
+            let tiles = rules::tiles(stats, accounts, self.usage.range, now, &zone);
             let chart = rules::chart(stats, accounts, self.usage.range, now, &zone);
             let measuring: &Window = window;
             let mut spend = v_flex()
@@ -722,7 +760,7 @@ impl Threadbear {
                 "tip": icon.tip,
                 "dot": rules::usage_dot(accounts, now),
             },
-            "tiles": stats.map(|s| rules::tiles(s, accounts, now, &zone).iter().map(|t| json!({ "title": t.title, "value": t.value, "detail": t.detail })).collect::<Vec<_>>()).unwrap_or_default(),
+            "tiles": stats.map(|s| rules::tiles(s, accounts, self.usage.range, now, &zone).iter().map(|t| json!({ "title": t.title, "value": t.value, "detail": t.detail })).collect::<Vec<_>>()).unwrap_or_default(),
             "chart": stats.map(|s| {
                 let c = rules::chart(s, accounts, self.usage.range, now, &zone);
                 json!({ "title": c.title, "range": c.range.name(), "key": c.spending.iter().map(|id| rules::login_label(id, accounts)).collect::<Vec<_>>(), "empty": c.empty })
@@ -774,8 +812,8 @@ impl Threadbear {
     }
 }
 
-/// `TokensChart`: tokens by the hour today, or by the day for the last week,
-/// stacked by login. Hovering a bar shows what's in it.
+/// `TokensChart`: tokens by the hour today, by the day for the last 7 or 30
+/// days, or by the week for 90, stacked by login. Hovering a bar shows what's in it.
 #[expect(
     clippy::too_many_arguments,
     reason = "baselined when the lint was turned on (20 Nov 2026); take it off when this is next split up"
@@ -793,40 +831,41 @@ fn tokens_chart(
     let accounts = accounts.to_vec();
     let dark = cx.theme().is_dark();
     let hovered = hovered.filter(|h| chart.slots.iter().any(|(s, _)| s == h));
-    let segments = h_flex()
+    // A menu rather than segments since 9 Dec, when 30 and 90 days came in
+    // (Mike's pick, option C): four wouldn't fit the docked panel.
+    const RANGE_TIP: &str =
+        "Show today by the hour, the last 7 or 30 days by the day, or 90 days by the week";
+    let app = cx.entity().downgrade();
+    let segments = div()
         .id("usage-range")
         .flex_none()
-        .h(px(20.))
-        .rounded(px(5.))
-        .bg(p.track)
         .test_support()
-        .role(Role::RadioGroup)
-        .aria_label("Show today by the hour, or the last 7 days by the day".to_owned())
-        .tip("Show today by the hour, or the last 7 days by the day")
-        .children(
-            [(Range::Today, "Today"), (Range::Week, "7 days")].map(|(r, title)| {
-                let on = r == range;
-                div()
-                    .id(SharedString::from(format!("usage-range-{}", r.name())))
-                    .role(Role::RadioButton)
-                    .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                    .aria_label(title)
-                    .w(px(53.))
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(5.))
-                    .when(on, |s| s.bg(p.selected_segment))
-                    .text_size(px(11.))
-                    .text_color(p.fg)
-                    .cursor_pointer()
-                    .on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| this.set_usage_range(r, cx)),
-                    )
-                    .child(title)
-            }),
-        );
+        .a11y_role(Role::GenericContainer)
+        .aria_label(RANGE_TIP.to_owned())
+        .child(crate::popup_host::dropdown_button(
+            "usage-range-menu",
+            Button::new("usage-range-button")
+                .label(range.title())
+                .small()
+                .ghost()
+                .dropdown_caret(true)
+                .tooltip(RANGE_TIP),
+            px(110.),
+            move |mut menu: PopupMenu, _, _, cx| {
+                let on = app.upgrade().map(|a| a.read(cx).usage.range);
+                for r in Range::ALL {
+                    let app = app.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(r.title())
+                            .checked(on == Some(r))
+                            .on_click(move |_, _, cx| {
+                                app.update(cx, |t, cx| t.set_usage_range(r, cx)).ok();
+                            }),
+                    );
+                }
+                menu
+            },
+        ));
     let header = h_flex()
         .items_center()
         .child(
@@ -950,8 +989,6 @@ struct Palette {
     divider: Hsla,
     grid: Hsla,
     now_rule: Hsla,
-    track: Hsla,
-    selected_segment: Hsla,
     bar_track: Hsla,
     bar_fill: Hsla,
     plot: Hsla,
@@ -980,8 +1017,6 @@ fn palette(cx: &App) -> Palette {
         now_rule: primary(0.25),
         // The range's segmented control, as macOS draws a small one
         // (measured from the Swift app's: the same in both looks).
-        track: primary(0.075),
-        selected_segment: primary(0.19),
         bar_track: primary(0.08),
         bar_fill: primary(0.45),
         plot: primary(0.025),
@@ -3015,7 +3050,7 @@ pub(crate) fn automation(
         };
     }
     if let Some(range) = cmd["range"].as_str() {
-        let range = Range::from_name(range).ok_or("range is today or week")?;
+        let range = Range::from_name(range).ok_or("range is today, week, month or quarter")?;
         app.update(cx, |t, cx| t.set_usage_range(range, cx));
         return Ok(json!(format!("ok {}", range.name())));
     }

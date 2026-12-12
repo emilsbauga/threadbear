@@ -1445,20 +1445,29 @@ pub fn outside_full_help(outside: &crate::inbox::OutsideMark) -> &'static str {
 }
 
 /// Confirmation prompt shown when lifting an outside hold while a turn is
-/// still running or waiting on a card.
+/// still running or waiting on a card. Waiting, Full access also allows
+/// what the cards ask that it wouldn't have asked (the runner's update).
 pub fn outside_lift_confirm_copy(
     outside: &crate::inbox::OutsideMark,
+    waiting: bool,
 ) -> (&'static str, &'static str) {
-    if outside.source == "email" {
-        (
+    match (outside.source == "email", waiting) {
+        (true, false) => (
             "Lift the email hold now?",
             "An email started this turn, and its agent is still working. Switching to Full access lifts the hold for this turn too.",
-        )
-    } else {
-        (
+        ),
+        (true, true) => (
+            "Lift the email hold now?",
+            "An email started this turn, and its agent is waiting on you. Switching to Full access lifts the hold for this turn too, and allows what only the hold was asking.",
+        ),
+        (false, false) => (
             "Lift the hold now?",
             "Outside content started this turn, and its agent is still working. Switching to Full access lifts the hold for this turn too.",
-        )
+        ),
+        (false, true) => (
+            "Lift the hold now?",
+            "Outside content started this turn, and its agent is waiting on you. Switching to Full access lifts the hold for this turn too, and allows what only the hold was asking.",
+        ),
     }
 }
 

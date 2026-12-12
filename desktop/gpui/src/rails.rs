@@ -554,8 +554,12 @@ impl Threadbear {
         views.push(rail_button(
             button,
             |this, _, cx| {
+                let already_inbox = this.mode == SidebarMode::Inbox && !this.shows_home;
                 this.unfold_threads(cx);
-                this.set_mode(SidebarMode::Inbox, cx)
+                this.set_mode(SidebarMode::Inbox, cx);
+                if already_inbox {
+                    this.scroll_sidebar_to_top(cx);
+                }
             },
             cx,
         ));

@@ -25,7 +25,7 @@ Commands (JSON objects):
 - {"cmd":"search","text":"dark"}: type in the sidebar's thread search ("" clears it).
 - {"cmd":"scroll","to":"top"|"bottom"} or {"cmd":"scroll","row":"<row id>"}: scroll the transcript.
 - {"cmd":"expand","row":"<row id>"} / {"cmd":"collapse","row":"<row id>"}: open or fold a row.
-- {"cmd":"archive"}, {"cmd":"undo-archive"}, {"cmd":"open-archived"}: archive the open thread, undo, show archived threads.
+- {"cmd":"archive"}, {"cmd":"undo-archive"}, {"cmd":"open-archived"}: archive the open thread; undo it; open the thread just archived (the "Archived" note's link). The last two only work right after `archive`, while its note is up: after an undo, or with no archive first, they answer "no archived note", which is not a bug.
 - {"cmd":"settings","tab":"<name>"} opens Settings (a wrong name answers with the list); {"cmd":"settings","close":true}.
 - {"cmd":"appearance","mode":"dark"|"light"}, {"cmd":"resize","w":900,"h":600}: change the window's size.
 - {"cmd":"context-menus"}: list the menus open right now.

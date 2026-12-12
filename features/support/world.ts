@@ -199,6 +199,13 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   else delete process.env.TB_MOCK_ARCHIVE;
   if (pickle.tags.some((t) => t.name === '@slow-archive')) process.env.TB_MOCK_ARCHIVE_MS = '2500';
   else delete process.env.TB_MOCK_ARCHIVE_MS;
+  // Describing a thread to the librarian in Open Anything: the askBox
+  // experiment on, with the mock's canned answers, slow with @slow-ask so
+  // the Looking row can be seen and Return pressed on it.
+  if (pickle.tags.some((t) => t.name === '@ask-box')) process.env.TB_MOCK_ASK = '1';
+  else delete process.env.TB_MOCK_ASK;
+  if (pickle.tags.some((t) => t.name === '@slow-ask')) process.env.TB_MOCK_ASK_MS = '2500';
+  else delete process.env.TB_MOCK_ASK_MS;
   // A stand-in BrowserBear, its folder handed to the app. Without the tag the
   // app has none: a scripted app never reaches the real one.
   if (pickle.tags.some((t) => t.name === '@browserbear')) {

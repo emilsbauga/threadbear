@@ -146,6 +146,11 @@ impl SettingsWindow {
             if s.lab_review_supported && self.code_review_matches(query, s) {
                 titles.push(SettingsSection::CodeReview.title().to_owned());
             }
+            if s.pr_auto_fix.is_some()
+                && rules::matches_section(SettingsSection::PullRequests, query, &[])
+            {
+                titles.push(SettingsSection::PullRequests.title().to_owned());
+            }
             if s.pool_supported && rules::matches_section(SettingsSection::SmallJobs, query, &[]) {
                 titles.push(SettingsSection::SmallJobs.title().to_owned());
             }
@@ -321,6 +326,13 @@ impl SettingsWindow {
             if s.lab_review_supported && self.code_review_matches(query, s) {
                 if let Some(sec) =
                     self.code_review_section(s, Some(self.crumb(Tab::CodeReview, cx)), cx)
+                {
+                    out.push(sec);
+                }
+            }
+            if rules::matches_section(SettingsSection::PullRequests, query, &[]) {
+                if let Some(sec) =
+                    self.pull_requests_section(s, Some(self.crumb(Tab::CodeReview, cx)), cx)
                 {
                     out.push(sec);
                 }

@@ -16,25 +16,25 @@ import { ErrorCode, RpcError } from './protocol.ts';
 // place of a still, as agents had to hand Mike stills of clips that only
 // made sense moving (6 Nov 2026). A sound (MP3, M4A, AAC, WAV) plays too, as
 // Mike wanted to compare music beds (24 Nov 2026).
-export type ReviewShotKind = 'image' | 'video' | 'audio' | 'page';
+type ReviewShotKind = 'image' | 'video' | 'audio' | 'page';
 // marks: the agent's marks on the picture; an
 // option's own belong to its path shot.
-export type ReviewShotInput = { path: string; title?: string; note?: string; kind?: ReviewShotKind; marks?: AgentMark[] };
+type ReviewShotInput = { path: string; title?: string; note?: string; kind?: ReviewShotKind; marks?: AgentMark[] };
 export type ReviewInput = { title: string; note?: string; recommended?: string; options: { id: string; title: string; path?: string; shots?: ReviewShotInput[]; url?: string; note?: string; reference?: boolean; marks?: AgentMark[] }[] };
 // What createReview copies: every source file, first shot first.
 export type ReviewOptionSource = { id: string; title: string; note?: string; reference?: boolean; url?: string; shots: ReviewShotInput[] };
-export const maxReviewShots = 8;
+const maxReviewShots = 8;
 /** A shot's own note: a few lines under it, shorter than an option's. */
-export const maxShotNote = 1000;
-export const maxReviewImages = 40;
+const maxShotNote = 1000;
+const maxReviewImages = 40;
 const maxImageBytes = 25 * 1024 * 1024;
 /** As the desktop's DecodeLimits::DEFAULT.source_pixels. */
-export const maxImagePixels = 64 * 1024 * 1024;
+const maxImagePixels = 64 * 1024 * 1024;
 const maxVideoBytes = 200 * 1024 * 1024;
 const maxAudioBytes = 100 * 1024 * 1024;
 const maxPageBytes = 10 * 1024 * 1024;
 // All of a review's videos, sounds and pages together, as each is copied in.
-export const maxReviewMediaBytes = 500 * 1024 * 1024;
+const maxReviewMediaBytes = 500 * 1024 * 1024;
 
 function bad(message: string): never {
   throw new RpcError(ErrorCode.badParams, message);
@@ -87,11 +87,11 @@ function shotFile(raw: unknown, cwd: string): { path: string; kind: ReviewShotKi
 // Mike, 22 Nov 2026, asked for the agent's "little helpful arrows pointing
 // out things visually" on the review's pictures, and tools to circle,
 // highlight or pin a part himself, each a chip in his reply.
-export const maxShotMarks = 6;
-export const maxReviewMarks = 30;
-export const maxMarkNote = 80;
+const maxShotMarks = 6;
+const maxReviewMarks = 30;
+const maxMarkNote = 80;
 export const maxDraftMarks = 20;
-export const maxMarkPoints = 400;
+const maxMarkPoints = 400;
 const MARK_KINDS: readonly string[] = ['circle', 'underline', 'highlight', 'arrow'];
 const MARK_INKS: readonly string[] = ['yellow', 'green', 'rose'];
 const USER_MARK_KINDS: readonly string[] = ['circle', 'highlight', 'pin'];
@@ -536,7 +536,7 @@ function fitUserMarks(review: DesignReview, raw: unknown): ReviewUserMark[] {
 
 // The reply's pictures as sent: their shape only. Where they may come from,
 // and copying them in with the review, is the runner's (runner/reviews.ts).
-export const maxReplyImages = 20;
+const maxReplyImages = 20;
 function replyImages(raw: unknown): ImageRef[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) return bad('images must be a list of pictures.');
@@ -604,7 +604,7 @@ export function reviewReply(review: DesignReview, draft: ReviewDraft): string {
 // One of Mike's marks for the agent, after his reply: `[Mark 1] circle on A.
 // <title>, picture 2 (<shot title>), across 36-50% and down 83-92% of it.`
 // A pin's box is one spot: "across 40% and down 83%".
-export function markLine(review: DesignReview, m: ReviewUserMark): string {
+function markLine(review: DesignReview, m: ReviewUserMark): string {
   const option = review.options.find(o => o.id === m.optionId);
   const shot = option ? shotsOf(option)[m.shot] : undefined;
   const span = (a: number, b: number) => {

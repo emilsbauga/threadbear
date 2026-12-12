@@ -51,7 +51,7 @@ export const LAB_REVIEW_ROUNDS = 3;
 // Fewer changed lines of code than this (docs and plain text don't count)
 // isn't worth a review. A fix for a finding is, whatever its size: it's
 // what the next round checks.
-export const LAB_REVIEW_MIN_LINES = 5;
+const LAB_REVIEW_MIN_LINES = 5;
 // How many times a turn's end_turn is refused for findings it hasn't
 // answered (or a reviewer's for a verdict it hasn't given) before it's
 // taken anyway: a session holding end_turn's older form can't send them.
@@ -82,7 +82,7 @@ const RISKY_PATH = /(^|[/\\_.-])(auth|oauth|login|passwords?|secrets?|crypto|enc
 // Whether a change goes to the review panel (Mike, 19 Nov 2026: "panel for
 // big changes"): `minLines` of code or more, or code in a risky path. Small
 // ones keep the one reviewer, so the panel's cost goes where it pays.
-export function panelChange(change: TurnChange, minLines: number): boolean {
+function panelChange(change: TurnChange, minLines: number): boolean {
   if (change.codeLines >= minLines) return true;
   return change.files.some((f) => !TEXT_FILE.test(f.path) && RISKY_PATH.test(f.path));
 }
@@ -511,7 +511,7 @@ function reviewPicker(runner: Runner, rec: ThreadRecord, exclude: string[] = [])
 // Nov 2026 Gemini reviews that roamed used half the key's US$90 monthly cap
 // in two hours, and the same review with this budget cost a third as much
 // and found the same main bugs (the delegate skill's gemini_seat).
-export function paidPerToken(login: ReviewLogin): boolean {
+function paidPerToken(login: ReviewLogin): boolean {
   return login.account.provider === 'opencode';
 }
 
@@ -558,7 +558,7 @@ function relativeTo(cwd: string, file: string): string {
   return rel && !rel.startsWith('..') ? rel : file;
 }
 
-export function reviewMode(mode: PermissionMode | undefined): PermissionMode {
+function reviewMode(mode: PermissionMode | undefined): PermissionMode {
   return mode === 'full' || mode === 'auto' ? mode : 'ask';
 }
 
@@ -576,7 +576,7 @@ function oneLine(text: string): string {
 // A fenced block that the text can't close: CommonMark closes a backtick
 // fence only with a run at least as long as the opening one, so the fence
 // is one longer than the longest run of backticks in the text.
-export function fence(text: string, info = ''): string {
+function fence(text: string, info = ''): string {
   let longest = 0;
   let run = 0;
   for (const ch of text) {
@@ -622,7 +622,7 @@ export function reviewBrief(p: { rec: ThreadRecord; ask: string; reply?: string;
 }
 
 // The ledger for a new round: the findings so far carry over.
-export function startRound(ledger: LabLedger | undefined, r: { reviewer: string; independent: boolean; rounds: number; threadId: string; panel?: PanelReviewer[] }): LabLedger {
+function startRound(ledger: LabLedger | undefined, r: { reviewer: string; independent: boolean; rounds: number; threadId: string; panel?: PanelReviewer[] }): LabLedger {
   // unchecked and unstructured were about the round before, and so was a
   // panel when this round has one reviewer.
   return {
@@ -647,7 +647,7 @@ const OUTCOMES: ReviewOutcome[] = ['fixed', 'disputed', 'left', 'parked'];
 // What a thread's end_turn owes the review (Runner.reviewOwes).
 export type ReviewOwed = { verdict?: boolean; open?: LedgerFinding[] };
 
-export function changeLines(change: TurnChange | undefined): number {
+function changeLines(change: TurnChange | undefined): number {
   return change?.files.reduce((n, f) => n + f.added + f.removed, 0) ?? 0;
 }
 

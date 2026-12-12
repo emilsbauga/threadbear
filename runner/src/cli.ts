@@ -21,8 +21,6 @@ import { patchCheckCommand } from './patch-check.ts';
 import { TRUST_ALL } from './patch-trust.ts';
 import { checkoutTop, land, landTargetFromGit, preflightLand, realpath, type LandTarget } from './worktrees.ts';
 import { isInsideMacSandbox } from './sandbox-ready.ts';
-import { experimentOn } from './experiments.ts';
-import { findWeaveDriver } from './weave-merge.ts';
 import { landRefusal, pushAfterLanding } from './follow-origin.ts';
 import { refreshMainInstalls } from './main-installs.ts';
 import { gateCacheDir, gh } from './land-gate.ts';
@@ -460,22 +458,6 @@ async function resolveLandTarget(
   return { target, from, ownWorktree };
 }
 
-function landMergeDriver(cfg: ReturnType<typeof loadConfig>, target: Omit<LandTarget, 'check'>, dryRun: boolean) {
-  // Optional semantic merge driver during `tb land` (experiment: weaveMerge).
-  const wantWeave = experimentOn(cfg.home, 'weaveMerge');
-  const weaveBin = wantWeave ? findWeaveDriver({ excludeRoots: [target.path, target.mainCheckout] }) : undefined;
-  if (wantWeave && !weaveBin) {
-    console.log('weaveMerge is on, but weave-driver was not found; using git merge.');
-  }
-  return weaveBin
-    ? {
-        driver: weaveBin,
-        ...(dryRun ? {} : { logPath: path.join(cfg.home, 'weave-merges.jsonl') }),
-        repo: path.basename(target.mainCheckout),
-      }
-    : undefined;
-}
-
 // Below Full access (or inside a macOS Seatbelt sandbox), `tb land` cannot
 // safely or reliably run landing checks inside the agent's shell sandbox.
 // For a limited thread's own worktree, rebase/preflight locally and ask the
@@ -587,7 +569,6 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
     return 1;
   }
   const { target, from } = resolved;
-  const mergeDriver = landMergeDriver(cfg, target, dryRun);
   // Each red workflow is said once, though the landing asks twice.
   const saidRed = new Set<string>();
   const envCheckFrom = expectCommit ? process.env.THREADBEAR_LAND_CHECK_FROM : undefined;
@@ -630,7 +611,6 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
     // Stopped while it waits, it says it's out of the line, then exits.
     sayWhenStopped: true,
     ...(onLocked ? { onLocked } : {}),
-    ...(mergeDriver ? { mergeDriver } : {}),
   });
   // Main moved: each install in the main checkout that worktrees link to
   // catches up to its package-lock.json where it's behind (main-installs.ts),
@@ -1218,6 +1198,7 @@ function printSettings(s: Settings): void {
   console.log(`Lab review       ${s.labReview === false ? 'off' : 'on'}`);
   if (s.keepAwake !== undefined) console.log(`Keep Mac awake   ${s.keepAwake ? 'on' : 'off'}`);
   if (s.quietInbox !== undefined) console.log(`Quiet inbox      ${s.quietInbox ? 'on' : 'off'}`);
+  if (s.prAutoFix !== undefined) console.log(`PR auto-fix      ${s.prAutoFix ? 'on' : 'off'}`);
   if (s.fullSync !== undefined) console.log(`Full sync        ${s.fullSync ? 'on' : 'off'}`);
   printModels(s);
 }

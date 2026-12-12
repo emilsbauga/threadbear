@@ -613,6 +613,28 @@ test('a new thread there takes pictures, words or not', async () => {
   assert.deepEqual(h.calls.find((c) => c.fn === 'relay:queueCommand')!.args.args, { text: '', cwd: '/Users/b/x', images: ['st1'] });
 });
 
+// 10 Dec 2026 (Codex's review of the gate's handover fix): a thread a
+// held-back one started on another runner started free there, where one it
+// started here starts held back.
+test('a new thread there for a thread outside content holds back says so, and is not sent through a backend that would drop it', async () => {
+  const h = harness({ apiVersion: 135 });
+  const made = h.relay.create('mac-mini', { text: 'brief', cwd: '/Users/b/x', permissionMode: 'auto', outside: 'e'.repeat(60) });
+  while (!h.subs.get('relay:commandState')?.length) await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'new1' });
+  assert.equal(((await made) as { thread: { id: string } }).thread.id, 'new1');
+  assert.deepEqual(h.calls.find((c) => c.fn === 'relay:queueCommand')!.args.args, { text: 'brief', cwd: '/Users/b/x', permissionMode: 'auto', outside: 'e'.repeat(40) });
+  const old = harness({ apiVersion: 134 });
+  // Marked as not sent, so a request the main Mac claimed for it is handed back to try again.
+  await assert.rejects(old.relay.create('mac-mini', { text: 'brief', outside: 'email' }), (e: Error & { notSent?: boolean }) => /backend is updated/.test(e.message) && e.notSent === true);
+  assert.equal(old.calls.length, 0);
+  // One that isn't held back goes through either as before.
+  const plain = old.relay.create('mac-mini', { text: 'brief' });
+  while (!old.subs.get('relay:commandState')?.length) await new Promise((r) => setImmediate(r));
+  old.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'new2' });
+  await plain;
+  assert.deepEqual(old.calls.find((c) => c.fn === 'relay:queueCommand')!.args.args, { text: 'brief' });
+});
+
 // 9 Dec 2026 (Codex's review of the asks settled elsewhere change): the
 // gate's marks (rpc-gate.ts: notOwner, ceiling, outside) were dropped here,
 // so an agent's send_message to a thread on another runner arrived there
@@ -629,6 +651,30 @@ test("an agent's message to another runner's thread goes as an agent's, with its
   const old = harness({ apiVersion: 133 });
   await assert.rejects(old.relay.call(T, 'threads.send', { threadId: T, text: 'x', notOwner: true, ceiling: 'ask' }), /backend is updated/);
   assert.equal(old.calls.length, 0);
+});
+
+// 10 Dec 2026: a thread an agent started on another runner arrived there as
+// one the user started. The command says a thread asked, and which: that
+// runner can't tell from the words (the gate's startedBy for a key,
+// cross-runner.ts for the tool).
+test("a thread started for another says which thread asked, and never through a backend that would drop it", async () => {
+  const h = harness({ apiVersion: 136 });
+  const made = h.relay.create('mac-mini', { text: 'Start', permissionMode: 'ask', outside: 'email', startedBy: { kind: 'thread', label: 'Agent', threadId: 'abc"]123' } });
+  await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'fresh' });
+  await made;
+  assert.deepEqual(h.calls.at(-1)!.args.args, { text: 'Start', permissionMode: 'ask', by: 'agent', starter: 'abc123', outside: 'email' });
+  // A backend from before API 136 would drop who asked and that runner
+  // take it as the user's own: said, not started.
+  const old = harness({ apiVersion: 135 });
+  await assert.rejects(old.relay.create('mac-mini', { text: 'Start', startedBy: { kind: 'thread', label: 'Agent', threadId: 'abc123' } }), /An agent's new thread on .* backend is updated/);
+  assert.equal(old.calls.length, 0);
+  // The user's own still starts through an older backend, naming nobody.
+  const plain = old.relay.create('mac-mini', { text: 'Start' });
+  await new Promise((r) => setImmediate(r));
+  old.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'fresh2' });
+  await plain;
+  assert.deepEqual(old.calls.at(-1)!.args.args, { text: 'Start' });
 });
 
 test("pictures that can't go say why, and nothing is queued or uploaded", async () => {

@@ -88,7 +88,7 @@ export type ClaudeVerdict =
 // Claude settings hashes go in the same per-folder list as patch files',
 // with this in front, so a runner from before them keeps them when it
 // saves (they're strings it never matches) and they can be told apart.
-export const CLAUDE_PREFIX = 'claude:';
+const CLAUDE_PREFIX = 'claude:';
 // A schedule's check, as approved (checkDigest), in that folder's list too:
 // the same store, the same rules for a worktree, and only the runner's own
 // file to write it in, never the backend's row.
@@ -104,7 +104,7 @@ function claudeScope(opts: ClaudeOptions): string {
 }
 
 // Hashes kept per folder: Claude settings and schedule checks.
-export const HASHES_KEPT = 200;
+const HASHES_KEPT = 200;
 
 // The per-folder list of approved hashes: Claude settings (CLAUDE_PREFIX)
 // and schedule checks (CHECK_PREFIX). Patches were kept here too, a hash
@@ -121,15 +121,15 @@ const CONTROL = /[\u0000-\u001f\u007f]/;
 
 // At most this many local files are followed from one patch file; one that
 // reaches more can't be checked.
-export const MAX_HELPERS = 100;
+const MAX_HELPERS = 100;
 
 // Why a trusted repo's `.threadbear` folder waits for you again (heldWhy),
 // as the card says it (PatchChanges.note).
-export const EXPOSED = 'Changed while a thread without Full access could have written it';
-export const MOVED_IN = 'This worktree came from another Mac with changes to what Threadbear trusts';
-export const MIGRATED_CHANGED = 'Changed since you last trusted it';
-export const GIT_MISMATCH = "This worktree's .threadbear folder didn't match its git commit";
-export const UNVOUCHED_MAIN = 'This worktree checked out .threadbear changes from an unvouched main branch';
+const EXPOSED = 'Changed while a thread without Full access could have written it';
+const MOVED_IN = 'This worktree came from another Mac with changes to what Threadbear trusts';
+const MIGRATED_CHANGED = 'Changed since you last trusted it';
+const GIT_MISMATCH = "This worktree's .threadbear folder didn't match its git commit";
+const UNVOUCHED_MAIN = 'This worktree checked out .threadbear changes from an unvouched main branch';
 // A `.threadbear` folder made after its repo was trusted is checked for
 // writes from this long after it was made (git writes it in one go).
 const FRESH_MS = 10_000;
@@ -2144,7 +2144,7 @@ function sha256(data: Buffer | string): string {
 }
 
 // The hash of a file's bytes now, or undefined when it can't be read.
-export function fileSha(file: string): string | undefined {
+function fileSha(file: string): string | undefined {
   try {
     return sha256(fs.readFileSync(file));
   } catch {

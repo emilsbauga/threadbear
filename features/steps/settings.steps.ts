@@ -3,7 +3,7 @@ import { Then, When } from '@cucumber/cucumber';
 import type { ThreadbearWorld } from '../support/world.ts';
 
 /** The Settings window while it's open, from either app's dump. */
-type SettingsInfo = { tab: string; search?: string; searchResults?: string[]; accent?: string; accentCustom?: string | null; accentWarning?: boolean; backgroundDark?: string | null; backgroundLight?: string | null; backgroundWarning?: boolean; windowBackground?: string; compact?: boolean; keepAwake?: boolean | null; fullSync?: boolean | null; spareWeek?: boolean | null; quietInbox?: boolean | null; modelWeeks?: { switch: string; on: boolean } | null; privateFolders?: string[] | null; labReviewers?: string[] | null; labPanel?: string[] | null };
+type SettingsInfo = { tab: string; search?: string; searchResults?: string[]; accent?: string; accentCustom?: string | null; accentWarning?: boolean; backgroundDark?: string | null; backgroundLight?: string | null; backgroundWarning?: boolean; windowBackground?: string; compact?: boolean; keepAwake?: boolean | null; fullSync?: boolean | null; spareWeek?: boolean | null; quietInbox?: boolean | null; prAutoFix?: boolean | null; modelWeeks?: { switch: string; on: boolean } | null; privateFolders?: string[] | null; labReviewers?: string[] | null; labPanel?: string[] | null };
 const shown = (d: unknown) => (d as { settingsWindow?: SettingsInfo | null }).settingsWindow;
 
 When('I open Settings', async function (this: ThreadbearWorld) {
@@ -63,6 +63,14 @@ Then('Settings says Quiet inbox is off', async function (this: ThreadbearWorld) 
 
 Then('Settings says Quiet inbox is on', async function (this: ThreadbearWorld) {
   await this.until('Quiet inbox on', (d) => shown(d)?.quietInbox === true);
+});
+
+Then('Settings says pull requests a thread opens are fixed', async function (this: ThreadbearWorld) {
+  await this.until('PR auto-fix on', (d) => shown(d)?.prAutoFix === true);
+});
+
+Then("Settings says pull requests a thread opens aren't fixed", async function (this: ThreadbearWorld) {
+  await this.until('PR auto-fix off', (d) => shown(d)?.prAutoFix === false);
 });
 
 Then('Settings lists the private folder {string}', async function (this: ThreadbearWorld, folder: string) {

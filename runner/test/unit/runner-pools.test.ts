@@ -1424,6 +1424,38 @@ function storeHarness() {
   return { h, store, fake, blocked: (id: string) => store.usageFor(fake.get(id)!)?.blocked };
 }
 
+test('Claude individual spend limit with a full week retries after the unknown wait', async () => {
+  const { h, store, fake } = storeHarness();
+  const id = 'claude-3';
+  const week = { kind: 'weekly' as const, title: 'Weekly', remainingPercent: 100, resetsAt: new Date(START + 7 * 86400000).toISOString() };
+  store.record(id, { windows: [week] });
+  const { thread } = h.runner.create({ text: 'x', accountId: id });
+  const session = h.adapter.last;
+  session.init();
+  session.result('failed', undefined, "You've hit your individual spend limit", { errorKind: 'usageLimit' });
+  await tick();
+  assert.equal(store.blockedUntil(id), START + 30 * MIN);
+  assert.equal(h.runner.get(thread.id).waitingForRoom?.until, new Date(START + 31 * MIN).toISOString());
+  assert.equal(store.usageFor(fake.get(id)!)?.notice, 'Individual spend limit reached');
+  h.clock.advance(32 * MIN);
+  await tick();
+  assert.equal(store.usageFor(fake.get(id)!)?.notice, undefined);
+  assert.equal(h.adapter.last.sent.at(-1)?.text, CARRY_ON_BACK);
+  // Refused again on that try: the next wait is an hour, not another half.
+  const again = h.clock.now();
+  h.adapter.last.result('failed', undefined, "You've hit your individual spend limit", { errorKind: 'usageLimit' });
+  await tick();
+  assert.equal(store.blockedUntil(id), again + 60 * MIN);
+  assert.equal(h.runner.get(thread.id).waitingForRoom?.until, new Date(again + 61 * MIN).toISOString());
+  // A reset the refusal names stands, even 30 minutes after a longer wait.
+  h.clock.advance(62 * MIN);
+  await tick();
+  const named = h.clock.now();
+  h.adapter.last.result('failed', undefined, "You've hit your individual spend limit. Your limit resets in 30 minutes.", { errorKind: 'usageLimit' });
+  await tick();
+  assert.equal(store.blockedUntil(id), named + 30 * MIN);
+});
+
 // F1 in spec/notes/login-pools.md: a rejection with no window stored a block
 // with no end, markRanDry skipped a login already blocked, and a reading
 // while it was dry wiped the end it had. A Claude login is never rechecked,

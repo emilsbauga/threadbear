@@ -366,7 +366,7 @@ export function modelChoices(rows: ModelInfo[]): ModelChoice[] {
 
 // What an agent is told when its permission request closes without an
 // answer from anyone. In its result, so it reads it at the call it made.
-export function cardClosedMessage(why: string | undefined): string {
+function cardClosedMessage(why: string | undefined): string {
   return `Threadbear closed this permission request before anyone answered it${why ? ` (${why.replace(/\.$/, '')})` : ''}. The user did not decline it, so don't tell them they did. The tool didn't run.`;
 }
 
@@ -497,7 +497,7 @@ export function sendsOut(toolName: string): boolean {
 const OUTSIDE_FREE_TB = new Set(['end_turn', 'list_threads', 'read_thread', 'list_accounts', 'list_schedules', 'list_projects', 'read_project', 'list_tasks', 'unpin', 'ask_secret', 'add_button', 'remember', 'propose_rule'].map((n) => `mcp__threadbear__${n}`));
 export const OUTSIDE_TB_REASON = 'This thread read something from outside (an email), so anything it says to other threads, or changes for them, needs your OK until you write here.';
 // What asks the user while a thread is held back by outside content.
-export function outsideAsks(toolName: string): boolean {
+function outsideAsks(toolName: string): boolean {
   if (toolName.startsWith('mcp__threadbear__')) return !OUTSIDE_FREE_TB.has(toolName);
   return sendsOut(toolName);
 }
@@ -533,7 +533,7 @@ type WaitingCard = { toolUseId: string; queued: QueuedCall[]; grants: Map<string
 // CLI words a hook's refusal as "PreToolUse:Write hook error: ...", and an
 // agent told only "denied" passed it on as a permission hook having
 // blocked it (8 Nov 2026), so this says whose decision it was.
-export const QUEUED_DENIED = 'The user said no to this call on its permission card. It is their decision, not an error or a hook failing, so don\'t retry it: ask them how to proceed.';
+const QUEUED_DENIED = 'The user said no to this call on its permission card. It is their decision, not an error or a hook failing, so don\'t retry it: ask them how to proceed.';
 
 class ClaudeSession implements AgentSession {
   private opts: StartSessionOptions;
@@ -1451,7 +1451,10 @@ class ClaudeSession implements AgentSession {
         input: card.input,
         wholeInput: input,
         canAlwaysAllow: offerAlways,
-        ...(outsideSend ? { noReview: true as const } : {}),
+        // Full access (with no hold) lets everything through but a plan and
+        // the tools that always ask, so picking it answers the rest.
+        ...(name !== 'ExitPlanMode' && !this.deps.alwaysAsk?.has(name) ? { fullAllows: true } : {}),
+        ...(outsideSend ? { noReview: true as const, outsideHold: true as const } : {}),
         signal: o.signal,
         ...(waiting?.queued.length ? { queued: waiting.queued } : {}),
       });
@@ -1714,7 +1717,7 @@ export function commandScope(description: string | undefined): { text?: string; 
 // to Mike, a rule or a hook that asks. Not the mode itself, which every card
 // in Ask before edits would say. David, 8 Nov 2026: a deploy's card gave no
 // reason, and he couldn't tell what the check had balked at.
-export function askReason(reason: string | undefined, type: string | undefined): string | undefined {
+function askReason(reason: string | undefined, type: string | undefined): string | undefined {
   const text = typeof reason === 'string' ? reason.trim().slice(0, 1000) : '';
   if (!text || type === 'mode') return undefined;
   return type === 'classifier' ? `Auto mode's safety check couldn't clear this: ${text}` : text;
@@ -1723,7 +1726,7 @@ export function askReason(reason: string | undefined, type: string | undefined):
 // A skill or command whose frontmatter says `disable-model-invocation:
 // true`: the agent can't run it, so it works only at the start of a
 // message, not named partway through one (claude -p, 9 Nov 2026).
-export function userOnlyFile(file: string): boolean {
+function userOnlyFile(file: string): boolean {
   try {
     const yaml = frontmatter(fs.readFileSync(file, 'utf8'));
     return yaml !== undefined && /^disable-model-invocation[ \t]*:[ \t]*["']?true["']?[ \t]*(#.*)?$/m.test(yaml);
@@ -1734,7 +1737,7 @@ export function userOnlyFile(file: string): boolean {
 
 // A user or project command's file: its skill, else its command (a ":"
 // in the name is a folder, as the CLI reads them).
-export function commandFile(name: string, base: string): string | undefined {
+function commandFile(name: string, base: string): string | undefined {
   const tries = [path.join(base, 'skills', name, 'SKILL.md'), path.join(base, 'commands', ...name.split(':')) + '.md'];
   return tries.find((f) => fs.existsSync(f));
 }

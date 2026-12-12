@@ -8,7 +8,7 @@ import type { Account, Pool, Provider, UsageWindow } from './protocol.ts';
 import { PROVIDERS } from './protocol.ts';
 import { providerName } from './providers.ts';
 import { ACP_AGENTS, ACP_PROVIDERS } from './adapters/acp/agents.ts';
-import { accountRoom, MIN_ROOM_PERCENT, resetTime } from './usage.ts';
+import { accountRoom, MIN_ROOM_PERCENT, resetTime, spendLimited } from './usage.ts';
 
 // How long a wait lasts when no login in the pool says when it's back, and
 // how long a login that hit its limit counts as blocked with no reset time.
@@ -163,7 +163,7 @@ function expand(p: string, home: string): string {
 
 // A login no turn can start on whatever its room: at its limit, signed
 // out (a turn on it would only fail: sign-in-state.ts), or its plan ended.
-export function loginOut(account: Account): boolean {
+function loginOut(account: Account): boolean {
   return !!account.usage?.blocked || !!account.signedOut || !!account.planEnded;
 }
 
@@ -396,6 +396,25 @@ export function parseResetIn(message: string): number | undefined {
   return undefined;
 }
 
+export function isClaudeSpendLimit(account: Account, message: string): boolean {
+  return account.provider === 'claude' && /\bindividual spend limit\b/i.test(message);
+}
+
+// How long a login refused for its spend limit, with no reset named, waits
+// before its next try: UNKNOWN_WAIT_MS, doubling each time the try straight
+// after a wait is refused again, up to SPEND_LIMIT_MAX_WAIT_MS. The cap can
+// last days, and a thread pinned to the login would otherwise send a turn
+// (and a note) every half hour for all of them. `last` is the wait before:
+// one still running stands (several threads on the login hear the same
+// refusal), and one that ended over UNKNOWN_WAIT_MS ago is forgotten.
+export const SPEND_LIMIT_MAX_WAIT_MS = 6 * 60 * 60_000;
+export type SpendLimitWait = { wait: number; until: number };
+export function nextSpendLimitWait(last: SpendLimitWait | undefined, now: number): SpendLimitWait {
+  if (last && last.until > now) return last;
+  const wait = last && now - last.until <= UNKNOWN_WAIT_MS ? Math.min(last.wait * 2, SPEND_LIMIT_MAX_WAIT_MS) : UNKNOWN_WAIT_MS;
+  return { wait, until: now + wait };
+}
+
 // When a login that just hit its limit counts as blocked until: an exhausted
 // main window resetting, else a relative reset duration named in the error
 // message (clamped to [1m, 7d]), else the tightest window resetting, else
@@ -407,6 +426,7 @@ export function blockedUntil(a: Account, now: number, message = ''): number {
   if (out.length && t > now) return t;
   const resetIn = message ? parseResetIn(message) : undefined;
   if (resetIn !== undefined) return now + resetIn;
+  if (isClaudeSpendLimit(a, message)) return now + UNKNOWN_WAIT_MS;
   return t > now ? t : now + UNKNOWN_WAIT_MS;
 }
 
@@ -429,7 +449,8 @@ export function roomWord(a: Account, now: number): string {
   if (a.planEnded) return 'plan ended';
   if (a.signedOut) return 'signed out';
   if (!loginOk(a)) {
-    const at = backAt(a, now);
+    // Under a spend limit a window with room left doesn't say when it's back.
+    const at = spendLimited(a.usage) && !mainWindows(a).some((w) => w.remainingPercent < MIN_ROOM_PERCENT) ? undefined : backAt(a, now);
     const room = accountRoom(a);
     const head = a.usage?.blocked || room === undefined ? 'out' : `${Math.round(room)}%, resting`;
     return at ? `${head} until ${resetTime(new Date(at).toISOString(), now)}` : head;

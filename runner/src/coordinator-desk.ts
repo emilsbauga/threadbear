@@ -131,7 +131,7 @@ const recordSchema = z.object({
 }).passthrough();
 
 export type Coordinator = z.infer<typeof recordSchema>;
-export type LegacyTask = Coordinator['tasks'][number];
+type LegacyTask = Coordinator['tasks'][number];
 type BackingTask = LegacyTask | CoordinatorLoop;
 
 export function defaultTaskDetails(): TaskDetails {

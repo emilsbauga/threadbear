@@ -55,7 +55,7 @@ export const RULE_TOPICS = 'global/rules';
 export const RULE_TOPICS_FOLDER = 'rule-topics';
 export const VAULT_RULES_FILE = 'vault-rules.json';
 export const VAULT_RULES_KEPT = 'vault-rules-kept';
-export const VAULT_RULES_TICK_MS = 60_000;
+const VAULT_RULES_TICK_MS = 60_000;
 // A rule topic's file name, as the vault's path rule takes it: one approved
 // before 1 Dec 2026 may have capitals or dots (new ones are lowercase slugs,
 // memory-vault.ts RULE_TOPIC_SLUG).
@@ -197,7 +197,7 @@ export function nativeRules(provider: string, o: NativeRulesOpts, rules: string 
  * (renderFullRules), if that text is exactly the full rules for this vault's
  * RULES.md and those topics; else undefined.
  */
-export function parseFullRules(text: string, rules: string): RuleTopic[] | undefined {
+function parseFullRules(text: string, rules: string): RuleTopic[] | undefined {
   const core = renderRules(RULES_PATH, rules);
   if (text === core) return [];
   const head = `${core.trimEnd()}\n\n`;
@@ -236,7 +236,7 @@ export function inlinesRuleTopics(provider: string): boolean {
 export type RuleTopic = { title: string; body: string };
 
 /** Every approved rule topic in a vault, verified (healed), by name: where no VaultRules here can say. */
-export function vaultRuleTopics(vault: Pick<MemoryVault, 'dir' | 'heal'>): RuleTopic[] {
+function vaultRuleTopics(vault: Pick<MemoryVault, 'dir' | 'heal'>): RuleTopic[] {
   const out: RuleTopic[] = [];
   for (const name of topicNames(path.join(vault.dir, ...RULE_TOPICS.split('/'))).sort()) {
     const body = vault.heal(`${RULE_TOPICS}/${name}`);

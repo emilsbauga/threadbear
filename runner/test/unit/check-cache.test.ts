@@ -105,6 +105,9 @@ test("a step's key changes with what it reads, its command, the check and Node, 
   // Installs and end-to-end runs are never skipped.
   assert.equal(stepKey(tree, 'runner packages', ['npm', 'ci']), '');
   assert.equal(stepKey(tree, 'runner e2e', ['node']), '');
+  // Nor the raised lint counts: the same files pass against one main and
+  // fail against another, and main's copy of the file is no part of the tree.
+  assert.equal(stepKey(tree, 'lint suppressions', ['node', 'scripts/check-suppressions.mjs']), '');
 });
 
 test("a test file's key follows its imports and the files it names, and the test helpers change them all", () => {

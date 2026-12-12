@@ -59,7 +59,8 @@ test('a Desk client finishing early cannot release locks while its GUI workload 
   const bin = path.join(h.home, '.local/bin');
   const appPid = path.join(h.home, 'app.pid');
   fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(path.join(bin, 'desk'), '#!/bin/bash\nbash -c "$1" >"$HOME/desk.log" 2>&1 </dev/null &\nfor i in {1..100}; do [ ! -f "$HOME/app.pid" ] || exit 0; sleep .02; done\nexit 1\n', { mode: 0o755 });
+  // Wait up to 60s for the workload to write its pidfile; 2s flaked under load.
+  fs.writeFileSync(path.join(bin, 'desk'), '#!/bin/bash\nbash -c "$1" >"$HOME/desk.log" 2>&1 </dev/null &\nfor i in {1..3000}; do [ ! -f "$HOME/app.pid" ] || exit 0; sleep .02; done\nexit 1\n', { mode: 0o755 });
   const first = h.run(['sh', '-c', 'trap "" TERM; echo $$ > "$1"; while :; do sleep 1; done', 'sh', appPid], {}, path.join(h.home, 'desk.pid'));
   await until(() => fs.existsSync(appPid), 'GUI workload did not start');
   const pid = Number(fs.readFileSync(appPid, 'utf8'));

@@ -62,8 +62,8 @@ export type IndexRow = {
 // cloud token is for (even when healthy, so Relay.logins resolves that Mac
 // login and its models). `token`: its login has no cloud token ('none') or a
 // refused one ('dead'), so the thread shows the token card.
-export type BoxView = { state: string; waiting?: true; unreachable?: true; unsure?: true; service?: string; token?: 'none' | 'dead'; login?: string };
-export type RemoteRunner = { id: string; name: string; icon?: string; online: boolean; lastSeenAt: string; followProblem?: string; box?: BoxView };
+type BoxView = { state: string; waiting?: true; unreachable?: true; unsure?: true; service?: string; token?: 'none' | 'dead'; login?: string };
+type RemoteRunner = { id: string; name: string; icon?: string; online: boolean; lastSeenAt: string; followProblem?: string; box?: BoxView };
 // A virtual runner, for Runs on's entries after the machines (API 94, the
 // virtualRunners experiment, the main Mac's key only).
 export type VirtualRunner = { id: string; name: string; provider: string };
@@ -103,7 +103,7 @@ const ONLINE_MS = 3 * 60_000;
  * (convex/lib.ts boxStateReachable, the same rule): a message for it starts
  * or wakes a box, so its runner not heartbeating isn't it being offline.
  */
-export function boxReachable(state: unknown): boolean {
+function boxReachable(state: unknown): boolean {
   return typeof state === 'string' && state !== 'destroying' && state !== 'expired';
 }
 // The other runners' threads are watched only while a Mac app is

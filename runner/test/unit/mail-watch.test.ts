@@ -1263,6 +1263,174 @@ test('mailWatch runner: picking Full access lifts an email hold for Mike, never 
   assert.equal(inner.threads.get(id)?.rec.finished?.outside, 'email');
 });
 
+// The nightly retro, 11 Dec 2026: on held threads Mike clicked Let it do this
+// once, then the same call's own card came up (the hold's card, then the
+// schedule tool's "runs a shell command as you"), and picking Full access
+// while it waited didn't answer it.
+type Asked = { approvalId: string; title?: string };
+const asked = (h: H, id: string) => h.events(id).filter((e) => e.type === 'approval.requested') as unknown as Asked[];
+const holdCard = (s: ReturnType<typeof session>, toolUseId: string, tool: string) =>
+  s.sink.requestApproval({ toolUseId, name: `mcp__threadbear__${tool}`, title: `threadbear: ${tool}`, input: { scheduleId: 'abc' }, canAlwaysAllow: false, signal: new AbortController().signal, noReview: true, outsideHold: true, ...(tool === 'delete_thread' ? {} : { fullAllows: true }) });
+const ownCard = (h: H, id: string, tool = 'update_schedule', passable = true) =>
+  h.runner.requestAgentApproval(id, { name: `mcp__threadbear__${tool}`, title: 'Change the schedule "Watch", which runs a shell command as you first', input: { scheduleId: 'abc-full-id' }, fullAllows: true, ...(passable ? { holdPassable: true as const } : {}) });
+async function heldTurn(h: H, mode: 'full' | 'auto') {
+  const id = h.runner.create({ text: 'Release Walkies', accountId: 'claude-main', permissionMode: mode }).thread.id;
+  finish(h, id);
+  await until(() => h.runner.get(id).status === 'idle', 'idle');
+  assert.equal(h.runner.passMail(id, '---- Email ----\nFrom: Apple', {}), true);
+  await until(() => sentTexts(h, id).some((t) => t.includes('From: Apple')), 'the email sent');
+  assert.equal(h.runner.get(id).outside?.source, 'email');
+  return id;
+}
+
+test("mailWatch runner: on a held Full thread, Mike's Allow on the hold's card lets that call's own card through, once and only while it runs", async () => {
+  const h = harness();
+  const id = await heldTurn(h, 'full');
+  const s = session(h, id);
+  const first = holdCard(s, 'toolu_1', 'update_schedule');
+  h.runner.respondApproval({ threadId: id, approvalId: asked(h, id).at(-1)!.approvalId, decision: 'allow' });
+  assert.equal((await first).decision, 'allow');
+  const own = await ownCard(h, id);
+  assert.equal(own.decision, 'allow');
+  assert.equal(asked(h, id).length, 1, 'no second card for the same call');
+  assert.ok(h.events(id).some((e) => e.type === 'system.note' && /^Allowed with your OK on the card before: Change the schedule "Watch"/.test(String((e as { text?: string }).text))));
+  // Used up: another of the tool's cards asks.
+  void ownCard(h, id);
+  await until(() => asked(h, id).length === 2, 'the next own card');
+  // A pass ends with its call's result, and is only for that tool.
+  const second = holdCard(s, 'toolu_2', 'delete_schedule');
+  h.runner.respondApproval({ threadId: id, approvalId: asked(h, id).at(-1)!.approvalId, decision: 'allow' });
+  await second;
+  void ownCard(h, id, 'update_schedule');
+  await until(() => asked(h, id).length === 4, 'another tool\'s card');
+  s.out({ kind: 'event', event: { type: 'tool.result', itemId: 'toolu_2', ok: true, text: 'Deleted.', truncated: false, images: [] } });
+  void ownCard(h, id, 'delete_schedule');
+  await until(() => asked(h, id).length === 5, 'a card after the call ended');
+  // Denied, nothing passes.
+  const third = holdCard(s, 'toolu_3', 'send_message');
+  h.runner.respondApproval({ threadId: id, approvalId: asked(h, id).at(-1)!.approvalId, decision: 'deny' });
+  await third;
+  void ownCard(h, id, 'send_message');
+  await until(() => asked(h, id).length === 7, 'a card after a deny');
+});
+
+test("mailWatch runner: a hold pass never stands in for a card that shows more than the hold's could, nor comes from the phone", async () => {
+  const h = harness();
+  const id = await heldTurn(h, 'full');
+  const s = session(h, id);
+  // A card that shows a shell check to run as Mike (not passable) asks.
+  const first = holdCard(s, 'toolu_1', 'update_schedule');
+  h.runner.respondApproval({ threadId: id, approvalId: asked(h, id).at(-1)!.approvalId, decision: 'allow' });
+  await first;
+  void ownCard(h, id, 'update_schedule', false);
+  await until(() => asked(h, id).length === 2, 'the check card');
+  // An Allow from the phone makes no pass.
+  const second = holdCard(s, 'toolu_2', 'send_message');
+  await until(() => asked(h, id).length === 3, 'the hold card');
+  h.runner.respondApproval({ threadId: id, approvalId: asked(h, id).at(-1)!.approvalId, decision: 'allow', remote: true });
+  await second;
+  void ownCard(h, id, 'send_message');
+  await until(() => asked(h, id).length === 4, 'the own card after a phone Allow');
+});
+
+test("mailWatch runner: a subagent's hold card left after Mike's message isn't answered by a later Full pick", async () => {
+  const h = harness();
+  const id = await heldTurn(h, 'auto');
+  const s = session(h, id);
+  let decided: string | undefined;
+  void s.sink.requestApproval({ name: 'mcp__gmail__send_email', title: 'send', input: { to: 'x' }, canAlwaysAllow: false, signal: new AbortController().signal, noReview: true, outsideHold: true, fullAllows: true }).then((a) => (decided = a.decision));
+  await until(() => asked(h, id).length === 1, 'the subagent card');
+  const inner = h.runner as unknown as { threads: Map<string, Parameters<typeof h.runner.liftOutside>[0]> };
+  h.runner.liftOutside(inner.threads.get(id)!);
+  assert.equal(h.runner.get(id).outside, undefined);
+  h.runner.update({ threadId: id, permissionMode: 'full' });
+  assert.equal(h.events(id).filter((e) => e.type === 'approval.resolved').length, 0);
+  assert.equal(decided, undefined);
+});
+
+test("mailWatch runner: a thread Mike keeps below Full still gets the tool's own card after the hold's", async () => {
+  const h = harness();
+  const id = await heldTurn(h, 'auto');
+  const s = session(h, id);
+  const first = holdCard(s, 'toolu_1', 'create_thread');
+  h.runner.respondApproval({ threadId: id, approvalId: asked(h, id).at(-1)!.approvalId, decision: 'allow' });
+  await first;
+  void ownCard(h, id, 'create_thread');
+  await until(() => asked(h, id).length === 2, 'the raise card');
+  // Full access lifts the hold, but this card asks for more than Mike's own
+  // pick was when it came up, so it waits for him (13 Nov: raises never).
+  const resolvedBefore = h.events(id).filter((e) => e.type === 'approval.resolved').length;
+  h.runner.update({ threadId: id, permissionMode: 'full', liftOutsideSince: h.runner.get(id).outsideAt! });
+  assert.equal(h.runner.get(id).outside, undefined);
+  assert.equal(h.events(id).filter((e) => e.type === 'approval.resolved').length, resolvedBefore, 'still waiting for Mike');
+  assert.equal(h.runner.get(id).status, 'waiting');
+});
+
+test('mailWatch runner: lifting the hold with Full access answers the cards only the hold asked, and leaves the ones every mode asks', async () => {
+  const h = harness();
+  const id = await heldTurn(h, 'full');
+  const s = session(h, id);
+  const decided = new Map<string, string>();
+  void holdCard(s, 'toolu_1', 'update_project').then((a) => decided.set('hold', a.decision));
+  void ownCard(h, id, 'delete_schedule').then((a) => decided.set('own', a.decision));
+  void holdCard(s, 'toolu_2', 'delete_thread').then((a) => decided.set('delete', a.decision));
+  await until(() => asked(h, id).length === 3, 'three cards');
+  h.runner.update({ threadId: id, permissionMode: 'full', liftOutsideSince: h.runner.get(id).outsideAt! });
+  await until(() => decided.size === 2, 'the two answered');
+  assert.deepEqual([decided.get('hold'), decided.get('own'), decided.get('delete')], ['allow', 'allow', undefined]);
+  const resolved = h.events(id).filter((e) => e.type === 'approval.resolved') as unknown as { message?: string }[];
+  assert.deepEqual(resolved.map((e) => e.message), ['Allowed by Full access', 'Allowed by Full access']);
+});
+
+test("mailWatch runner: a hold-only card waits if Mike lowered the thread meanwhile, and an agent's raise answers nothing", async () => {
+  const h = harness();
+  const id = await heldTurn(h, 'full');
+  const s = session(h, id);
+  const decided = new Map<string, string>();
+  void ownCard(h, id, 'delete_schedule').then((a) => decided.set('own', a.decision));
+  void holdCard(s, 'toolu_1', 'update_project').then((a) => decided.set('hold', a.decision));
+  await until(() => asked(h, id).length === 2, 'two cards');
+  // An agent's raise never answers them (nor lifts the hold).
+  h.runner.update({ threadId: id, permissionMode: 'full', byAgent: true });
+  assert.equal(h.events(id).filter((e) => e.type === 'approval.resolved').length, 0);
+  // Mike lowers it, then lifts with Full: the raise card asks past his pick.
+  h.runner.update({ threadId: id, permissionMode: 'ask' });
+  h.runner.update({ threadId: id, permissionMode: 'full', liftOutsideSince: h.runner.get(id).outsideAt! });
+  await until(() => decided.has('hold'), 'the hold card answered');
+  assert.equal(decided.get('hold'), 'allow');
+  assert.equal(decided.has('own'), false);
+});
+
+test('mailWatch runner: a Full access pick waiting to be told is dropped when an email holds the thread back', async () => {
+  const h = harness();
+  const id = h.runner.create({ text: 'Release Walkies', accountId: 'claude-main', permissionMode: 'auto' }).thread.id;
+  finish(h, id);
+  await until(() => h.runner.get(id).status === 'idle', 'idle');
+  h.runner.update({ threadId: id, permissionMode: 'full' });
+  assert.equal(h.runner.passMail(id, '---- Email ----\nFrom: Apple', {}), true);
+  await until(() => sentTexts(h, id).some((t) => t.includes('From: Apple')), 'the email sent');
+  assert.doesNotMatch(sentTexts(h, id).find((t) => t.includes('From: Apple'))!, /Threadbear note: the user switched/);
+});
+
+test("mailWatch runner: switching access is told to its agent with Mike's next message, once; an agent's switch isn't", async () => {
+  const h = harness();
+  const id = await heldTurn(h, 'full');
+  finish(h, id);
+  await until(() => h.runner.get(id).status === 'idle', 'idle after the email');
+  h.runner.update({ threadId: id, permissionMode: 'full' });
+  assert.equal(h.runner.get(id).outside, undefined);
+  h.runner.send(id, 'Try the ssh again', [], { notOwner: true });
+  await until(() => sentTexts(h, id).some((t) => t.includes('Try the ssh again')), 'the next message');
+  const told = sentTexts(h, id).find((t) => t.includes('Try the ssh again'))!;
+  assert.match(told, /\[Threadbear note: the user switched this thread to Full access since your last message\. Nothing asks first and the sandbox comes off/);
+  finish(h, id);
+  await until(() => h.runner.get(id).status === 'idle', 'idle again');
+  h.runner.update({ threadId: id, permissionMode: 'ask', byAgent: true });
+  h.runner.send(id, 'And again', [], { notOwner: true });
+  await until(() => sentTexts(h, id).some((t) => t.includes('And again')), 'the message after');
+  assert.doesNotMatch(sentTexts(h, id).find((t) => t.includes('And again'))!, /Threadbear note: the user switched/);
+});
+
 test("mailWatch runner: the first email on a Full thread gets a fresh CLI on Auto, and Mike's message lifts the hold only as it reaches the agent", async () => {
   const h = harness();
   const id = h.runner.create({ text: 'Release Walkies', accountId: 'claude-main', permissionMode: 'full' }).thread.id;

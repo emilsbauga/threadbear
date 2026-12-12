@@ -1165,6 +1165,10 @@ export const appSchema = defineSchema({
     effort: v.optional(v.string()),
     permissionMode: v.optional(v.string()),
     why: v.optional(v.string()),
+    // What holds the asking thread back, if outside content does (relay.ts
+    // requestFields): the thread started for it starts held back too.
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- Said by the asking runner as it files, or not at all, and the same in every state.
+    outside: v.optional(v.string()),
     createdAt: v.number(),
     // claimed: the main Mac's runner is starting it (so a retry can't start
     // a second); closed: the asking runner gave up on it (its card expired,

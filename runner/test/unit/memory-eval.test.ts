@@ -23,8 +23,11 @@ function row(key: string, passed: boolean, error?: string): Row {
 
 test('the isolation and write-gate checks pass on the real vault', () => {
   const rows = contractRows(tmpDir('memory-eval-'));
-  assert.equal(rows.length, 6);
+  assert.equal(rows.length, 8);
   for (const r of rows) assert.ok(r.passed, `${r.key}: ${r.why}`);
+  // The long-index cases: the newest entry whole, an old one at least by name.
+  const inBrief = rows.filter((r) => r.caseId.endsWith('_in_brief'));
+  assert.deepEqual(inBrief.map((r) => [r.details.whole, r.details.named]), [[true, false], [false, true]]);
 });
 
 test('a first run is a full one with the no-vault baseline', () => {

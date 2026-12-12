@@ -12,7 +12,7 @@
 import { providerName } from './providers.ts';
 import type { Provider } from './protocol.ts';
 
-export type SlashCommandSource = 'cli' | 'skill' | 'threadbear';
+type SlashCommandSource = 'cli' | 'skill' | 'threadbear';
 
 // What the composer's picker lists.
 export type SlashCommand = {
@@ -92,7 +92,7 @@ const CODEX_COMMANDS: SlashCommand[] = [
 ];
 
 // Threadbear's own, on both providers: settings the app also changes.
-export const THREADBEAR_COMMANDS: SlashCommand[] = [
+const THREADBEAR_COMMANDS: SlashCommand[] = [
   { name: 'model', description: 'Switch this thread\'s model', argumentHint: '[model]', source: 'threadbear' },
   { name: 'effort', description: 'Set this thread\'s effort level', argumentHint: '[low|medium|high|xhigh|max]', source: 'threadbear' },
 ];

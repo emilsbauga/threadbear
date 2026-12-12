@@ -277,7 +277,10 @@ or not (`{ review }`). `phone:command` carries the result, as JSON text
 for the phone to parse (a draft's notes are keyed by option id, which
 Convex can't take as an object key). The runner must
 be online to read or answer a review. Responses use `reviews.respond`,
-including its revision checks and idempotent retry behavior.
+including its revision checks and idempotent retry behavior. An answer is
+the user's writing in that thread (it lifts outside content's hold there),
+so `reviews.respond` is refused to a thread's key at any access, for a
+review on this runner or another.
 
 What the phone gets of a review has no paths in it: each shot's still is
 named by an opaque `src` (`review:<reviewId>:<sha256 of its path>`), and the

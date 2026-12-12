@@ -12,7 +12,7 @@ import os from 'node:os';
 
 const MAGIC = Buffer.from('TBMOVE1\n', 'utf8');
 // A runner key's upload is at most 10 MB; a chunk leaves room.
-export const CHUNK_BYTES = 9 * 1024 * 1024;
+const CHUNK_BYTES = 9 * 1024 * 1024;
 // What a move may carry, sealed (convex/moves.ts MAX_MOVE_CHUNKS of them).
 export const MAX_SEALED_BYTES = 100 * 1024 * 1024;
 // Unpacked, at most this: a gzip that grows past it is refused.

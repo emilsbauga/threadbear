@@ -114,8 +114,11 @@ export function treeOf(root) {
 // A check host's copy has the list of what the checkout changes from main
 // beside its files (scripts/check-remote.sh): which steps run, not what
 // any of them reads, and different for the same files in a group's check.
+// And, when the checkout changes eslint-suppressions.json, main's copy of
+// it: only the "lint suppressions" step reads that, and it's never skipped.
 function withoutCheckFiles(tree) {
   tree.delete('.check-changed');
+  tree.delete('.check-suppressions-base');
   return tree;
 }
 
@@ -170,8 +173,11 @@ const STEPS = [
   [/^iphone /, under('ios/', 'shared/')],
 ];
 // Never skipped: installs aren't checks, and the end-to-end tests are asked
-// for to be run.
-const NEVER = /( packages| e2e)$/;
+// for to be run. Nor "lint suppressions" (scripts/check-suppressions.mjs):
+// its answer depends on main's copy of eslint-suppressions.json as well,
+// which isn't a file of the checkout, so the same files can pass against one
+// main and fail against another. It costs nothing when no count rose.
+const NEVER = /( packages| e2e)$|^lint suppressions$/;
 // Where the checks run: a record from one system never vouches for another
 // (a test that skips itself on Linux passes there).
 const PLATFORM = `platform ${process.platform} ${process.arch}`;

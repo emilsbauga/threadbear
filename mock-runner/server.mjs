@@ -395,7 +395,7 @@ const devicesRefusal = () => {
 
 let mockInstructions = { text: '' };
 const settings = {
-  defaultCwd: defaults.cwd, idleMinutes: 30, maxLiveCLIs: 6, followMain: true, bulletReplies: true, oneReply: true, labReview: true, labReviewers: [{ provider: 'codex', model: 'gpt-6.1-sol' }, { provider: 'claude', effort: 'xhigh' }], labPanel: [], labPanelLines: 150, keepAwake: true, fullSync: false, spareWeek: true, quietInbox: false,
+  defaultCwd: defaults.cwd, idleMinutes: 30, maxLiveCLIs: 6, followMain: true, bulletReplies: true, oneReply: true, labReview: true, labReviewers: [{ provider: 'codex', model: 'gpt-6.1-sol' }, { provider: 'claude', effort: 'xhigh' }], labPanel: [], labPanelLines: 150, keepAwake: true, fullSync: false, spareWeek: true, quietInbox: false, prAutoFix: true,
   models: {
     pool: 'claude',
     privateFolders: ['~/dev/clients/acme'],
@@ -567,6 +567,8 @@ function mockExperiments() {
     ...(process.env.TB_MOCK_COORDINATORS ? ['coordinators'] : []),
     // Agent Archive in the sidebar's search, with TB_MOCK_ARCHIVE (ARCHIVE_SESSIONS).
     ...(process.env.TB_MOCK_ARCHIVE ? ['archive'] : []),
+    // Describing a thread to the librarian in Open Anything, with TB_MOCK_ASK (ASK_ANSWERS).
+    ...(process.env.TB_MOCK_ASK ? ['askBox'] : []),
   ];
 }
 
@@ -673,6 +675,44 @@ async function archiveRequest(method, p) {
     },
     items: session.items.map(([sequence, role, text]) => ({ sequence, role, text })),
   };
+}
+
+// TB_MOCK_ASK: the askBox experiment (docs/protocol/threads.md, "Asking for a
+// thread"). No model here, so the librarian's answers are canned, by a word
+// in what was typed: the first of these whose word it has. The upload one's
+// first hit is sure, with a hit for a thread the app hasn't got (left out
+// there) and a maybe after it; the poster is a maybe alone; "offline" fails
+// as a model that didn't answer does; anything else finds nothing.
+// TB_MOCK_ASK_MS slows every answer, for the Looking row. `mock.asked` says
+// how often it was warmed and what it was asked, with the experiment off
+// too, where an app that asks at all is the bug.
+const ASK_ANSWERS = [
+  {
+    words: ['upload', 'crash'],
+    hits: [
+      { threadId: 'demo_upload_resume', sure: true, brief: 'Uploads pick up from the last finished chunk. Waiting on you to try a forced quit.' },
+      { threadId: 'th_on_another_runner', sure: false, brief: 'Not one of the app\'s threads.' },
+      { threadId: 'demo_release_notes', sure: false, brief: 'The 0.4 notes are drafted, with uploads resuming at the top.' },
+    ],
+  },
+  {
+    words: ['poster', 'flyer'],
+    hits: [{ threadId: 'demo_codex_poster', sure: false, brief: 'Stopped at the usage limit before the poster was drawn.' }],
+  },
+];
+const asked = { warms: 0, texts: [] };
+
+async function askRequest(method, p) {
+  if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+  const text = String(p.text ?? '').slice(0, 500).toLowerCase();
+  if (method === 'ask.warm') asked.warms += 1;
+  else asked.texts.push(text);
+  if (!process.env.TB_MOCK_ASK) return method === 'ask.warm' ? { off: 'experiment' } : { hits: [], off: 'experiment' };
+  if (method === 'ask.warm') return {};
+  await sleep(Number(process.env.TB_MOCK_ASK_MS ?? 150));
+  if (text.includes('offline')) throw rpcError(-32000, "The librarian's model didn't answer in 20 seconds.");
+  const answer = ASK_ANSWERS.find((a) => a.words.some((w) => text.includes(w)));
+  return { hits: answer ? answer.hits.slice(0, 3) : [] };
 }
 
 // TB_MOCK_RECIPES: seeds sample recipes in every state (and their demo runs)
@@ -1235,7 +1275,7 @@ async function dispatch(client, method, p) {
     case 'usage.stats': {
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
       const days = p.days ?? 8;
-      if (!Number.isInteger(days) || days < 1 || days > 14) throw rpcError(-32602, 'days must be a whole number from 1 to 14');
+      if (!Number.isInteger(days) || days < 1 || days > 92) throw rpcError(-32602, 'days must be a whole number from 1 to 92');
       return mockUsageStats(days);
     }
     // The Usage panel's refresh (docs/protocol/settings.md): a moment's wait
@@ -1246,7 +1286,7 @@ async function dispatch(client, method, p) {
     case 'usage.refresh': {
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
       const days = p.days ?? 8;
-      if (!Number.isInteger(days) || days < 1 || days > 14) throw rpcError(-32602, 'days must be a whole number from 1 to 14');
+      if (!Number.isInteger(days) || days < 1 || days > 92) throw rpcError(-32602, 'days must be a whole number from 1 to 92');
       if (!p.force) await new Promise((r) => setTimeout(r, 20_000));
       if (p.force) {
         await new Promise((r) => setTimeout(r, 1200));
@@ -2404,6 +2444,10 @@ async function dispatch(client, method, p) {
     case 'archive.search':
     case 'archive.read':
       return archiveRequest(method, p);
+    // Describing a thread to the librarian in Open Anything, with TB_MOCK_ASK.
+    case 'ask.warm':
+    case 'ask.threads':
+      return askRequest(method, p);
     case 'connectors.status':
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
       if (p.refresh) connectors = { ...connectors, checkedAt: iso() };
@@ -2518,6 +2562,7 @@ async function dispatch(client, method, p) {
       if (p.fullSync !== undefined) settings.fullSync = Boolean(p.fullSync);
       if (p.spareWeek !== undefined) settings.spareWeek = Boolean(p.spareWeek);
       if (p.quietInbox !== undefined) settings.quietInbox = Boolean(p.quietInbox);
+      if (p.prAutoFix !== undefined) settings.prAutoFix = Boolean(p.prAutoFix);
       const m = p.models ?? {};
       if (m.pool !== undefined) {
         if (m.pool !== null && !poolOf(m.pool)) throw rpcError(-32602, `No pool called ${m.pool}`);
@@ -2728,6 +2773,8 @@ async function dispatch(client, method, p) {
       return { params: lastMove ?? null };
     case 'mock.lastArchive':
       return { params: lastArchive ?? null };
+    case 'mock.asked':
+      return asked;
     case 'mock.quietArchive': {
       // The quiet inbox archived these threads today, a minute apart, the
       // first newest (docs/protocol/threads.md, "Inbox guess"). `refuse`:

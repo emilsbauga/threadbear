@@ -4,6 +4,7 @@
 // cards in cards.rs and pictures in images.rs.
 pub(crate) mod cards;
 pub(crate) mod diff;
+mod diff_highlight;
 mod export;
 mod folded_message;
 mod images;

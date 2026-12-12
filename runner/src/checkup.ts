@@ -37,12 +37,12 @@ import { LISTING_GIT_CONFIG, LISTING_GIT_ENV, untrustedGitEnv } from './safe-git
 import { errorKind } from './sentry.ts';
 import { RELEASE_NAME, repoKey, signersPath, TAG_PREFIX, UPSTREAM_REFS, verifiedRelease, type SignedTag } from './upstream.ts';
 
-export const CHECKUPS_REPO = 'mikecann/threadbear';
+const CHECKUPS_REPO = 'mikecann/threadbear';
 // The pinned Discussion check-ups go to, as comments
 // (https://github.com/mikecann/threadbear/discussions/85). Undefined in a
 // fork that takes this out: --post then says there's nowhere to send it,
 // and the doc's step is skipped.
-export const CHECKUPS_DISCUSSION: number | undefined = 85;
+const CHECKUPS_DISCUSSION: number | undefined = 85;
 
 const MIKES_REPO = 'github.com/mikecann/threadbear';
 const DAY_MS = 86_400_000;
@@ -74,7 +74,7 @@ export type ErrorSummary = {
   spanSeconds?: number;
 };
 
-export type RunnerHealth = {
+type RunnerHealth = {
   rolledBack?: boolean;
   restartGuardTripped?: boolean;
   // Only set when free space is under 10 GiB (rounded to 0.1 GiB).

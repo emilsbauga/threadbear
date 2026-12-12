@@ -185,7 +185,7 @@ function existsChecked(file: string, onScanError?: () => void): boolean {
 
 // A Codex home counts as a login when auth.json exists (checked, never
 // opened: it holds the tokens) or config.toml keeps them in the Keychain.
-export function isCodexLogin(dir: string, onScanError?: () => void): boolean {
+function isCodexLogin(dir: string, onScanError?: () => void): boolean {
   if (!isDirectoryChecked(dir, onScanError)) return false;
   if (existsChecked(path.join(dir, 'auth.json'), onScanError)) return true;
   const store = readCodexConfig(path.join(dir, 'config.toml'), onScanError).credentialsStore;

@@ -67,14 +67,14 @@ export type ScriptReach = { files: string[]; missing: string[]; resolvedBins?: s
 // `assignsAny`: a variable whose name is worked out was set.
 // A word as it was written: literal text, and variables (with `alt`, a
 // plain `${x:-alt}` default or `${x:+alt}` word, that it may be instead).
-export type Tpl = (string | { v: string; alt?: string; sub?: true })[];
+type Tpl = (string | { v: string; alt?: string; sub?: true })[];
 // `values`: what it was set to where that was known; `forms`: the words it
 // was set to where it wasn't.
-export type Deps = { direct: boolean; names: string[]; values?: string[]; forms?: Tpl[] };
+type Deps = { direct: boolean; names: string[]; values?: string[]; forms?: Tpl[] };
 // `into`: a copy's target, which may be a folder it writes into.
 // `srcs`: the names of what's copied there, when known: into a folder,
 // that's what's written.
-export type Pending = { where: string; direct: boolean; names: string[]; tpl: Tpl; dirs: string[]; flag?: boolean; into?: boolean; srcs?: string[] };
+type Pending = { where: string; direct: boolean; names: string[]; tpl: Tpl; dirs: string[]; flag?: boolean; into?: boolean; srcs?: string[] };
 // `exported`: variables a shell it starts still has; `cleared`: ones some
 // `env -u` takes away.
 // `programDirs`: for a check followed all the way (FollowOptions.strict),
@@ -216,7 +216,7 @@ export class Reads {
 // (PATHEXT, and its defaults whatever it says), sorted; undefined when it
 // can't be read.
 const DEFAULT_PATHEXT = ['.com', '.exe', '.bat', '.cmd', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.msc', '.cpl', '.ps1'];
-export function runnableNames(dir: string): string[] | undefined {
+function runnableNames(dir: string): string[] | undefined {
   const exts = new Set([...DEFAULT_PATHEXT, ...(process.env.PATHEXT ?? '').split(';').map((e) => e.trim().toLowerCase()).filter((e) => e.startsWith('.'))]);
   try {
     return fs
@@ -429,7 +429,7 @@ export function dirKey(d: string): string {
 // one its links lead to, and for a `bin` or `sbin` the folder above
 // (/opt/homebrew, whose Cellar holds what /opt/homebrew/bin/jq links to;
 // /usr/local), but never your home folder or `/`.
-export function programHomes(home: string, top: string, runnerPath: string = process.env.PATH ?? '', memo?: ProgramMemo): string[] {
+function programHomes(home: string, top: string, runnerPath: string = process.env.PATH ?? '', memo?: ProgramMemo): string[] {
   return remembered(memo?.homes, `${home}\0${top}\0${runnerPath}`, () => findProgramHomes(home, top, runnerPath, memo));
 }
 function findProgramHomes(home: string, top: string, runnerPath: string, memo?: ProgramMemo): string[] {
@@ -457,7 +457,7 @@ export const DIRECT_SHELL_BUILTINS = new Set([
 
 // Shell startup variables stripped before running trust-bound automatic
 // commands so a plain shell never reads startup files that mutate PATH.
-export const SHELL_STARTUP_VARS = ['ENV', 'BASH_ENV', 'ZDOTDIR', 'CDPATH', 'FPATH', 'fpath', 'SHELLOPTS', 'BASHOPTS'] as const;
+const SHELL_STARTUP_VARS = ['ENV', 'BASH_ENV', 'ZDOTDIR', 'CDPATH', 'FPATH', 'fpath', 'SHELLOPTS', 'BASHOPTS'] as const;
 
 // Who the runner runs as, read before any patch could change process.getuid.
 const MY_UID = process.getuid?.();
@@ -528,7 +528,7 @@ export function isCompiledExecutable(file: string): boolean {
 // ELF on Linux, PE on Windows. Any other file a shell is asked to run, even
 // one isCompiledExecutable takes (an `MZ...` script, an ELF on a Mac), is
 // run as a shell script when the exec fails (Codex's review, 5 Dec 2026).
-export function isNativeProgram(file: string, platform: NodeJS.Platform = process.platform): boolean {
+function isNativeProgram(file: string, platform: NodeJS.Platform = process.platform): boolean {
   if (!isCompiledExecutable(file)) return false;
   let fd: number | undefined;
   try {
@@ -738,7 +738,7 @@ export function inspectPathEntry(
 // non-writable system executable (such as /bin/cat or /usr/bin/grep). Any
 // other executable (e.g. ~/.local/bin/tool or /opt/homebrew/bin/jq) is
 // user-owned and must be included in trust hashes and Ask/Auto edit coverage.
-export function isSystemOwnedExecutable(file: string, realFile: string): boolean {
+function isSystemOwnedExecutable(file: string, realFile: string): boolean {
   if (IS_WINDOWS) {
     const env = startupEnv();
     const normalizeWin = (p: string) => {
@@ -905,7 +905,7 @@ const RISKY_ENV_UPPER = new Set([...RISKY_ENV, ...SHELL_STARTUP_VARS].map((k) =>
 // bash's exported functions (BASH_FUNC_*), in any case (Windows reads
 // names without it). Not git's or npm's settings (GIT_SSH_COMMAND): what
 // starts from the runner's own environment (startup-env.ts) keeps yours.
-export function isLoaderEnv(name: string): boolean {
+function isLoaderEnv(name: string): boolean {
   const n = name.toUpperCase();
   return RISKY_ENV_UPPER.has(n) || LOADER_ENV.has(n) || /^(LD_|DYLD_|BUN_CONFIG_|LUA_INIT_|BASH_FUNC_)/.test(n);
 }
@@ -988,7 +988,7 @@ function listDir(d: string): string[] {
 // this can't follow (which fails closed when one runs).
 // A PowerShell script and the two kinds of batch file are code on Windows
 // only: elsewhere a file called x.bat is data until it has a #! or a mode.
-export const RUNNABLE_EXT = [...SHELL_EXT, ...JS_EXT, '.py', '.rb', '.pl', ...(IS_WINDOWS ? ['.ps1', '.bat', '.cmd'] : [])];
+const RUNNABLE_EXT = [...SHELL_EXT, ...JS_EXT, '.py', '.rb', '.pl', ...(IS_WINDOWS ? ['.ps1', '.bat', '.cmd'] : [])];
 
 // Whether a file a patch or script only names (a string, an argument) is
 // code, and so goes in the hash: a runnable extension, the executable bit
@@ -4832,7 +4832,7 @@ function withoutMakeComment(line: string): string {
 
 // The recipe after a rule's `;` (`all: deps ; cmd`), or undefined when the
 // line isn't a rule with one. Not an assignment (`x := a; b`).
-export function inlineRecipe(raw: string): string | undefined {
+function inlineRecipe(raw: string): string | undefined {
   const line = withoutMakeComment(raw);
   const colon = line.indexOf(':');
   if (colon < 0 || line[colon + 1] === '=' || line.slice(0, colon).includes('=')) return undefined;
@@ -4903,7 +4903,7 @@ const INPUT_PATH = /^\/(dev\/(stdin|tty|fd\/\d+)|proc\/(self|thread-self|\d+)\/f
 // A Windows path as Git Bash names it: forward slashes, and the drive
 // dropped, as Windows reads /dev/stdin as C:\dev\stdin and path.normalize
 // makes it \dev\stdin. (A real C:\dev\stdin is refused too: fails closed.)
-export function asBashPath(p: string): string {
+function asBashPath(p: string): string {
   return path.posix.normalize(p.replace(/\\/g, '/').replace(/^[A-Za-z]:(?=\/)/, ''));
 }
 
@@ -5325,7 +5325,7 @@ function definiteWrite(written: [string, string][], reachedList: string[], top: 
 // Whether an awk program prints to a file (`print > "run.sh"`): a `>` after
 // a print in the same statement, outside strings. Linear: strings out
 // first, then each statement looked at once.
-export function awkWritesFile(prog: string): boolean {
+function awkWritesFile(prog: string): boolean {
   // One pass: strings, regex literals and comments skipped (a `"` in
   // `/"/` or `# "` hid what came after: Gemini's review), a backslash-
   // newline joining lines, and a statement ending at ; { } or a newline.

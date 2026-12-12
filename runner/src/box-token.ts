@@ -22,7 +22,7 @@ import type { ActionPost } from './box-mode.ts';
 import { readBoxSecrets, setTokenSetAt, writeBoxToken } from './box-mode.ts';
 import { rememberToken } from './year-token.ts';
 
-export const TOKEN_POLL_MS = 30_000;
+const TOKEN_POLL_MS = 30_000;
 
 type Timer = { cancel(): void };
 

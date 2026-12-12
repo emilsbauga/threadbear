@@ -111,13 +111,17 @@ const HIBERNATE_MS = 120_000;
 // (convex/sync.ts MAX_COMMAND_FILES), as a phone's may.
 const MAX_PICTURES = 6;
 // The backend that takes them (convex/relay.ts commandPictures); an older
-// one drops them and sends the words alone. sync.ts RELAY_PICTURES_API_VERSION,
-// not imported so this module doesn't load the whole sync.
+// one drops them and sends the words alone.
 const PICTURES_API = 64;
 // The backend that keeps an agent's mark on a send (convex/relay.ts
 // commandArgs, `by: "agent"`); an older one drops it, and that runner takes
 // the words as Mike's.
 const AGENT_SEND_API = 134;
+// A `create` command says the thread that asked is held back by outside content.
+const HELD_CREATE_API = 135;
+// A `create` command says an agent's thread asked for it, and which (`by:
+// "agent"`, `starter`).
+const AGENT_CREATE_API = 136;
 // From this one a thread's rows can include a login's notes (role "note"),
 // for a runner that asks: one from before would draw a note as a tool call
 // and take the last turn's card away, so the backend leaves them out
@@ -228,7 +232,7 @@ export type RelayRow = {
   wakeReason?: string;
   at: string;
 };
-export type RowButton = { id: string; title: string; kind: 'start' | 'send'; target?: string; pressedThreadId?: string; failed?: string };
+type RowButton = { id: string; title: string; kind: 'start' | 'send'; target?: string; pressedThreadId?: string; failed?: string };
 type Page = { messages: RelayRow[]; hasMore: boolean };
 // One picture pasted into a message there: `n` is which, `path` where it is
 // on that runner's Mac, `url` its file in file storage.
@@ -413,7 +417,7 @@ export type RelaySource = {
 // A picture the app imported for a message (media.import), read only from
 // this runner's inbox, so a client can't have any other file here posted to
 // Convex by naming it.
-export type ReadPicture = (file: string) => { bytes: Uint8Array; mediaType: string } | { skip: string };
+type ReadPicture = (file: string) => { bytes: Uint8Array; mediaType: string } | { skip: string };
 export type RelayDeps = {
   // The backend, with the owner key; undefined while sync is off or the
   // backend is older than API 44 (sync.ts relaySource).
@@ -452,7 +456,7 @@ const TOOL_NAMES: Record<string, string> = { command: 'Bash', read: 'Read', edit
  * sending it back (Codex's review, 12 Nov), and a guess given to the app
  * can't be taken back.
  */
-export function planOutcome(plan: RelayRow, newerPlan: boolean): 'go' | 'revise' | undefined {
+function planOutcome(plan: RelayRow, newerPlan: boolean): 'go' | 'revise' | undefined {
   if (plan.planDecision) return plan.planDecision;
   return newerPlan ? 'revise' : undefined;
 }
@@ -2420,6 +2424,36 @@ export class Relay {
     // (Plan first as Ask plus a flag, which an older runner reads as Ask)
     // and one this runner doesn't know is refused (remoteCreateMode).
     Object.assign(args, remoteCreateMode(p.permissionMode));
+    // One of this runner's threads asked for it (the gate's startedBy,
+    // cross-runner.ts): said, so that runner records it as started by a
+    // thread and not by the user. A backend from before would drop it and
+    // that runner take the thread as the user's own, so nothing is sent
+    // through one, as with an agent's send (AGENT_SEND_API).
+    const starter = p.startedBy && typeof p.startedBy === 'object' ? (p.startedBy as { threadId?: unknown }).threadId : undefined;
+    if (typeof starter === 'string' && starter) {
+      let src: RelaySource;
+      try {
+        src = this.src();
+      } catch (e) {
+        throw notSent(e);
+      }
+      if ((src.apiVersion ?? 0) < AGENT_CREATE_API) throw notSent(new RpcError(ErrorCode.other, `An agent's new thread on ${this.runnerName(runnerId)} works once your Convex backend is updated, which happens with the next runner update.`));
+      Object.assign(args, { by: 'agent', starter: starter.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) });
+    }
+    // The thread asking is held back by outside content: the new one starts
+    // held back there too (runner/outside.ts). A backend from before would
+    // drop the mark and start it free, so nothing is sent through one.
+    if (typeof p.outside === 'string' && p.outside) {
+      let src: RelaySource;
+      try {
+        src = this.src();
+      } catch (e) {
+        throw notSent(e);
+      }
+      // Nothing went: a request the main Mac claimed for this can be started again (cross-runner.ts).
+      if ((src.apiVersion ?? 0) < HELD_CREATE_API) throw notSent(new RpcError(ErrorCode.other, `Starting a thread on ${this.runnerName(runnerId)} from a thread outside content holds back works once your Convex backend is updated, which happens with the next runner update.`));
+      args.outside = p.outside.slice(0, 40);
+    }
     const started = this.deps.clock.now();
     // With pictures, the fetch is part of the wait: whatever's left of REPLY_BUDGET_MS.
     const done = await this.withPictures(runnerId, p.images, started, (images) => {
@@ -2916,7 +2950,7 @@ function describe(method: string): string {
 // A thread's reply buttons as the app's buttons.list has them, from its rows:
 // the newest row's state of each, oldest first. A row only names the kind
 // and where it goes, so `start`/`send` carry that and no brief.
-export function buttonsOf(rows: RelayRow[]): Record<string, unknown>[] {
+function buttonsOf(rows: RelayRow[]): Record<string, unknown>[] {
   const out = new Map<string, Record<string, unknown>>();
   for (const r of [...rows].sort((a, b) => a.seq - b.seq)) {
     for (const b of r.buttons ?? []) {

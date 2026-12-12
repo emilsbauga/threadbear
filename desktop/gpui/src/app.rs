@@ -168,11 +168,18 @@ pub struct Threadbear {
     /// The share popover's keyboard focus, and what had it before it opened.
     pub(crate) share_focus: FocusHandle,
     pub(crate) share_before: Option<FocusHandle>,
+    /// This press began on the share button with its popover up: the
+    /// popover leaves the closing to the button's click (header.rs).
+    pub(crate) share_press_on_button: bool,
     /// ⌘K's box while it's up (open_anything.rs), what it calls Recent,
     /// and the patch panels showing last time the layout changed.
     pub(crate) anything: Option<crate::open_anything::OpenAnything>,
     pub(crate) anything_recent: Vec<String>,
     pub(crate) anything_panels_shown: std::collections::HashSet<String>,
+    /// The runner said it can't be asked for a thread (`ask.threads`' `off`,
+    /// or it doesn't know the method): the box shows nothing of the
+    /// librarian's until the next hello.
+    pub(crate) anything_ask_off: bool,
     pub(crate) share_busy: HashSet<String>,
     /// Threads whose login, pool ("moving/<id>") or folder
     /// ("movingFolder/<id>") change hasn't landed: those can't be guessed,
@@ -703,9 +710,11 @@ impl Threadbear {
             share_popover: None,
             share_focus: cx.focus_handle(),
             share_before: None,
+            share_press_on_button: false,
             anything: None,
             anything_recent,
             anything_panels_shown: Default::default(),
+            anything_ask_off: false,
             share_busy: HashSet::new(),
             chip_busy: Default::default(),
             starting_moves: Default::default(),
@@ -1108,7 +1117,8 @@ impl Threadbear {
                         .filter_map(|e| e.as_str().map(str::to_owned))
                         .collect();
                     self.archive_hello();
-                    crate::live_pages::set_main(self.main_window, cx);
+                    // The runner may have a model to ask now.
+                    self.anything_ask_off = false;
                     self.runner_version = hello["runnerVersion"].as_str().unwrap_or("").to_owned();
                     (self.upstream_on, self.upstream_checkout) =
                         threadbear_core::updates::upstream_following(&hello["updates"]);

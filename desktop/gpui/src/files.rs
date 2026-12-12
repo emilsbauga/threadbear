@@ -250,8 +250,9 @@ pub(crate) struct LocalPage {
     /// Whether it has scripts, and the digest of the bytes scanned; None
     /// until the scan's back (or a file that couldn't be scanned).
     pub scan: Option<(bool, String)>,
-    /// A live page opened big from its card: the card's running page shows
-    /// here (live_pages::pane_view), not the file's own preview.
+    /// A live page opened from its transcript bar (`live_pages.rs`): served as
+    /// a single self-contained file (`Site::page_only`) with `worker-src blob:`
+    /// allowed when its scripts run.
     pub live: bool,
     publication: Publication,
     /// Its saved rows, when it has tables (page_data.rs).
@@ -329,6 +330,14 @@ impl LocalPage {
             Some((true, digest)) if crate::web_runtime::pages_may_run() => Some(digest),
             _ => None,
         }
+    }
+
+    /// The scanned digest when this is a live page (`Site::page_only` +
+    /// `worker-src blob:` when scripts run).
+    pub(crate) fn live_digest(&self) -> Option<&str> {
+        self.live
+            .then(|| self.scan.as_ref().map(|(_, digest)| digest.as_str()))
+            .flatten()
     }
 
     /// Whether the page has scripts that can't run in this copy because
@@ -625,10 +634,33 @@ impl SidePane {
     ) {
         let panel_id = core::file_panel(path);
         self.stop_explaining(&thread.id);
+        let here = !thread.is_remote();
+        // A local web page already open in the same mode stays mounted while
+        // we check off the main thread whether its file changed, so focusing
+        // it from the transcript doesn't reset scroll or 3D camera state.
+        if here
+            && core::viewer_for_path(path) == Viewer::Web
+            && self.file_panels.contains_key(&panel_id)
+            && self.files.open.get(&panel_id).is_some_and(|open| {
+                open.path == path && matches!(&open.body, FileBody::Page(page) if page.live == live)
+            })
+        {
+            if let Some(meta) = self.file_panels.get_mut(&panel_id) {
+                if let Some(title) = title {
+                    meta.title = title;
+                }
+                meta.thread_id = thread.id.clone();
+                meta.runner_id = thread.runner_id.clone();
+            }
+            self.menu = None;
+            self.refresh_local_page(&panel_id, path, live, cx);
+            cx.refresh_windows();
+            cx.notify();
+            return;
+        }
         self.preview_opened += 1;
         let opened = self.preview_opened;
         let title = title.unwrap_or_else(|| core::last_component(path).to_owned());
-        let here = !thread.is_remote();
         let editing = here
             && threadbear_core::text_file::MarkdownView::opens_raw(
                 path,
@@ -745,9 +777,7 @@ impl SidePane {
             ..
         }) = self.files.open.remove(panel_id)
         {
-            if !page.live {
-                crate::web_panels::close_local_pages(&page.real, cx);
-            }
+            crate::web_panels::close_local_pages(&page.real, cx);
         }
         self.file_panels.remove(panel_id);
         self.navs.remove(panel_id);
@@ -787,40 +817,40 @@ impl SidePane {
         ) {
             Ok(real) => real,
             Err(note) => {
-                self.files.open.insert(
+                if let Some(OpenFile {
+                    body: FileBody::Page(old),
+                    ..
+                }) = self.files.open.insert(
                     panel_id.to_owned(),
                     OpenFile::new(path.to_owned(), opened, FileBody::Opaque { note }),
-                );
+                ) {
+                    crate::web_panels::close_local_pages(&old.real, cx);
+                }
                 cx.notify();
                 return;
             }
         };
-        let real_text = real.to_string_lossy().into_owned();
-        if live {
-            // The card's Run already checked it for scripts; still auto-sync it
-            // for a web link when the experiment is on.
-            let page = LocalPage {
-                real: real_text,
-                scan: Some((false, String::new())),
-                live: true,
-                publication: Publication::Syncing {
-                    url: None,
-                    visibility: Visibility::Private,
-                },
-                data: Default::default(),
-            };
-            self.files.open.insert(
+        if live
+            && std::fs::metadata(&real).is_ok_and(|m| m.len() > crate::live_pages::MAX_PAGE_BYTES)
+        {
+            let note = "This page is over 10 MB, so it doesn't run here.".to_owned();
+            if let Some(OpenFile {
+                body: FileBody::Page(old),
+                ..
+            }) = self.files.open.insert(
                 panel_id.to_owned(),
-                OpenFile::new(path.to_owned(), opened, FileBody::Page(page)),
-            );
-            self.change_publication(panel_id, opened, PublishAction::Sync, cx);
+                OpenFile::new(path.to_owned(), opened, FileBody::Opaque { note }),
+            ) {
+                crate::web_panels::close_local_pages(&old.real, cx);
+            }
             cx.notify();
             return;
         }
+        let real_text = real.to_string_lossy().into_owned();
         let page = LocalPage {
             real: real_text,
             scan: None,
-            live: false,
+            live,
             publication: Publication::Syncing {
                 url: None,
                 visibility: Visibility::Private,
@@ -848,15 +878,127 @@ impl SidePane {
                 else {
                     return;
                 };
-                if let FileBody::Page(page) = &mut open.body {
-                    page.scan = found;
-                    if page.scan.is_some() {
-                        pane.change_publication(&panel_id, opened, PublishAction::Sync, cx);
-                    } else {
-                        page.publication = Publication::Unavailable;
+                match found {
+                    Some(scan) => {
+                        if let FileBody::Page(page) = &mut open.body {
+                            page.scan = Some(scan);
+                            pane.change_publication(&panel_id, opened, PublishAction::Sync, cx);
+                        }
+                    }
+                    None => {
+                        open.body = FileBody::Opaque {
+                            note: "Threadbear couldn't read that page.".into(),
+                        };
                     }
                 }
                 cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Re-checks an already-open local web page off the main thread; reloads
+    /// the view and web copy only when its bytes, path or eligibility changed.
+    fn refresh_local_page(
+        &mut self,
+        panel_id: &str,
+        path: &str,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((expected_opened, old_real, old_scan)) =
+            self.files.open.get(panel_id).and_then(|open| {
+                let FileBody::Page(page) = &open.body else {
+                    return None;
+                };
+                // Initial scan is still in flight; it will load the fresh bytes.
+                page.scan.as_ref()?;
+                Some((open.opened, page.real.clone(), page.scan.clone()))
+            })
+        else {
+            return;
+        };
+        let (panel_id, path_owned) = (panel_id.to_owned(), path.to_owned());
+        cx.spawn(async move |this, cx| {
+            let path_for_bg = path_owned.clone();
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let real = threadbear_core::local_preview::decide_page(
+                        &path_for_bg,
+                        crate::open_gate::Origin::ThisMac,
+                    )?;
+                    if live
+                        && std::fs::metadata(&real)
+                            .is_ok_and(|m| m.len() > crate::live_pages::MAX_PAGE_BYTES)
+                    {
+                        return Err("This page is over 10 MB, so it doesn't run here.".into());
+                    }
+                    let real_text = real.to_string_lossy().into_owned();
+                    let found = threadbear_core::local_preview::scan(&real);
+                    Ok::<(String, Option<(bool, String)>), String>((real_text, found))
+                })
+                .await;
+            this.update(cx, |pane, cx| {
+                let still_same = pane.file_panels.get(&panel_id).is_some_and(|meta| {
+                    meta.opened == expected_opened && meta.path == path_owned && meta.live == live
+                });
+                if !still_same {
+                    return;
+                }
+                match outcome {
+                    Err(note) => {
+                        pane.files.open.insert(
+                            panel_id.clone(),
+                            OpenFile::new(
+                                path_owned.clone(),
+                                expected_opened,
+                                FileBody::Opaque { note },
+                            ),
+                        );
+                        crate::web_panels::close_local_pages(&old_real, cx);
+                        cx.notify();
+                    }
+                    Ok((new_real, new_scan)) => {
+                        if new_real == old_real && new_scan == old_scan {
+                            return;
+                        }
+                        pane.preview_opened += 1;
+                        let next_opened = pane.preview_opened;
+                        if let Some(meta) = pane.file_panels.get_mut(&panel_id) {
+                            meta.opened = next_opened;
+                        }
+                        if new_real != old_real {
+                            crate::web_panels::close_local_pages(&old_real, cx);
+                        }
+                        let Some(open) = pane.files.open.get_mut(&panel_id) else {
+                            return;
+                        };
+                        open.opened = next_opened;
+                        match new_scan {
+                            Some(scan) => {
+                                if let FileBody::Page(page) = &mut open.body {
+                                    page.real = new_real;
+                                    page.scan = Some(scan);
+                                    pane.change_publication(
+                                        &panel_id,
+                                        next_opened,
+                                        PublishAction::Sync,
+                                        cx,
+                                    );
+                                }
+                            }
+                            None => {
+                                crate::web_panels::close_local_pages(&old_real, cx);
+                                open.body = FileBody::Opaque {
+                                    note: "Threadbear couldn't read that page.".into(),
+                                };
+                            }
+                        }
+                        cx.notify();
+                    }
+                }
             })
             .ok();
         })
@@ -2500,18 +2642,15 @@ impl SidePane {
                         .app
                         .upgrade()
                         .is_some_and(|app| app.read(cx).main_window == window.window_handle());
-                    if page.live {
-                        crate::live_pages::pane_view(&page.real, main, window, cx)
-                    } else {
-                        crate::web_panels::local_page(
-                            &page.real,
-                            page.scripts_for(),
-                            open.opened,
-                            main,
-                            window,
-                            cx,
-                        )
-                    }
+                    crate::web_panels::local_page(
+                        &page.real,
+                        page.scripts_for(),
+                        page.live_digest(),
+                        open.opened,
+                        main,
+                        window,
+                        cx,
+                    )
                 };
                 v_flex()
                     .id("hl-page")

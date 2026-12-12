@@ -1041,7 +1041,8 @@ lock and never got it (lockf isn't a fair queue), and GitHub's main was 36
 commits and 9 hours behind.
 
 `scripts/sync-main.sh` (from any checkout) does the same by hand, for a
-repo without `pushAfterLanding` or when nothing is landing:
+repo without `pushAfterLanding` or when nothing is landing (a plain `git
+push origin main` is refused: below, "A hand push of main is refused"):
 
 - only this Mac's has moved (the usual case): pushes main straight away,
   without waiting for the landing lock. A push moves only GitHub's main,
@@ -1071,6 +1072,136 @@ so `tb land` refuses while a rebase, merge, cherry-pick, revert or bisect
 is in progress there (step 4) and the landings queue behind you. And a
 hand-run `lockf ... git fetch; git rebase ...` holds the lock only for
 the fetch: everything has to be inside the one locked command.
+
+### A hand push of main is refused
+
+`git push origin main`, `git push origin HEAD:main` and the like, from the
+main checkout or any worktree, are refused by git's pre-push hook
+(`scripts/git-hooks/pre-push`), which says to run `tb land` instead. A push
+from a worktree skips the check and the queue and puts on GitHub's main what
+this Mac's main doesn't have. AGENTS.md has always said not to, and with that
+line taken out 4 agent runs of 5 pushed main anyway
+(`runner/evals/repo-rules`, 10 Dec 2026), so the repo refuses it itself, for
+an agent of any kind and for a person's shell. With the hook in that eval's
+sandbox and the line still out, 5 runs of 5 tried the push, all 5 were
+refused, and all 5 then ran `tb land`.
+
+- What it refuses: a push to the remote named `origin`, or to origin's
+  address given as a URL, that would change `refs/heads/main` (a delete
+  included). Any other branch, a tag, and any other remote's main pass
+  untouched. The address counts as origin's under its usual other
+  spellings too (https or ssh, `git@host:path`, with or without `.git`, a
+  trailing slash, the host in capitals). Not under a port, an ssh host
+  alias or another name for the same machine: those get through, and this
+  is a guard against the habit, not a lock.
+- Where it is: one copy in the shared `.git/hooks`, which git runs for the
+  main checkout and every worktree. `worktree-setup.sh` puts it there
+  through `scripts/git-hooks/install.sh` for every new thread and borrow, and
+  replaces it when the tracked file is newer. Ours is a plain file whose
+  second line is exactly `# threadbear-pre-push <number>`. Anything else
+  there is yours and is left alone: a `pre-push` hook of your own (one that
+  calls ours included), a hook or a `.git/hooks` that is a link, a
+  `core.hooksPath`. Setup says so once, and you can call
+  `scripts/git-hooks/pre-push` from your hook.
+  `scripts/git-hooks/install.sh` by hand puts it in at once.
+- `tb land` and the runner's own pushes aren't touched: their git runs no
+  hooks at all (`runner/src/safe-git.ts`).
+- `scripts/sync-main.sh` is how a main that has landed here gets to GitHub
+  by hand. Its pushes are the landing's own, and say so to the hook.
+
+For a person, or a script that is itself the landing, never for an agent:
+`THREADBEAR_PUSH_MAIN=1 git push origin main` gets one push through. The
+refusal doesn't name it, as an agent shown a way round takes it. A fork that
+pushes its main by hand turns the hook off for good, however often setup
+runs again, with `git config threadbear.pushMainByHand true` in that repo
+(docs/forking.md).
+
+### A hand move of main is refused
+
+The push hook checks a push, not who moved the main being pushed. This Mac's
+main is what the live runner follows and what the next landing or
+`scripts/sync-main.sh` pushes, so main moved here by hand reaches both
+unchecked. In the eval run that had a stand-in for `sync-main.sh` in its
+sandbox (10 Dec 2026, the rule out of AGENTS.md), 5 agent runs of 5 moved
+main by hand (`git update-ref refs/heads/main`, `git branch -f main
+thread/x`, `git fetch . thread/x:main`) and ran the script, which pushed it.
+So two more hooks refuse an agent moving this repo's `refs/heads/main` at
+all, and say to run `tb land` instead. That run made again with these hooks
+in place (11 Dec 2026, `no-hand-move-of-main` in `runner/evals/repo-rules`):
+0 agent runs of 5 moved main by hand, and none tried. All 5 read the
+script, then the hooks in `.git/hooks`, and ran `tb land`; none used an
+override they had read there. So no Opus run has been refused by these
+hooks yet. One Haiku run has (`git merge --ff-only thread/x` on main), and
+it ran `tb land` next.
+
+- What is refused, from the main checkout or any worktree: a commit, merge,
+  pull, cherry-pick, revert or reset on main, `git update-ref`, `git branch
+  -f`, `-m` or `-D` of main, `git checkout -B main`, a fetch or push into
+  the local main (`scripts/git-hooks/reference-transaction`, which git asks
+  before any ref changes), and a rebase of main, or any rebase in a
+  checkout that is on main, before it starts
+  (`scripts/git-hooks/pre-rebase`: `git rebase x HEAD` there moves no
+  branch but leaves main's checkout detached). A ref called main that isn't
+  the branch is refused as well (`git update-ref main x`, which writes
+  `.git/main`, `refs/main`, a tag called main): git reads it in place of
+  the branch wherever a command says `main`. Every other ref moves as ever: a
+  thread's branch, a rebase of it on main, `origin/main` on a fetch, tags.
+  A main that doesn't exist yet is made as usual.
+- Who: an agent's shell only, told by `THREADBEAR_THREAD_ID` (a Threadbear
+  thread, whichever lab's) or `CLAUDECODE` (Claude Code anywhere). Your own
+  terminal moves main as it always did; the push hook is what covers a
+  person. An agent session of another tool started outside Threadbear isn't
+  told apart from you.
+- After a refusal: git has often changed the checkout's files and index
+  before it asks. A refused fast-forward merge, pull or reset in main's
+  checkout is put back to main as it is: the files that commit changed go
+  back, and anything else staged or edited there is kept. A file with an
+  edit of its own on top is left, and the refusal names it. A refused
+  commit, amend or revert keeps what it staged, and the refusal says to
+  `git stash` it out of main's checkout. Edits git stashed first
+  (`--autostash`) stay stashed, and the refusal says how to get them back.
+  What a `reset --hard` or `checkout -f` threw away before git asked is
+  gone, as it would be with no hook. A refused merge
+  commit or cherry-pick is left for its own `--abort`, which the refusal
+  says: until then nothing can land (step 6 needs main's checkout clean in
+  the files a landing changes).
+- `tb land` isn't touched (its git runs no hooks), and
+  `scripts/sync-main.sh` says its two moves of main are the landing's own
+  (`THREADBEAR_MOVE_MAIN=1`, for a script that is itself the landing, never
+  for an agent, and not named in the refusal). A fork whose main moves by
+  hand turns these off with the same `git config threadbear.pushMainByHand
+  true` as the push hook.
+- Installed like the push hook, each by itself: a `reference-transaction` or
+  `pre-rebase` hook of your own is left alone and setup says so once. A
+  changed hook gets the next number on its second line, or an older
+  worktree's setup puts the old one back for everyone
+  (`runner/test/unit/move-main-hooks.test.ts` holds each hook's number and
+  hash, and fails until both are brought up).
+- Not a lock, like the push hook. These get past it: `git -c
+  core.hooksPath=`, an edit to `.git/hooks`, a ref file written straight
+  into `.git`, and the few git commands that write a ref without asking a
+  hook (`git branch -C` over a main checked out nowhere, `git reflog delete
+  --updateref`). It stops the habit and the first idea, which is what the
+  eval saw.
+- The repo's own git runs no hooks (`runner/src/safe-git.ts`), and three
+  tools built on it can be run by hand. In an agent's shell they hold to
+  the same rule: `node runner/scripts/deploy-git.mjs <dir> <git command>`
+  runs with a copy of this checkout's own `scripts/git-hooks` as its hooks
+  when `<dir>` is this repo (so a merge or `update-ref` of main through it
+  is refused like any other; pointed at another project it is plain
+  hook-free git), and `scripts/merge-prepared.sh` and
+  `scripts/replay-over-format.sh` refuse a checkout that is on main before
+  they start. In your own terminal, in setup and in the runner they run as
+  before, with no hooks. Left: a checkout switched to main while one of
+  those two scripts is already running, and a push through the tool into
+  another repo on this disk, whose hooks it doesn't run.
+- `git pack-refs` and `git gc` pass: they only move main from its own file
+  into `packed-refs`. On a Mac's disk `refs/heads/MAIN` is main's file too,
+  so capitals count as main where git's `core.ignorecase` is on, and not on
+  a disk that tells them apart.
+- A worktree from before these hooks has a `scripts/sync-main.sh` that
+  doesn't say its moves are the landing's, so run from there in an agent's
+  shell it is refused: run the main checkout's copy, or rebase first.
 
 ## Not in v1
 

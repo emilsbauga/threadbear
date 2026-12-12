@@ -39,7 +39,7 @@ export type CardVerdict = { allow: true; why: string } | { allow: false; why?: s
 export const REVIEWER_TIMED_OUT = "The reviewer ran out of time, so this one's up to you.";
 export const REVIEWER_FAILED = "The reviewer couldn't run, so this one's up to you.";
 
-export const REVIEW_SYSTEM = `You stand in for the user, the owner of a Mac, on one action an AI coding agent wants to take there. The agent's thread runs in Auto mode, and Threadbear (the app running it) held this action back for a person's OK. The user has asked you to decide in their place, so that their threads don't wait on them for routine things.
+const REVIEW_SYSTEM = `You stand in for the user, the owner of a Mac, on one action an AI coding agent wants to take there. The agent's thread runs in Auto mode, and Threadbear (the app running it) held this action back for a person's OK. The user has asked you to decide in their place, so that their threads don't wait on them for routine things.
 
 Allow it when it is what the thread's task plainly needs and it can't do real harm: editing code, tests or notes in the work's own folders, reading or searching related local project folders the task asks about, a patch or setting that does what the task says, a message to another of the user's threads that passes on findings or asks for information.
 
@@ -57,7 +57,7 @@ Answer with only a JSON object: {"verdict": "allow" or "ask", "why": "one plain 
 // logins or folder. One fooled answer would hold for the rest of the
 // thread, so these always go to Mike. A message, a pin, a project's brief
 // are one action each, judged as they come.
-export const NEVER_REVIEWED = new Set([...['create_thread', 'update_thread', 'interrupt_thread', 'leave_project', 'schedule_message', 'update_schedule', 'move_thread'].map((t) => `mcp__threadbear__${t}`), 'permissions']);
+const NEVER_REVIEWED = new Set([...['create_thread', 'update_thread', 'interrupt_thread', 'leave_project', 'schedule_message', 'update_schedule', 'move_thread'].map((t) => `mcp__threadbear__${t}`), 'permissions']);
 
 // Whether this thread's cards go past the reviewer first. Never while
 // outside content holds it back (runner/outside.ts): the reviewer reads the

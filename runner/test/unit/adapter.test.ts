@@ -301,6 +301,11 @@ test("outside content: Threadbear's own tools that reach other threads or open w
   assert.equal(approvals[0].reason, OUTSIDE_TB_REASON);
   assert.equal(approvals[0].noReview, true);
   assert.equal(approvals[0].canAlwaysAllow, false);
+  // The hold's card, so Mike's Allow lets the tool's own card for this call
+  // through (runner/outside.ts, holdPass), and Full with the hold lifted
+  // wouldn't have asked it.
+  assert.equal(approvals[0].outsideHold, true);
+  assert.equal(approvals[0].fullAllows, true);
   // Mike wrote: back to his settings.
   session.setOutside!(false);
   assert.equal((await hook('send_message', 't-after'))?.hookSpecificOutput?.permissionDecision, undefined);
@@ -827,6 +832,8 @@ test('the threadbear tools that only read or end the turn never ask, in any mode
     assert.equal(approvals.length, 0, `nothing asked in ${mode}`);
     for (const name of ['mcp__threadbear__send_message', 'mcp__threadbear__update_thread', 'mcp__threadbear__create_thread', 'mcp__threadbear__schedule_message', 'mcp__threadbear__delete_thread', 'mcp__threadbear__pin', 'mcp__threadbear__show_panel', 'mcp__threadbear__show_options', 'mcp__threadbear__wait_for_app_restart']) await call(name);
     assert.deepEqual(approvals.map((a) => a.name.split('__').at(-1)), ['send_message', 'update_thread', 'create_thread', 'schedule_message', 'delete_thread', 'pin', 'show_panel', 'show_options', 'wait_for_app_restart']);
+    // Picking Full answers every card but the ones every mode asks.
+    assert.deepEqual(approvals.filter((a) => !a.fullAllows).map((a) => a.name.split('__').at(-1)), ['delete_thread']);
     // And as allow rules, so the CLI lets them through before its own checks.
     assert.ok(state.options.allowedTools.includes('Read'));
     assert.ok(state.options.allowedTools.includes('mcp__threadbear__end_turn'));

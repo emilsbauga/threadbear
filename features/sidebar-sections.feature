@@ -30,6 +30,39 @@ Feature: Section headings in the sidebar
     Then the Archived section draws 20 of its 33 threads
     When I ask for more of the Archived section
     Then the Archived section draws 33 of its 33 threads
+    When I click the "Archived" heading
+    And I click the "Archived" heading
+    Then the Archived section draws 20 of its 33 threads
+
+  @sidebar.archived.paging
+  Scenario: Opening an old archived thread does not dump hundreds of rows into Archived
+    Given there are 40 more archived threads
+    When I open the thread "Archived thread 35"
+    And the "archived" section is unfolded
+    Then the Archived section draws 20 of its 43 threads
+
+  @sidebar.sections
+  Scenario: Scrolling deep into Archived pins its header, lets you fold back to top, or jump to top
+    Given there are 40 more archived threads
+    And the "archived" section is unfolded
+    And I ask for more of the Archived section
+    When I scroll the sidebar to the bottom
+    Then the sidebar pins the "Archived" sticky header
+    When I click the sticky header scroll-to-top button
+    Then the sidebar is scrolled back to the top
+    And the sidebar has no sticky header
+    And the "Archived" section isn't folded
+    When I scroll the sidebar to the bottom
+    Then the sidebar pins the "Archived" sticky header
+    When I click "Threads" in the activity bar
+    Then the sidebar is scrolled back to the top
+    And the sidebar has no sticky header
+    When I scroll the sidebar to the bottom
+    Then the sidebar pins the "Archived" sticky header
+    When I click the sticky header to fold "Archived"
+    Then the "Archived" section is folded
+    And the sidebar is scrolled back to the top
+    And the sidebar has no sticky header
 
   @sidebar.sort
   Scenario: The Inbox can be sorted oldest first

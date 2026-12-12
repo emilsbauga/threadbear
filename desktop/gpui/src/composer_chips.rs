@@ -216,6 +216,13 @@ impl Composer {
         cx: &mut App,
     ) {
         let mut params = json!({ "permissionMode": mode });
+        // In the activity log by the mode picked: the menu's rows have no
+        // tooltip to name a click by, so a retro couldn't tell whether Mike
+        // lifted an email hold or only looked (11 Dec 2026).
+        crate::activity::menu_chosen(
+            Some(format!("Permission > {}", permission_title(mode))),
+            self.thread_id.clone(),
+        );
         if let Some(since) = lift_outside_since.filter(|s| !s.is_empty()) {
             params["liftOutsideSince"] = json!(since);
         }
@@ -243,7 +250,12 @@ impl Composer {
             if let Some(summary) = data.summary.as_ref() {
                 if let Some(outside) = summary.outside.as_ref() {
                     if matches!(summary.status.as_str(), "starting" | "running" | "waiting") {
-                        let (title, detail) = outside_lift_confirm_copy(outside);
+                        let (title, detail) =
+                            outside_lift_confirm_copy(outside, summary.status == "waiting");
+                        crate::activity::menu_chosen(
+                            Some("Permission > Full access, asked to lift the hold".into()),
+                            self.thread_id.clone(),
+                        );
                         let since = summary
                             .outside_at
                             .clone()

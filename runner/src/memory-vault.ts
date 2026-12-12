@@ -44,21 +44,21 @@ const REPO = '~(?:-[A-Za-z0-9-]*)?';
 // A new global rule topic's name (propose_rule): a lowercase slug, so no two
 // differ only in case (a Mac's disk would take them for one file, Neon,
 // 1 Dec 2026). One approved before keeps the name it has.
-export const RULE_TOPIC_SLUG = /^[a-z0-9][a-z0-9_-]{0,59}$/;
+const RULE_TOPIC_SLUG = /^[a-z0-9][a-z0-9_-]{0,59}$/;
 
-export const VAULT_TIER1_PATH = new RegExp(`^(?:global/RULES\\.md|global/rules/${NAME}|projects/${PROJ}/(?:CREW|COORDINATOR)\\.md)$`);
-export const VAULT_TIER2_TOPIC_PATH = new RegExp(`^(?:global/topics/${NAME}|projects/${PROJ}/topics/${NAME}|repos/${REPO}/topics/${NAME})$`);
-export const VAULT_TIER2_PATH = new RegExp(
+const VAULT_TIER1_PATH = new RegExp(`^(?:global/RULES\\.md|global/rules/${NAME}|projects/${PROJ}/(?:CREW|COORDINATOR)\\.md)$`);
+const VAULT_TIER2_TOPIC_PATH = new RegExp(`^(?:global/topics/${NAME}|projects/${PROJ}/topics/${NAME}|repos/${REPO}/topics/${NAME})$`);
+const VAULT_TIER2_PATH = new RegExp(
   `^(?:global/MEMORY\\.md|global/topics/${NAME}|projects/${PROJ}/(?:GOALS|STATE|NOTES|MEMORY)\\.md|projects/${PROJ}/topics/${NAME}|repos/${REPO}/MEMORY\\.md|repos/${REPO}/topics/${NAME})$`,
 );
-export const VAULT_PATH = new RegExp(`^(?:${VAULT_TIER1_PATH.source.slice(1, -1)}|${VAULT_TIER2_PATH.source.slice(1, -1)})$`);
-export const MAX_VAULT_PATH = 220;
+const VAULT_PATH = new RegExp(`^(?:${VAULT_TIER1_PATH.source.slice(1, -1)}|${VAULT_TIER2_PATH.source.slice(1, -1)})$`);
+const MAX_VAULT_PATH = 220;
 // The global rules (RULES.md and rule topics) are written out as files CLIs
 // load (vault-rules.ts), with a first line added: room is kept for it under
 // what readers take.
 const GLOBAL_RULES_PATH = /^global\/(?:RULES\.md|rules\/[^/]+)$/;
 export const MAX_RULES_BODY = MAX_MEMORY_FILE - 1024;
-export function isGlobalRulesPath(rel: string): boolean {
+function isGlobalRulesPath(rel: string): boolean {
   return GLOBAL_RULES_PATH.test(rel);
 }
 const PROPOSAL_ID_RE = /^[0-9a-f]{12}-[A-Za-z0-9._-]+\.md$/;
@@ -76,7 +76,7 @@ const APPEND_CONTEXT = 'threadbear-memory-vault-append-v1\n';
 export type AppendProposal = { id: string; targetPath: string; lines: string[]; waiting: string[] };
 
 /** `current` with `lines` on its end, leaving out any line it has already. */
-export function appendLines(current: string, lines: string[]): string {
+function appendLines(current: string, lines: string[]): string {
   const have = new Set(current.split('\n').map((l) => l.trim()));
   const add: string[] = [];
   for (const l of lines) {
@@ -91,11 +91,13 @@ export function appendLines(current: string, lines: string[]): string {
 const SIG_CONTEXT = 'threadbear-memory-vault-v1\n';
 const MAX_SIGS_BYTES = 2 * 1024 * 1024;
 
-// Index caps per scope when injected into a session's system prompt (keeps the
-// prefix compact).
-const MAX_INDEX_LINES = 200;
+// How much of each scope's memory goes into a session's brief (it is in every
+// session's prompt, so it stays compact). An index that fits goes whole, as
+// written. A longer one still keeps every entry in sight (clipIndex): its
+// newest whole, then the older ones by topic name, then a count of the rest.
 const MAX_GLOBAL_CHARS = 8_000;
 const MAX_SCOPE_CHARS = 6_000;
+const MAX_NAMES_CHARS = 8_000;
 // Read-only snapshot views (`memory-vault-views/<id>`): the id is a hash of the
 // verified files a view holds, so sessions given the same memory get the same
 // folder and byte-identical brief text (prompt caches and warm start's
@@ -125,7 +127,7 @@ const VIEW_GUIDANCE = `Indexes below are files in that folder, each named in its
 export type VaultMemoryMode = 'full' | 'rules-only' | 'none';
 export type VaultRole = 'normal' | 'helper' | 'coordinator';
 
-export type VaultWriteOutcome = 'written' | 'proposed_tier1' | 'quarantined_offer' | 'rejected';
+type VaultWriteOutcome = 'written' | 'proposed_tier1' | 'quarantined_offer' | 'rejected';
 export type VaultWriteResult = { outcome: VaultWriteOutcome; path: string; reason: string };
 
 export type VaultWriteOpts = {
@@ -174,7 +176,7 @@ export type VaultBrief = { text: string; view?: string };
 
 export type LegacyProject = { id: string; title: string; goals: string; state: string; notes: string; archived?: boolean };
 
-export type VaultScope = 'global' | 'project' | 'repo';
+type VaultScope = 'global' | 'project' | 'repo';
 
 export type VaultFileSummary = {
   path: string;
@@ -207,7 +209,7 @@ export type VaultDreamerStatus = {
   pendingThreads: number;
 };
 
-export type MemoryVaultStatus = {
+type MemoryVaultStatus = {
   enabled: boolean;
   files: VaultFileSummary[];
   proposals: VaultProposalSummary[];
@@ -447,7 +449,7 @@ export function mergeIndexLines(base: string, extra: string): string {
 }
 
 /** Replaces the MEMORY.md line pointing at `topics/<slug>.md`, or adds `line` at the end. */
-export function upsertIndexLine(index: string, slug: string, line: string): string {
+function upsertIndexLine(index: string, slug: string, line: string): string {
   const lines = index.replace(/\r\n/g, '\n').trimEnd().split('\n');
   const at = lines.findIndex((l) => indexTargets(l).includes(`${slug}.md`));
   if (at >= 0) lines[at] = line;
@@ -522,7 +524,7 @@ function dirForSlug(slug: string, home: string): string | undefined {
  * named as Threadbear makes them (<repo>-threads/slot-<n> or /<id8>), goes
  * to <repo>; anything else keeps its own.
  */
-export function canonicalFolder(slug: string, folder: string, home: string): string {
+function canonicalFolder(slug: string, folder: string, home: string): string {
   const dir = dirForSlug(slug, home);
   if (dir) return repoFolderForCwd(dir, home) ?? folder;
   return /^(~-.+)-threads-(?:slot-\d+|[0-9a-f]{8})$/.exec(folder)?.[1] ?? folder;
@@ -643,11 +645,127 @@ function safeTarget(root: string, rel: string): string | undefined {
   return dest;
 }
 
-function clipIndex(text: string, maxChars: number): string {
-  const lines = text.trim().split('\n');
-  const trimmedLines = lines.length > MAX_INDEX_LINES ? [...lines.slice(0, MAX_INDEX_LINES), '… (truncated at 200 lines; read the file for more)'] : lines;
-  const joined = trimmedLines.join('\n');
-  return joined.length > maxChars ? `${joined.slice(0, maxChars - 1).trimEnd()}…` : joined;
+/**
+ * Prose for a brief (CREW.md, NOTES.md, COORDINATOR.md), cut at a line end
+ * when it's over `maxChars`, saying so and where the rest is: `rel`, when
+ * the session has a snapshot to read it in.
+ */
+export function clipProse(text: string, maxChars: number, rel?: string): string {
+  const body = text.trim();
+  if (body.length <= maxChars) return body;
+  const at = body.lastIndexOf('\n', maxChars);
+  // One long line (a rule that is a paragraph): most of it beats none of it.
+  if (at < maxChars / 2) return `${cutAt(body, maxChars)}…\n(Cut here for length${rel ? `: the rest is in ${rel}` : ''}.)`;
+  const left = body
+    .slice(at + 1)
+    .split('\n')
+    .filter((l) => l.trim()).length;
+  return `${body.slice(0, at).trimEnd()}\n(Cut here for length: ${left} more line${left === 1 ? '' : 's'}${rel ? ` in ${rel}` : ', not shown'}.)`;
+}
+
+// The first `n` characters, never half of a pair.
+function cutAt(text: string, n: number): string {
+  const end = n > 0 && /[\uD800-\uDBFF]/.test(text[n - 1] ?? '') ? n - 1 : n;
+  return text.slice(0, end).trimEnd();
+}
+
+// What an index entry is called when only its names are shown: for each file
+// it links to, a topic's name without `.md`, or any other file as written. A
+// link that isn't a plain path gives none (the names go in one line), and
+// an entry with no link is named by a `topics/<name>.md` it mentions.
+function entryNames(entry: string): string[] {
+  const out: string[] = [];
+  for (const m of entry.matchAll(/\]\(([^)\s]+)\)/g)) {
+    const target = m[1]!.replace(/^\.\//, '');
+    const topic = /^topics\/([A-Za-z0-9][A-Za-z0-9._-]*)\.md$/.exec(target)?.[1];
+    if (topic) out.push(topic);
+    else if (/^[A-Za-z0-9.~][A-Za-z0-9._~/-]*\.md$/.test(target) && !target.includes('//')) out.push(target);
+  }
+  // No link at all: a topic it names in plain words, but not the tail of some other path.
+  if (!entry.includes('](')) for (const m of entry.matchAll(/(?:^|[\s(`'"])topics\/([A-Za-z0-9][A-Za-z0-9._-]*)\.md(?![A-Za-z0-9/])/g)) out.push(m[1]!);
+  return [...new Set(out)];
+}
+
+// An index entry is a line; one longer than this is shown cut, so a single
+// runaway entry can't take the room of all the others.
+const MAX_ENTRY_CHARS = 600;
+
+/**
+ * A MEMORY.md index for a brief. One that fits `maxChars` goes whole. A
+ * longer one is never cut at a size: new entries are added at the end, so a
+ * cut hid exactly the newest memories, with nothing to say there were more
+ * (until 10 Dec 2026 `~/dev/me/misc` showed 43 of its 253, and no session
+ * read the rest). Instead its newest entries go whole, newest first, as many
+ * as fit; the older ones by the names of their files, up to `namesChars`;
+ * and any left are counted, with where the whole list is (`rel`, when the
+ * session has a snapshot to read it in). The same text always gives the
+ * same brief.
+ */
+export function clipIndex(text: string, maxChars: number, rel?: string, namesChars = MAX_NAMES_CHARS): string {
+  // Not trim(): a list indented from its first line keeps that indent, which says how deep its own bullets are.
+  const body = text.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
+  if (body.length <= maxChars) return body;
+  const lines = body.split('\n').map((l) => l.replace(/\r$/, ''));
+  const bullet = /^(\s*)[-*+]\s/;
+  const first = lines.findIndex((l) => bullet.test(l));
+  const head = first > 0 ? lines.slice(0, first).join('\n').trimEnd() : '';
+  // Not one flat list (prose, headed sections, a long preamble): putting the
+  // newest first would scramble it.
+  if (first < 0 || head.length > maxChars / 2 || lines.slice(first).some((l) => /^\s{0,3}#{1,6}\s/.test(l))) return clipProse(body, maxChars, rel);
+  // The list's own bullets are those indented no deeper than its first; a
+  // deeper line belongs to the entry above it, and a paragraph after a blank
+  // line is an item of its own.
+  const depth = bullet.exec(lines[first]!)![1]!.length;
+  const outer = (l: string): boolean => /^\s*/.exec(l)![0].length <= depth;
+  const entries: string[] = [];
+  let gap = false;
+  for (const l of lines.slice(first)) {
+    if (!l.trim()) {
+      gap = true;
+      continue;
+    }
+    if (outer(l) && (gap || bullet.test(l))) entries.push(l);
+    else entries[entries.length - 1] += `\n${l}`;
+    gap = false;
+  }
+  const shown = (e: string): string => (e.length <= MAX_ENTRY_CHARS ? e : `${cutAt(e, MAX_ENTRY_CHARS)}… (cut for length${rel ? `: the rest is in ${rel}` : ''})`);
+  const headPart = head ? [head, ''] : [];
+  // Only its blank lines or one runaway entry put it over.
+  const plain = [...headPart, ...entries.map(shown)].join('\n');
+  if (plain.length <= maxChars) return plain;
+  const newestFirst = entries.reverse();
+  const where = rel ? ` The full list is ${rel}.` : '';
+  const note = (whole: number): string => `(Too long to show whole: ${newestFirst.length} entries.${whole ? ` The newest ${whole} are below, newest first.` : ''}${where})`;
+  let room = maxChars - head.length - note(newestFirst.length).length - 2;
+  const wholeLines: string[] = [];
+  for (const entry of newestFirst) {
+    const line = shown(entry);
+    if (line.length + 1 > room) break;
+    room -= line.length + 1;
+    wholeLines.push(line);
+  }
+  const whole = wholeLines.length;
+  // Then names, newest first, until one doesn't fit: the rest are counted.
+  const names: string[] = [];
+  let nameRoom = namesChars;
+  let uncounted = 0;
+  for (const entry of newestFirst.slice(whole)) {
+    const own = entryNames(entry).join(', ');
+    if (own && nameRoom >= own.length + 2) {
+      names.push(own);
+      nameRoom -= own.length + 2;
+    } else {
+      uncounted++;
+      if (own) nameRoom = 0;
+    }
+  }
+  const out = [...headPart, note(whole), ...wholeLines];
+  if (names.length) {
+    const how = rel ? `a plain name is topics/<name>.md beside this index, one ending .md a path from it; ${rel} says what each is about` : 'their files could not be made available';
+    out.push(`${whole ? 'Older entries' : 'Entries, newest first'}, by name only (${how}): ${names.join(', ')}`);
+  }
+  if (uncounted) out.push(`(${uncounted} more ${uncounted === 1 ? 'entry is' : 'entries are'} ${rel ? `only in ${rel}` : 'not shown'}.)`);
+  return out.join('\n');
 }
 
 const VAULT_GIT_IDENT: Record<string, string> = {
@@ -1154,41 +1272,48 @@ export class MemoryVault {
     // immutable read-only view so concurrent disk edits cannot poison Read calls.
     const verifiedFiles = this.healAndCollectScopes(uniqueProjects, folder, mode, role === 'coordinator' ? opts.coordinates : undefined, projectsOnly);
 
-    const blocks: string[] = [];
+    // `readable`: the session has a snapshot, so a cut index can say where the rest is.
+    const build = (readable: boolean): string[] => {
+      const blocks: string[] = [];
+      const at = (rel: string): string | undefined => (readable ? rel : undefined);
 
-    const rules = opts.rulesLoadedNatively || projectsOnly ? undefined : (verifiedFiles.get('global/RULES.md') ?? opts.rulesFallback)?.trim();
-    // Whole: a CLI not loading CLAUDE.md has no other copy of them.
-    if (rules) blocks.push(`## Global Rules\n${rules}`);
-    if (!projectsOnly) blocks.push(...ruleTopicBlocks(opts.ruleTopics));
+      const rules = opts.rulesLoadedNatively || projectsOnly ? undefined : (verifiedFiles.get('global/RULES.md') ?? opts.rulesFallback)?.trim();
+      // Whole: a CLI not loading CLAUDE.md has no other copy of them.
+      if (rules) blocks.push(`## Global Rules\n${rules}`);
+      if (!projectsOnly) blocks.push(...ruleTopicBlocks(opts.ruleTopics));
 
-    if (mode === 'full') {
-      const globalMem = verifiedFiles.get('global/MEMORY.md')?.trim();
-      if (globalMem) blocks.push(`## Global Memory Index (global/MEMORY.md)\n${clipIndex(globalMem, MAX_GLOBAL_CHARS)}`);
-    }
-
-    for (const id of uniqueProjects) {
-      const crew = verifiedFiles.get(`projects/${id}/CREW.md`)?.trim();
-      if (crew) blocks.push(`## Project Worker Rules (${id})\n${clipIndex(crew, MAX_SCOPE_CHARS)}`);
       if (mode === 'full') {
-        const mem = verifiedFiles.get(`projects/${id}/MEMORY.md`)?.trim();
-        if (mem) blocks.push(`## Project Memory (${id}: projects/${id}/MEMORY.md)\n${clipIndex(mem, MAX_SCOPE_CHARS)}`);
-        const notes = verifiedFiles.get(`projects/${id}/NOTES.md`)?.trim();
-        if (notes) blocks.push(`## Project Notes (${id})\n${clipIndex(notes, MAX_SCOPE_CHARS)}`);
+        const globalMem = verifiedFiles.get('global/MEMORY.md');
+        if (globalMem?.trim()) blocks.push(`## Global Memory Index (global/MEMORY.md)\n${clipIndex(globalMem, MAX_GLOBAL_CHARS, at('global/MEMORY.md'))}`);
       }
-      if (role === 'coordinator' && id === opts.coordinates) {
-        const coord = verifiedFiles.get(`projects/${id}/COORDINATOR.md`)?.trim();
-        if (coord) blocks.push(`## Coordinator Private Notes (${id})\n${clipIndex(coord, MAX_SCOPE_CHARS)}`);
+
+      for (const id of uniqueProjects) {
+        const crew = verifiedFiles.get(`projects/${id}/CREW.md`)?.trim();
+        if (crew) blocks.push(`## Project Worker Rules (${id})\n${clipProse(crew, MAX_SCOPE_CHARS, at(`projects/${id}/CREW.md`))}`);
+        if (mode === 'full') {
+          const mem = verifiedFiles.get(`projects/${id}/MEMORY.md`);
+          if (mem?.trim()) blocks.push(`## Project Memory (${id}: projects/${id}/MEMORY.md)\n${clipIndex(mem, MAX_SCOPE_CHARS, at(`projects/${id}/MEMORY.md`))}`);
+          const notes = verifiedFiles.get(`projects/${id}/NOTES.md`)?.trim();
+          if (notes) blocks.push(`## Project Notes (${id})\n${clipProse(notes, MAX_SCOPE_CHARS, at(`projects/${id}/NOTES.md`))}`);
+        }
+        if (role === 'coordinator' && id === opts.coordinates) {
+          const coord = verifiedFiles.get(`projects/${id}/COORDINATOR.md`)?.trim();
+          if (coord) blocks.push(`## Coordinator Private Notes (${id})\n${clipProse(coord, MAX_SCOPE_CHARS, at(`projects/${id}/COORDINATOR.md`))}`);
+        }
       }
-    }
 
-    if (mode === 'full' && folder) {
-      const repoMem = verifiedFiles.get(`repos/${folder}/MEMORY.md`)?.trim();
-      if (repoMem) blocks.push(`## Repo Memory (${folder}: repos/${folder}/MEMORY.md)\n${clipIndex(repoMem, MAX_SCOPE_CHARS)}`);
-    }
+      if (mode === 'full' && folder) {
+        const repoMem = verifiedFiles.get(`repos/${folder}/MEMORY.md`);
+        if (repoMem?.trim()) blocks.push(`## Repo Memory (${folder}: repos/${folder}/MEMORY.md)\n${clipIndex(repoMem, MAX_SCOPE_CHARS, at(`repos/${folder}/MEMORY.md`))}`);
+      }
 
-    if (!blocks.length) return undefined;
+      return blocks;
+    };
 
+    const hoped = build(mode === 'full');
+    if (!hoped.length) return undefined;
     const view = mode === 'full' ? this.writeSessionView(verifiedFiles) : undefined;
+    const blocks = mode === 'full' && !view ? build(false) : hoped;
 
     let lead: string;
     if (mode !== 'full') {
@@ -2657,7 +2782,7 @@ export function memoryVaultMethods(deps: {
 // ---- the remember and propose_rule tools (threadbear-mcp.ts)
 
 export const MEMORY_TYPES = ['requirement', 'preference', 'implementation-choice', 'fact', 'gotcha'] as const;
-export type MemoryType = (typeof MEMORY_TYPES)[number];
+type MemoryType = (typeof MEMORY_TYPES)[number];
 
 /** The calling thread, as the tools see it (its ThreadSummary, and threadTaint of it). */
 export type MemoryThread = {
@@ -2666,8 +2791,8 @@ export type MemoryThread = {
   projects: { id: string; title: string }[];
   taint?: ThreadTaint;
 };
-export type RememberArgs = { scope: VaultScope; project?: string; topic: string; type: MemoryType; hook: string; text: string };
-export type ProposeRuleArgs = { scope: 'global' | 'project'; project?: string; topic?: string; rule: string };
+type RememberArgs = { scope: VaultScope; project?: string; topic: string; type: MemoryType; hook: string; text: string };
+type ProposeRuleArgs = { scope: 'global' | 'project'; project?: string; topic?: string; rule: string };
 
 // A rule a thread's agent proposed with propose_rule, for the card its turn
 // ends with (rule-cards.ts): the proposal's id, and the project whose crew

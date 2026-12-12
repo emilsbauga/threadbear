@@ -51,7 +51,7 @@ export type Entry = { pid: number; command: string; startedAt: string; lstart?: 
 const NOT_AFTER_SLACK_MS = 20;
 const NOT_AFTER_MARGIN_MS = 5;
 // Holds the thread, event loop included, until Date.now() reaches ms.
-export function sleepUntil(ms: number): void {
+function sleepUntil(ms: number): void {
   const wait = ms - Date.now();
   if (wait > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
 }
@@ -614,7 +614,7 @@ export function groupAlive(pgid: number): boolean {
 // Windows' own taskkill, never one found on PATH (Gemini's review of
 // finding 177: a thread's CLI that couldn't be put in a job is stopped with
 // it, and a folder ahead of System32 on PATH could hold another).
-export function taskkillPath(env: NodeJS.ProcessEnv = process.env): string {
+function taskkillPath(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows', 'System32', 'taskkill.exe');
 }
 

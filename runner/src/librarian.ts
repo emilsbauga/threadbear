@@ -166,7 +166,7 @@ const QUESTIONS_ADDED = 2;
 export type LibrarianTasks = Pick<ProjectTaskStore, 'on' | 'list' | 'create' | 'update'>;
 
 // A question's title cut to fit, at a word.
-export function shortTitle(text: string): string {
+function shortTitle(text: string): string {
   const t = text.replace(/\s+/g, ' ').trim();
   if (t.length <= TASK_TITLE_MAX) return t;
   const cut = t.slice(0, TASK_TITLE_MAX - 1);
@@ -184,7 +184,7 @@ const ICON_TRIES = 5;
 // A project's notes past NOTES_LONG get rewritten shorter, this long after
 // the project last changed, so a thread part-way through adding to them
 // has finished first.
-export const NOTES_SOON_MS = 60_000;
+const NOTES_SOON_MS = 60_000;
 // Old notes kept on disk per project, the newest first.
 const NOTES_KEPT = 5;
 // Threads with no search words yet (keywords.ts: from before they existed,
@@ -196,8 +196,8 @@ export const KEYWORD_BATCH = 15;
 // Background Memory Vault Dreamer (memoryVault experiment): extracts durable
 // lessons and prunes obsolete topics from recently active threads, one batch
 // every DREAM_SWEEP_MS, on the same small model and pool as Librarian looks.
-export const DREAM_SWEEP_MS = 30 * 60_000;
-export const DREAM_BATCH = 6;
+const DREAM_SWEEP_MS = 30 * 60_000;
+const DREAM_BATCH = 6;
 const DREAM_DAYS = 7;
 const DREAM_SEEN_CAP = 500;
 const DREAM_MAX_WRITES = 6;
@@ -1205,6 +1205,7 @@ export class Librarian {
         this.host.threadGist(receiverRec.id, { recent: 4, chars: 700 }),
         proposal,
         (p) => this.tilde(p),
+        this.relayed[relayPairKey(senderRec.id, receiverRec.id)],
       );
       const gateRes = await this.models.generate({
         feature: 'cross-thread',
@@ -1255,6 +1256,7 @@ export class Librarian {
         at,
         srcSeq: senderSeqBefore,
         tgtSeq: receiverAfter.lastSeq,
+        summary: summary.slice(0, 400),
       };
       this.relayed = pruneRelayedRecords(this.relayed, this.clock.now());
       const verb = outcome === 'steered' ? 'Steered' : outcome === 'settled' ? 'Notified' : 'Left a note for';
@@ -2687,7 +2689,7 @@ export function mainCheckout(dir: string): string {
 
 // The folder a .git file's first line names, resolved against the folder
 // it's in, or undefined when that line isn't `gitdir: <path>`.
-export function gitdirOf(text: string, dir: string): string | undefined {
+function gitdirOf(text: string, dir: string): string | undefined {
   const nl = text.indexOf('\n');
   const line = nl < 0 ? text : text.slice(0, nl);
   if (!line.startsWith('gitdir:')) return undefined;
@@ -2839,7 +2841,7 @@ Merge notes on the same subject. Keep names, paths, ids and numbers exactly as w
 Use three sections, "## Decisions", "## Facts and gotchas" and "## Open", with one short bullet per item. Stay under 6,000 characters. Reply with the notes only.`;
 
 // The model's notes without a code fence it may have put round them.
-export function tidiedNotes(text: string): string {
+function tidiedNotes(text: string): string {
   return text
     .trim()
     .replace(/^```(?:markdown|md)?\n([\s\S]*?)\n```$/, '$1')

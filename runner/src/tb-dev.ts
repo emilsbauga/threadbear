@@ -57,7 +57,7 @@ export const DEV_HELP = `Working on Threadbear itself:
                                   (up to 120), writes a .cpuprofile and lists the busiest code
   tb rpc <method> ['{"json": "params"}']`;
 
-export function printProfile(r: ProfileResult): string {
+function printProfile(r: ProfileResult): string {
   const s = r.summary;
   const pct = (ms: number) => (s.ms ? `${Math.round((ms / s.ms) * 100)}%` : '0%');
   const table = (title: string, lines: ProfileLine[]) => [title, ...lines.slice(0, 15).map((l) => `  ${String(l.ms).padStart(6)} ms ${String(l.pct).padStart(5)}%  ${l.name}${l.where ? `  ${l.where}` : ''}`)].join('\n');
@@ -441,7 +441,7 @@ async function threadById(client: RunnerClient, id: string): Promise<ThreadSumma
 }
 
 // Every event, a page at a time (the runner gives at most 10,000 a call).
-export async function allEvents(client: RunnerClient, threadId: string): Promise<PersistedEvent[]> {
+async function allEvents(client: RunnerClient, threadId: string): Promise<PersistedEvent[]> {
   const out: PersistedEvent[] = [];
   const limit = 10_000;
   for (let after = 0; ; ) {

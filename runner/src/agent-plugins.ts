@@ -39,13 +39,13 @@ export type RunnerMcpServer =
   | { kind: 'http'; url: string; headers?: Record<string, string> }
   | { kind: 'sse'; url: string; headers?: Record<string, string> };
 
-export type PluginSkillSummary = {
+type PluginSkillSummary = {
   name: string;
   description: string;
   dir: string;
 };
 
-export type PluginMcpSummary = {
+type PluginMcpSummary = {
   name: string;
   type: 'stdio' | 'streamable-http' | 'sse';
   detail: string;

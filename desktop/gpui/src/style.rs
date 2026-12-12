@@ -1305,6 +1305,37 @@ pub fn removed_line_bg(cx: &App) -> Hsla {
     pick(cx, srgb(0.95, 0.3, 0.3, 0.12), srgb(0.85, 0.2, 0.2, 0.09))
 }
 
+/// Softer full-line washes for syntax-highlighted diffs, so coloured tokens
+/// (especially green strings) keep crisp contrast, paired with stronger inline
+/// changed-word highlights and a left gutter accent bar.
+pub fn diff_added_bg(cx: &App) -> Hsla {
+    pick(
+        cx,
+        srgb(0.25, 0.78, 0.4, 0.085),
+        srgb(0.1, 0.62, 0.25, 0.08),
+    )
+}
+
+pub fn diff_removed_bg(cx: &App) -> Hsla {
+    pick(cx, srgb(0.95, 0.3, 0.3, 0.085), srgb(0.85, 0.2, 0.2, 0.075))
+}
+
+pub fn diff_added_word_bg(cx: &App) -> Hsla {
+    pick(cx, srgb(0.25, 0.78, 0.4, 0.28), srgb(0.1, 0.62, 0.25, 0.22))
+}
+
+pub fn diff_removed_word_bg(cx: &App) -> Hsla {
+    pick(cx, srgb(0.95, 0.3, 0.3, 0.28), srgb(0.85, 0.2, 0.2, 0.22))
+}
+
+pub fn diff_added_gutter(cx: &App) -> Hsla {
+    pick(cx, srgb(0.42, 0.84, 0.5, 0.65), srgb(0.1, 0.55, 0.22, 0.6))
+}
+
+pub fn diff_removed_gutter(cx: &App) -> Hsla {
+    pick(cx, srgb(1., 0.45, 0.45, 0.65), srgb(0.8, 0.15, 0.15, 0.6))
+}
+
 pub fn added_text(cx: &App) -> Hsla {
     pick(cx, srgb(0.42, 0.84, 0.5, 1.), srgb(0.1, 0.55, 0.22, 1.))
 }

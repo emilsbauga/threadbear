@@ -29,6 +29,12 @@ test('the backend keeps every mode of a create, Plan first included, and refuses
   // The flag only ever narrows Ask; it can't ride on another mode.
   assert.throws(() => commandArgs('create', { text: 'go', permissionMode: 'full', plan: true }), /plan: true goes with/);
   assert.throws(() => commandArgs('create', { text: 'go', permissionMode: 'ask', plan: 'yes' }), /plan: true goes with/);
+  // Who asked comes too (API 136): an agent's thread on the main Mac, by its id.
+  assert.deepEqual(commandArgs('create', { text: 'go', by: 'agent', starter: 'abc-123' }), { text: 'go', by: 'agent', starter: 'abc-123' });
+  // One that names nobody is refused: it would start as the user's own.
+  assert.throws(() => commandArgs('create', { text: 'go', by: 'agent', starter: 'a b' }), /names the thread that asked/);
+  assert.throws(() => commandArgs('create', { text: 'go', by: 'agent' }), /names the thread that asked/);
+  assert.deepEqual(commandArgs('create', { text: 'go', by: 'mike', starter: 'abc' }), { text: 'go' });
 });
 
 test('the wire form round-trips every mode, and a receiver refuses one it cannot read', () => {

@@ -15,9 +15,9 @@ import type { Ask } from './protocol.ts';
 import type { AppendProposal, MemoryVault, RuleProposalNote } from './memory-vault.ts';
 
 // Cards a turn's rules get at most; the rest wait in Librarian, as the last card says.
-export const MAX_RULE_CARDS = 3;
-export const RULE_ADD = 'Add';
-export const RULE_SKIP = 'Skip';
+const MAX_RULE_CARDS = 3;
+const RULE_ADD = 'Add';
+const RULE_SKIP = 'Skip';
 // Under needs.ts's MAX_ACTION (500), with room for the last card's note. A
 // rule that can't be shown whole gets no card: Librarian shows it.
 const MAX_QUESTION = 420;
@@ -73,7 +73,7 @@ export type RuleAsk = { index: number; id: string; question: string; rel: string
 // A crew rule's project, as the card names it: `folder` (its first folder,
 // else its id) when another live project has the same title, so a card for
 // one can't read as one for the other (Runner.noteRuleProposal).
-export type RuleProject = { id: string; title: string; folder?: string };
+type RuleProject = { id: string; title: string; folder?: string };
 
 /** What a rule ask's signature covers. */
 export function ruleBinding(threadId: string, seq: number, h: RuleAsk): string {
@@ -122,7 +122,7 @@ const quoted = (lines: string[]) => lines.map((l) => `"${l}"`).join(' and ');
  * Librarian, on the last card), then its exact lines, last and literal, so
  * nothing in a rule can change what comes before or hide any of itself.
  */
-export function ruleQuestion(p: Pick<AppendProposal, 'targetPath' | 'lines'>, project?: RuleProject, more = 0): { question: string; where: string } | undefined {
+function ruleQuestion(p: Pick<AppendProposal, 'targetPath' | 'lines'>, project?: RuleProject, more = 0): { question: string; where: string } | undefined {
   const where = targetLabel(p.targetPath, project);
   if (!where || !p.lines.length) return undefined;
   const rest = more ? ` (${more} more ${more === 1 ? 'waits' : 'wait'} in Librarian > Memory)` : '';
@@ -235,12 +235,12 @@ export function settleRuleAsk(held: RuleAsk, pick: 'add' | 'skip', host: RulePro
   return { note: `The user picked ${pick === 'add' ? 'Add' : 'Skip'} on the rule ${rule}, but it couldn't be done (${res.error ?? 'unknown error'}), so it still waits in Librarian > Memory.`, resolved: false };
 }
 
-export function alreadyNote(held: RuleAsk): string {
+function alreadyNote(held: RuleAsk): string {
   return `The rule ${quoted(held.lines)} you proposed is in ${held.where} already.`;
 }
 
 /** The note for a rule ask whose proposal went some other way (Librarian, another thread's card). */
-export function goneNote(held: RuleAsk, host: RuleProposalHost): string {
+function goneNote(held: RuleAsk, host: RuleProposalHost): string {
   const rule = quoted(held.lines);
   return inFile(held, host) ? `The rule ${rule} you proposed was approved outside this thread (in Librarian > Memory), so it's in ${held.where} now.` : `The rule ${rule} you proposed was dismissed outside this thread (in Librarian > Memory), so it isn't in ${held.where}.`;
 }

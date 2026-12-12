@@ -54,7 +54,7 @@ export function isProvider(v: unknown): v is Provider {
 // reads and plans but changes nothing until Mike approves its plan
 // (docs/protocol/threads.md, "Plan first").
 export type PermissionMode = 'full' | 'ask' | 'auto' | 'plan';
-export const PERMISSION_MODES: readonly PermissionMode[] = ['full', 'ask', 'auto', 'plan'];
+const PERMISSION_MODES: readonly PermissionMode[] = ['full', 'ask', 'auto', 'plan'];
 
 // Every place a mode crosses from one process to another checks it with
 // this, so a mode added later can't be dropped by one hop's own list and
@@ -180,7 +180,7 @@ export type Account = {
 export type CliPolicy = 'auto' | 'notify' | 'off';
 export const CLI_POLICIES: readonly CliPolicy[] = ['auto', 'notify', 'off'];
 
-export type CliUpdateState = 'waiting' | 'running' | 'succeeded' | 'unchanged' | 'failed';
+type CliUpdateState = 'waiting' | 'running' | 'succeeded' | 'unchanged' | 'failed';
 
 export type CliStatus = {
   provider: Provider;
@@ -421,7 +421,7 @@ export type ThreadSummary = {
 // remote's default branch. scheduled: a schedule that will message it
 // again (at: when), which doesn't stop an archive. Clients show any other
 // kind as its text.
-export type LooseEndKind = 'unlanded' | 'uncommitted' | 'unpushed' | 'unmerged' | 'thread' | 'running' | 'scheduled';
+type LooseEndKind = 'unlanded' | 'uncommitted' | 'unpushed' | 'unmerged' | 'thread' | 'running' | 'scheduled';
 export type LooseEnd = { kind: LooseEndKind; text: string; threadId?: string; at?: string };
 
 export type ShareAccess = 'off' | 'link';
@@ -449,11 +449,11 @@ export type PanelRequest = {
   at: string;
 };
 
-export type ThreadWorktree = { branch: string; mainCheckout: string; path: string };
+type ThreadWorktree = { branch: string; mainCheckout: string; path: string };
 
 // The schedule's title as it was when it started the thread.
 export type ThreadSchedule = { id: string; title: string };
-export type ThreadStartedByKind = 'tool' | 'thread' | 'schedule' | 'librarian' | 'runner';
+type ThreadStartedByKind = 'tool' | 'thread' | 'schedule' | 'librarian' | 'runner';
 export type ThreadStartedBy = {
   kind: ThreadStartedByKind;
   label: string; // "Sentry", "Agent", "Schedule"
@@ -594,7 +594,7 @@ export type Subagent = {
 // command in the thread's folder (its output goes into the transcript as an
 // action.run event), sends a canned prompt, or opens a web page on the
 // device it was pressed on (no RPC, nothing in the transcript).
-export type ActionKind = 'command' | 'prompt' | 'url';
+type ActionKind = 'command' | 'prompt' | 'url';
 export type Action = {
   id: string; // "<patch>.<slug of the title>"
   title: string;
@@ -615,8 +615,8 @@ export type Action = {
 // something happens (for now, when a turn completes), posted into the
 // transcript like an action, and told to the agent as a new message when
 // `tell` says so.
-export type HookTrigger = 'turn.end';
-export type HookTell = 'failures' | 'always' | 'never';
+type HookTrigger = 'turn.end';
+type HookTell = 'failures' | 'always' | 'never';
 export type Hook = {
   id: string; // "<patch>.<slug of the title>"
   title: string;
@@ -637,7 +637,7 @@ export type Hook = {
 // A patch that applies to a thread's folder and where it came from.
 // 'claude': the thread folder's Claude Code settings, listed while they run
 // commands that aren't trusted (claude-trust.ts).
-export type PatchSource = 'builtin' | 'home' | 'project' | 'claude';
+type PatchSource = 'builtin' | 'home' | 'project' | 'claude';
 export type PatchInfo = {
   id: string;
   source: PatchSource;
@@ -686,7 +686,7 @@ export type PatchChanges = {
 
 // A panel a patch gives a thread (docs/protocol/patches.md, "Patches"). The runner
 // works them out from the thread's folder; nothing is persisted.
-export type PanelKind = 'url' | 'image' | 'list';
+type PanelKind = 'url' | 'image' | 'list';
 export type Panel = {
   id: string; // unique within the thread, e.g. "convex.dashboard"
   title: string; // the tab's label
@@ -831,8 +831,8 @@ export type LabReviewLedger = {
 };
 
 // turn.completed's `usage`, per provider.
-export type ClaudeTurnUsage = { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number };
-export type CodexTurnUsage = {
+type ClaudeTurnUsage = { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number };
+type CodexTurnUsage = {
   inputTokens: number;
   cachedInputTokens: number;
   cacheWriteTokens?: number;
@@ -856,10 +856,10 @@ export type ReviewDraft = { pickedId?: string; pickedIds?: string[]; notes: Reco
 // naming its option and shot (0-based), with the stroke he drew and a
 // cut-out of the picture there (image), kept as reply pictures are.
 export type MarkBox = [number, number, number, number];
-export type ReviewMarkKind = 'circle' | 'underline' | 'highlight' | 'arrow';
-export type ReviewMarkInk = 'yellow' | 'green' | 'rose';
+type ReviewMarkKind = 'circle' | 'underline' | 'highlight' | 'arrow';
+type ReviewMarkInk = 'yellow' | 'green' | 'rose';
 export type AgentMark = { kind: ReviewMarkKind; box: MarkBox; note?: string; ink?: ReviewMarkInk };
-export type ReviewUserMarkKind = 'circle' | 'highlight' | 'pin';
+type ReviewUserMarkKind = 'circle' | 'highlight' | 'pin';
 export type ReviewUserMark = { n: number; kind: ReviewUserMarkKind; optionId: string; shot: number; box: MarkBox; path?: [number, number][]; image?: ImageRef };
 
 // One picture of an option: its first, or another screen or state of it.
@@ -894,7 +894,7 @@ export type DesignReview = {
 // pressing it starts a thread with the brief, sends a message to a
 // thread, or opens another folder's patch panel beside this one. Exactly one
 // of start, send and panel.
-export type ReplyButtonStart = {
+type ReplyButtonStart = {
   text: string;
   title?: string;
   cwd: string;
@@ -905,10 +905,10 @@ export type ReplyButtonStart = {
   permissionMode: PermissionMode;
   why?: string;
 };
-export type ReplyButtonSend = { threadId: string; threadTitle: string; text: string };
+type ReplyButtonSend = { threadId: string; threadTitle: string; text: string };
 // A web panel of another folder's patches (its id there and its title),
 // shown beside the thread whose reply has the button.
-export type ReplyButtonPanel = { cwd: string; panelId: string; title: string };
+type ReplyButtonPanel = { cwd: string; panelId: string; title: string };
 export type ReplyButton = {
   id: string;
   title: string;
@@ -1049,7 +1049,7 @@ export type RewoundFiles = { undone: string[]; failed: { path: string; reason: s
 export type DeltaType = 'assistant.text.delta' | 'reasoning.delta' | 'tool.output.delta';
 export type DeltaBody = { type: DeltaType; itemId: string; text: string };
 
-export type Envelope = {
+type Envelope = {
   seq: number;
   ts: string;
   threadId: string;
@@ -1074,36 +1074,8 @@ export type AskAnswer = { action: string; answer: string };
 export type OpenAsk = Ask & { ticked?: true };
 
 export type PersistedEvent = Envelope & EventBody;
-export type TransientEvent = Envelope & DeltaBody;
+type TransientEvent = Envelope & DeltaBody;
 export type AnyEvent = PersistedEvent | TransientEvent;
-
-export const PERSISTED_TYPES = new Set<string>([
-  'review.updated',
-  'button.updated',
-  'user.message',
-  'assistant.text',
-  'reasoning',
-  'tool.call',
-  'tool.result',
-  'edit.diff',
-  'approval.requested',
-  'approval.queued',
-  'question.requested',
-  'secret.requested',
-  'approval.resolved',
-  'plan.updated',
-  'plan.proposed',
-  'plan.resolved',
-  'turn.started',
-  'turn.completed',
-  'asks.ticked',
-  'system.note',
-  'error',
-  'action.run',
-  'thread.rewound',
-]);
-
-export const TRANSIENT_TYPES = new Set<string>(['assistant.text.delta', 'reasoning.delta', 'tool.output.delta']);
 
 export type InProgressItem = { itemId: string; type: 'assistant.text' | 'reasoning'; text: string };
 

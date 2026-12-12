@@ -181,14 +181,14 @@ started, the model, the messages (with origin, summary and turn, so the
 page folds each turn as the apps do), the tool lines and the thread's
 pictures, and nothing else; or `gone` for a link that isn't shared.
 
-Whoever opens a shared link usually isn't using Threadbear, so the page
-reads as a short write-up rather than a chat: a big title, a byline
-(model, date, turns, time worked), then each turn as the ask set as a
-quote, its work folded to one "Worked for" line, and the answer, with the
-pictures from the work shown large after it. On a wide screen an outline
-of the asks sits on the left and marks the one you're reading; on a
-narrow one it's the "3 turns" menu in the top bar. Copy link is top
-right, and "Made with Threadbear" links to the landing page.
+Both private threads (`/t/<id>`, `web/src/App.tsx`) and public shared links
+(`/s/<slug>`, `web/src/share.tsx`) draw through the same Desktop-matched
+transcript component (`web/src/transcript-rows.tsx`), using the Mac app's Allo
+font, `#1e1e1e` / `#ffffff` surfaces, right-aligned accent-tinted 18 px user
+bubbles, folded hammer work lines (including tool-only turns), left-aligned
+schedule and other-thread cards, and slim 38 px header bar. Public shared pages
+add the model and date in the header, a light/dark toggle, Copy link top right,
+and a quiet "Made with Threadbear" footer at the end.
 
 **Link previews.** Slack, X and Messages read a page's meta tags without
 running its script, so `/s/<slug>` is served by `convex/http.ts`: the

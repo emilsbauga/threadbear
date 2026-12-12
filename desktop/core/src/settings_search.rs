@@ -23,6 +23,7 @@ pub enum SettingsSection {
     Keyboard,
     Instructions,
     CodeReview,
+    PullRequests,
     SmallJobs,
     PrivateFolders,
     Pools,
@@ -39,7 +40,7 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::NewThreads,
         Self::ThreadTitles,
         Self::Testing,
@@ -55,6 +56,7 @@ impl SettingsSection {
         Self::Keyboard,
         Self::Instructions,
         Self::CodeReview,
+        Self::PullRequests,
         Self::SmallJobs,
         Self::PrivateFolders,
         Self::Pools,
@@ -84,7 +86,7 @@ impl SettingsSection {
             Self::Notifications | Self::QuietInbox => "notifications",
             Self::Keyboard => "keyboard",
             Self::Instructions => "instructions",
-            Self::CodeReview => "code-review",
+            Self::CodeReview | Self::PullRequests => "code-review",
             Self::SmallJobs | Self::PrivateFolders => "models",
             Self::Pools => "pools",
             Self::Plugins => "plugins",
@@ -111,6 +113,7 @@ impl SettingsSection {
             Self::Keyboard => "Keyboard",
             Self::Instructions => "Instructions",
             Self::CodeReview => "Code review",
+            Self::PullRequests => "Pull requests",
             Self::SmallJobs => "Small jobs",
             Self::PrivateFolders => "Private folders",
             Self::Pools => "Pools",
@@ -161,6 +164,9 @@ impl SettingsSection {
             }
             Self::CodeReview => {
                 "code review lab reviewers panel every change big risky changes codex gemini claude grok opencode"
+            }
+            Self::PullRequests => {
+                "code review pull requests pr github auto-fix wand watch comments failing checks ci merge conflict"
             }
             Self::SmallJobs => {
                 "models small jobs run on titles librarian haiku pool provider order"
@@ -260,7 +266,14 @@ mod tests {
         );
         assert_eq!(matched("mac awake", false), vec![SettingsSection::Sleep]);
         assert_eq!(matched("font", false), vec![SettingsSection::Appearance]);
-        assert_eq!(matched("review", false), vec![SettingsSection::CodeReview]);
+        assert_eq!(
+            matched("review", false),
+            vec![SettingsSection::CodeReview, SettingsSection::PullRequests]
+        );
+        assert_eq!(
+            matched("auto-fix", false),
+            vec![SettingsSection::PullRequests]
+        );
         assert_eq!(
             matched("version", false),
             vec![SettingsSection::RunnerVersion]

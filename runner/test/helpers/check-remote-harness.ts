@@ -51,7 +51,15 @@ while [ "$1" = -o ]; do echo "$2" >>"$FAKE/ssh-opts.log"; shift 2; done
 host="$1"; shift
 cmd="$*"
 d="$FAKE/$host"
-echo "$host $cmd" >>"$FAKE/ssh.log"
+# Write each call to its own file so concurrent split_run ssh calls carrying
+# multi-KB inlined scripts cannot interleave in a shared log.
+set -C
+while :; do
+  f="$FAKE/ssh-log/$$-$RANDOM-$RANDOM"
+  printf '%s %s\\n' "$host" "$cmd" >"$f" 2>/dev/null && break
+  [ -d "$FAKE/ssh-log" ] || break
+done
+set +C
 [ -d "$d" ] || exit 255
 # The watch's ping: fails once the host's "dead" file is there.
 if [ "$cmd" = true ]; then [ -f "$d/dead" ] && exit 255; exit 0; fi
@@ -198,6 +206,7 @@ export function setup(hosts: Record<string, Host>, opts: { home?: string } = {})
   const bin = path.join(tmp, 'bin');
   const repo = path.join(tmp, 'repo');
   fs.mkdirSync(bin, { recursive: true });
+  fs.mkdirSync(path.join(fake, 'ssh-log'), { recursive: true });
   fs.mkdirSync(path.join(repo, 'scripts'), { recursive: true });
   fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
   fs.writeFileSync(path.join(bin, 'ssh'), FAKE_SSH, { mode: 0o755 });
@@ -253,12 +262,22 @@ export function setup(hosts: Record<string, Host>, opts: { home?: string } = {})
         env: { ...base, HOME: home, TMPDIR: tmpdir, PATH: `${bin}:${process.env.PATH}`, FAKE: fake, PEEK: peek, THREADBEAR_CHECK_STAY_SECS: String(staySecs), ...env },
       });
       const read = (f: string) => (fs.existsSync(path.join(fake, f)) ? fs.readFileSync(path.join(fake, f), 'utf8') : '');
+      const readSsh = () => {
+        const dir = path.join(fake, 'ssh-log');
+        if (!fs.existsSync(dir)) return '';
+        return fs
+          .readdirSync(dir)
+          .sort()
+          .map((f) => fs.readFileSync(path.join(dir, f), 'utf8'))
+          .map((s) => (s.endsWith('\n') ? s : `${s}\n`))
+          .join('');
+      };
       // The copies left on each host afterwards.
       const left = (h: string) => {
         const runs = path.join(fake, h, 'home', '.cache', 'threadbear-check', 'runs');
         return fs.existsSync(runs) ? fs.readdirSync(runs) : [];
       };
-      return { ...r, waits: read('waits.log'), turns: read('turns.log'), ssh: read('ssh.log'), sshOpts: read('ssh-opts.log'), rsyncPeek: read('rsync-peek'), copies: read('copies.log').trim().split('\n').filter(Boolean), left, peek: read('peek') };
+      return { ...r, waits: read('waits.log'), turns: read('turns.log'), ssh: readSsh(), sshOpts: read('ssh-opts.log'), rsyncPeek: read('rsync-peek'), copies: read('copies.log').trim().split('\n').filter(Boolean), left, peek: read('peek') };
     },
   };
 }

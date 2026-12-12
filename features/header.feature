@@ -95,6 +95,29 @@ Feature: The thread's bar, banners and notes
     When I press Escape
     Then the share popover is closed
 
+  # The popover opens under the share button, clear of the bar, so a click on
+  # the ... button beside it reaches it: drawn over the bar, it took that click
+  # and nothing happened (the fuzzing run, 10 Dec 2026).
+  @header.share @header.more
+  Scenario: The ... button opens its menu with the share popover up
+    When I open the thread "Compare account picker designs"
+    And I click the share button
+    Then the share popover is open
+    When I click "Anyone with the link" in the share popover
+    And I click the ... button
+    Then the share popover is closed
+    And exactly one context menu offers "Copy thread id"
+
+  # The press that closes it mustn't also open it again: the popover's
+  # press-outside closed it and the button's click that followed reopened it.
+  @header.share
+  Scenario: The share button closes its own popover
+    When I open the thread "Morning brief"
+    And I click the share button
+    Then the share popover is open
+    When I click the share button
+    Then the share popover is closed
+
   @banner.error
   Scenario: An error shows in a bar until it's dismissed
     When an error "Thread not found" happens

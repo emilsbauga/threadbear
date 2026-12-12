@@ -62,7 +62,7 @@ export type CodexTimings = AppServerTimings & {
   closingRetryForMs: number; // ... for at most this long
   terminateMs: number; // backgroundTerminals list/terminate after an interrupt
 };
-export const DEFAULT_CODEX_TIMINGS: CodexTimings = {
+const DEFAULT_CODEX_TIMINGS: CodexTimings = {
   requestMs: 30_000,
   turnStartMs: 60_000,
   spawnRetryMs: 1000,
@@ -75,10 +75,10 @@ export const DEFAULT_CODEX_TIMINGS: CodexTimings = {
   terminateMs: 5000,
 };
 
-export type NormalizerFactory = (ctx: NormalizerContext, o: { threadId: string }) => CodexNormalizerLike;
+type NormalizerFactory = (ctx: NormalizerContext, o: { threadId: string }) => CodexNormalizerLike;
 
 // How long readLimits waits for Codex's answer before giving up.
-export const READ_LIMITS_TIMEOUT_MS = 30_000;
+const READ_LIMITS_TIMEOUT_MS = 30_000;
 
 export type CodexAdapterDeps = {
   // What the next process starts (E's codexBinary(): Threadbear's own copy,
@@ -490,20 +490,20 @@ export function codexModelChoices(rows: unknown[]): ModelChoice[] {
 // Threadbear's two permission modes in Codex's terms (docs/archive/step4-plan.md,
 // "Permission modes"). approvalsReviewer is always sent: another account's
 // config.toml could route approvals to Codex's auto-reviewer instead.
-export function threadPolicy(mode: PermissionMode): Pick<ThreadStartParams, 'approvalPolicy' | 'approvalsReviewer' | 'sandbox'> {
+function threadPolicy(mode: PermissionMode): Pick<ThreadStartParams, 'approvalPolicy' | 'approvalsReviewer' | 'sandbox'> {
   return mode === 'full'
     ? { approvalPolicy: 'never', sandbox: 'danger-full-access', approvalsReviewer: 'user' }
     : { approvalPolicy: 'on-request', sandbox: 'read-only', approvalsReviewer: 'user' };
 }
 
-export function turnPolicy(mode: PermissionMode): Pick<TurnStartParams, 'approvalPolicy' | 'approvalsReviewer' | 'sandboxPolicy'> {
+function turnPolicy(mode: PermissionMode): Pick<TurnStartParams, 'approvalPolicy' | 'approvalsReviewer' | 'sandboxPolicy'> {
   const sandboxPolicy: SandboxPolicy = mode === 'full' ? { type: 'dangerFullAccess' } : { type: 'readOnly', networkAccess: false };
   return { approvalPolicy: mode === 'full' ? 'never' : 'on-request', sandboxPolicy, approvalsReviewer: 'user' };
 }
 
 // Sent on thread/start and on every resume: the rollout doesn't keep config
 // overrides (spike 3).
-export function threadConfig(threadId: string, key?: string): Record<string, unknown> {
+function threadConfig(threadId: string, key?: string): Record<string, unknown> {
   return {
     // Adds to config.toml's own [shell_environment_policy.set] rather than
     // replacing it (spike 3), so the commands Codex runs know their thread
@@ -527,7 +527,7 @@ export function threadConfig(threadId: string, key?: string): Record<string, unk
 // and args) and config.toml's entry of that name adds nothing that changes
 // how it runs (an env like NODE_OPTIONS could load other code into it), and
 // then only with its read tools (Codex's review, 26 Nov 2026).
-export const COORDINATOR_CODEX_ARGS = ['--disable', 'plugins', '--disable', 'apps'];
+const COORDINATOR_CODEX_ARGS = ['--disable', 'plugins', '--disable', 'apps'];
 const COORDINATOR_MCP_KEEP = 'agent-archive';
 const PLAIN_ARCHIVE_KEYS = new Set(['command', 'args', 'enabled', 'startup_timeout_sec', 'tool_timeout_sec']);
 

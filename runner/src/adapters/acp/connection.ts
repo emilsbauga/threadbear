@@ -23,7 +23,7 @@ export function genericRpcMessage(m: string): boolean {
 
 // The reason an error's `data` gives, when it gives one in words: a string,
 // or an object's message, error or detail.
-export function rpcDataMessage(data: unknown): string | undefined {
+function rpcDataMessage(data: unknown): string | undefined {
   if (typeof data === 'string') return data.trim() || undefined;
   if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
   const d = data as Record<string, unknown>;
@@ -35,7 +35,7 @@ export function rpcDataMessage(data: unknown): string | undefined {
 }
 
 // The HTTP status an error's `data` names (Grok's http_status), if any.
-export function rpcDataStatus(data: unknown): number | undefined {
+function rpcDataStatus(data: unknown): number | undefined {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
   const d = data as Record<string, unknown>;
   const v = d.http_status ?? d.httpStatus ?? d.status;
@@ -283,7 +283,7 @@ export type AcpProcessOptions = {
 };
 
 // The ACP version this client speaks; initialize's answer must match it.
-export const ACP_VERSION = 1;
+const ACP_VERSION = 1;
 
 export class AcpProcess {
   // Set by the session. A request from the agent with no handler is refused

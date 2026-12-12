@@ -33,7 +33,7 @@ export function foldedMessage(m: { role: string; origin?: string; text: string }
 // The folded line's words: what a schedule's check found when it found
 // something (the brief is the same every run), or else the message's first
 // sentence, without its Markdown.
-export function gist(body: string): string {
+function gist(body: string): string {
   const found = 'Its check found this:';
   const at = body.lastIndexOf(found);
   if (at >= 0) {
@@ -69,7 +69,7 @@ type Node = { type: string; value?: string; children?: Node[] };
 
 // The words of some Markdown, a block to a line, code blocks' contents
 // included (thread_find.rs `markdown_words`).
-export function markdownWords(text: string): string {
+function markdownWords(text: string): string {
   let tree: Node;
   try {
     tree = fromMarkdown(text, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] }) as Node;

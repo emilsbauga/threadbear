@@ -161,18 +161,18 @@ test('tally: Codex counts each total less the last, with cached input as cache r
 test('tally: old files are skipped on the first read, old hours are dropped, rows filter by time', async () => {
   const s = setup();
   const old = path.join(s.claudeDir, 'projects', 'proj', 'old.jsonl');
-  fs.writeFileSync(old, assistant('o1', '2026-10-01T10:00:00Z', { input: 99 }) + '\n');
-  const oldTime = new Date('2026-10-01T10:00:00Z');
+  fs.writeFileSync(old, assistant('o1', '2026-07-01T10:00:00Z', { input: 99 }) + '\n');
+  const oldTime = new Date('2026-07-01T10:00:00Z');
   fs.utimesSync(old, oldTime, oldTime);
   const f = path.join(s.claudeDir, 'projects', 'proj', 'a.jsonl');
-  fs.writeFileSync(f, assistant('a1', '2026-10-13T10:00:00Z', { input: 7 }) + '\n' + assistant('a2', '2026-10-29T08:00:00Z', { input: 3 }) + '\n');
+  fs.writeFileSync(f, assistant('a1', '2026-07-20T10:00:00Z', { input: 7 }) + '\n' + assistant('a2', '2026-10-29T08:00:00Z', { input: 3 }) + '\n');
   const t = s.make();
   await t.pass();
-  // 10-13 is more than 15 days before 10-29: its hour isn't kept.
+  // 07-20 is more than 92 days before 10-29: its hour isn't kept.
   assert.deepEqual(hoursOf(t, 'claude-a'), [[H('2026-10-29T08:00:00Z'), 3, 0, 0, 0]]);
-  s.clock.advance(16 * 24 * HOUR_MS);
+  s.clock.advance(93 * 24 * HOUR_MS);
   await t.pass();
-  assert.deepEqual(t.rows(0), [], 'everything is older than 15 days now');
+  assert.deepEqual(t.rows(0), [], 'everything is older than 92 days now');
   await t.flushed();
   const t2 = s.make();
   await t2.pass();
@@ -265,6 +265,35 @@ test('history: UsageStore feeds it, and a draining runner writes nothing', () =>
   assert.deepEqual(history.rows(0)[0].samples.map((s) => s[1]), [70, 60], 'still kept in memory');
 });
 
+test('tally: a token-tally.json kept for 15 days is read again from scratch, so 90 days fill in', async () => {
+  const s = setup();
+  const f = path.join(s.claudeDir, 'projects', 'proj', 'long.jsonl');
+  fs.writeFileSync(f, assistant('l1', '2026-09-20T10:00:00Z', { input: 5 }) + '\n' + assistant('l2', '2026-10-29T08:00:00Z', { input: 3 }) + '\n');
+  const st = fs.statSync(f);
+  // What a runner from before 9 Dec 2026 left: the file read to its end,
+  // the September line left out as older than 15 days, and no keepDays.
+  fs.writeFileSync(path.join(s.data, 'token-tally.json'), JSON.stringify({
+    version: 1,
+    ready: true,
+    hours: { 'claude-a': [[H('2026-10-29T08:00:00Z'), 3, 0, 0, 0]] },
+    files: { [fs.realpathSync(f)]: { account: 'claude-a', size: st.size, mtimeMs: st.mtimeMs, offset: st.size } },
+  }));
+  const t = s.make();
+  assert.equal(t.isReady(), false, 'not ready until the longer read is done');
+  await t.pass();
+  assert.equal(t.isReady(), true);
+  assert.deepEqual(hoursOf(t, 'claude-a'), [
+    [H('2026-09-20T10:00:00Z'), 5, 0, 0, 0],
+    [H('2026-10-29T08:00:00Z'), 3, 0, 0, 0],
+  ]);
+  await t.flushed();
+  // Kept with keepDays now, so the next start doesn't read it all again or count it twice.
+  const t2 = s.make();
+  assert.equal(t2.isReady(), true);
+  await t2.pass();
+  assert.deepEqual(hoursOf(t2, 'claude-a'), hoursOf(t, 'claude-a'));
+});
+
 test('usage.stats: the shape, days filtering both, and bad days', async () => {
   const s = setup();
   fs.writeFileSync(
@@ -287,7 +316,7 @@ test('usage.stats: the shape, days filtering both, and bad days', async () => {
   ]);
   const one = m({ days: 1 }) as { tokens: { hours: unknown[] }[] };
   assert.equal(one.tokens[0].hours.length, 1);
-  for (const days of [0, 15, 2.5, '3']) {
+  for (const days of [0, 93, 2.5, '3']) {
     assert.throws(() => m({ days }), (e: unknown) => e instanceof RpcError && e.code === -32602);
   }
 });
@@ -362,8 +391,8 @@ test('tally: OpenCode v2 db counts tokens and spend, catches streaming completio
   insertV2(db, { id: 'a2', at: '2026-10-29T09:20:00Z', provider: 'opencode', model: 'seaglass-alpha-free', cost: 0, tokens: { input: 40, output: 10 } });
   // Streaming message with no cost or tokens yet.
   insertV2(db, { id: 'a3', at: '2026-10-29T10:05:00Z', provider: 'google', model: 'gemini-4-neon', done: false });
-  // Message older than 15 days is ignored.
-  insertV2(db, { id: 'old', at: '2026-10-10T10:00:00Z', provider: 'google', model: 'gemini-4-neon', cost: 50, tokens: { input: 999 } });
+  // Message older than 92 days is ignored.
+  insertV2(db, { id: 'old', at: '2026-07-10T10:00:00Z', provider: 'google', model: 'gemini-4-neon', cost: 50, tokens: { input: 999 } });
   db.close();
 
   const accounts: TallyAccount[] = [{ id: 'opencode-main', provider: 'opencode', configDir: path.join(home, 'cfg') }];
@@ -428,8 +457,8 @@ test('tally: OpenCode v2 db counts tokens and spend, catches streaming completio
   const stats = usageStatsMethods({ tally: t2, history, clock })['usage.stats']({ days: 1 }) as { spend?: unknown };
   assert.deepEqual(stats.spend, t2.spendRows(NOW - 24 * HOUR_MS));
 
-  // Prunes after 15 days.
-  clock.advance(16 * 24 * HOUR_MS);
+  // Prunes after 92 days.
+  clock.advance(93 * 24 * HOUR_MS);
   await t2.pass();
   assert.deepEqual(t2.spendRows(0), []);
 });

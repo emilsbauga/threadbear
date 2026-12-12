@@ -41,7 +41,7 @@ import { movingFreezes } from './moves.ts';
 // Older primary runners read this marker to choose the challenge.
 export type DrainInfo = { pid: number; port: number; version: string; release?: string; since: string; threads: string[]; auth?: 'challenge' };
 export type Bucket = 'inbox' | 'snoozed' | 'archived';
-export const ALL_BUCKETS: Bucket[] = ['inbox', 'snoozed', 'archived'];
+const ALL_BUCKETS: Bucket[] = ['inbox', 'snoozed', 'archived'];
 
 export function drainFile(home: string, pid: number): string {
   return path.join(paths.run(home), `drain-${pid}.json`);
@@ -52,7 +52,7 @@ export function processRegistryProof(key: string, nonce: string, entries: Entry[
   return crypto.createHmac('sha256', key).update('threadbear-process-registry-v1\n').update(nonce).update('\n').update(JSON.stringify(entries)).update('\n').update(JSON.stringify(authority)).digest('hex');
 }
 
-export function validProcessRegistryProof(key: string, nonce: string, entries: Entry[], proof: unknown, authority: Record<string, PermissionMode> = {}): boolean {
+function validProcessRegistryProof(key: string, nonce: string, entries: Entry[], proof: unknown, authority: Record<string, PermissionMode> = {}): boolean {
   return typeof proof === 'string' && /^[0-9a-f]{64}$/.test(proof) && crypto.timingSafeEqual(Buffer.from(proof, 'hex'), Buffer.from(processRegistryProof(key, nonce, entries, authority), 'hex'));
 }
 
@@ -96,7 +96,7 @@ export function runnerAlive(pid: number, info = processInfo(pid), windows = IS_W
   return /main\.ts/.test(info.command) || (windows && /^node(\.exe)?$/i.test(info.command.trim()));
 }
 
-export function bucketOf(t: Pick<ThreadSummary, 'archivedAt' | 'snoozedUntil'>, now: number): Bucket {
+function bucketOf(t: Pick<ThreadSummary, 'archivedAt' | 'snoozedUntil'>, now: number): Bucket {
   if (t.archivedAt) return 'archived';
   if (t.snoozedUntil && Date.parse(t.snoozedUntil) > now) return 'snoozed';
   return 'inbox';
@@ -130,7 +130,7 @@ function marked(t: ThreadSummary): ThreadSummary {
 
 // Peers.openCards: how long startup waits for it, and its page size (the
 // most threads.events gives).
-export const OPEN_CARDS_DEADLINE_MS = 5_000;
+const OPEN_CARDS_DEADLINE_MS = 5_000;
 const OPEN_CARDS_PAGE = 10_000;
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
@@ -192,6 +192,17 @@ export function scheduledSendMethods(runner: Pick<Runner, 'sendScheduled' | 'fin
       return deliver(p);
     },
   };
+}
+
+// The outside content holding back a thread this runner doesn't have
+// (runner/outside.ts), for the scheduler as it sends a run. By the old
+// runner's summary while it has the thread. One on its way here from a
+// runner that went (not taken in yet, so nobody's summary has it) is read
+// from its saved record, which that runner wrote the mark to (Codex's and
+// Opus's second reviews, 10 Dec 2026).
+export function outsideElsewhere(peers: { find(threadId: string): ThreadSummary | undefined }, store: { load(threadId: string): { outside?: { source: string } } | undefined }, threadId: string): string | undefined {
+  const there = peers.find(threadId);
+  return there ? there.outside?.source : store.load(threadId)?.outside?.source;
 }
 
 export async function sendScheduled(runner: Pick<Runner, 'sendScheduled' | 'has'>, peers: Pick<Peers, 'call'>, threadId: string, text: string, scheduleId: string, run?: string, since?: number, preserve?: boolean, ceiling?: PermissionMode, outside?: string): Promise<{ turnId: string }> {
@@ -441,9 +452,22 @@ export class Peers {
     try {
       const hello = await withTimeout(client.call<{ threads: string[]; version?: string; release?: string }>('drain.hello', this.deps.projectWaitReport ? { projectWaitReports: true } : {}), left());
       peer.info = { ...info, threads: hello.threads, version: hello.version ?? info.version, release: hello.release ?? info.release };
-      const { threads } = await withTimeout(client.call<{ threads: ThreadSummary[] }>('threads.list', { include: ALL_BUCKETS }), left());
       const keeps = new Set(hello.threads);
-      for (const t of threads) if (keeps.has(t.id)) peer.threads.set(t.id, marked(t));
+      // Taken as the reply is read (client.ts's `first`), not when this
+      // function next runs: a thread.updated right behind the reply is
+      // handled before that, and onNotification drops one for a thread it
+      // doesn't have yet. The summary then stayed as listed until the
+      // thread's next change, without a mode lowered or a hold by outside
+      // content (runner/outside.ts) that came in between, which the gate
+      // reads from it (Codex's and Opus's reviews, 10 Dec 2026).
+      let seeded = false;
+      const seed = (listed: { threads: ThreadSummary[] }) => {
+        if (seeded) return;
+        seeded = true;
+        for (const t of listed.threads) if (keeps.has(t.id)) peer.threads.set(t.id, marked(t));
+      };
+      // (Again after: a client that doesn't hand the reply over first, a test's.)
+      seed(await withTimeout(client.call<{ threads: ThreadSummary[] }>('threads.list', { include: ALL_BUCKETS }, seed), left()));
       // Live events for each, from here on. The backlog isn't needed: a
       // client that subscribes gets its own through threads.subscribe.
       for (const id of peer.threads.keys()) await withTimeout(client.call('threads.subscribe', { threadId: id, afterSeq: Number.MAX_SAFE_INTEGER }), left());
@@ -656,7 +680,16 @@ export class Peers {
 
   private async finishTakeIn(peer: Peer, left: string[]): Promise<void> {
     if (this.closing) return;
-    this.deps.log.warn('a draining runner went away with threads on it; taking them as after a crash', { pid: peer.info.pid, threads: left });
+    // A runner that finishes takes its drain file with it (main.ts's stop),
+    // so with the file gone it handed these over, or saved them as it
+    // stopped, and only its word of it was lost: a primary that writes twice
+    // to a runner that has gone before it reads (a start-up freeze, then the
+    // process-entries timer) has the socket closed under it, the
+    // drain.handedOver in it unread (10 Dec 2026). Nothing to report, and
+    // taken in the same way: that leaves a thread at rest as it is.
+    const finished = !fs.existsSync(drainFile(this.deps.home, peer.info.pid));
+    if (finished) this.deps.log.info('a draining runner finished before its last word was read; taking its threads from disk', { pid: peer.info.pid, threads: left });
+    else this.deps.log.warn('a draining runner went away with threads on it; taking them as after a crash', { pid: peer.info.pid, threads: left });
     await this.cleanUp(peer.info.pid);
     // One that can't be taken in stays arriving, so its row isn't taken for stale.
     this.adoptWhenStarted(() => {

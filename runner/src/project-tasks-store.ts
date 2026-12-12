@@ -19,14 +19,14 @@ import { PROJECT_TASK_METADATA_API_VERSION } from './sync.ts';
 export { TASK_KINDS, TASK_PRIORITIES, TASK_TITLE_MAX };
 export const TASK_TYPES = ['task', 'question'] as const;
 export const TASK_STATES = ['todo', 'doing', 'waiting', 'done', 'dropped'] as const;
-export type TaskType = (typeof TASK_TYPES)[number];
+type TaskType = (typeof TASK_TYPES)[number];
 export type TaskState = (typeof TASK_STATES)[number];
 type TaskPriority = (typeof TASK_PRIORITIES)[number];
 type TaskKind = (typeof TASK_KINDS)[number];
 type TaskLink = { title?: string; url: string };
 export type TaskOwner = { kind: 'you' } | { kind: 'agent' } | { kind: 'person'; name: string };
-export type TaskOption = { label: string; does?: string };
-export type TaskBy = 'you' | 'agent' | 'librarian';
+type TaskOption = { label: string; does?: string };
+type TaskBy = 'you' | 'agent' | 'librarian';
 
 export type ProjectTask = {
   id: string;
@@ -95,7 +95,7 @@ export type TaskEdit = {
 };
 
 // Done and dropped tasks stay listed this long after they close.
-export const CLOSED_SHOWN_MS = 30 * 24 * 3600_000;
+const CLOSED_SHOWN_MS = 30 * 24 * 3600_000;
 const RETRY_MS = 30_000;
 
 const isClosed = (t: Pick<ProjectTask, 'state'>): boolean => t.state === 'done' || t.state === 'dropped';
@@ -559,12 +559,12 @@ export class ProjectTaskStore {
   }
 }
 
-export function newTaskId(): string {
+function newTaskId(): string {
   return `t_${crypto.randomBytes(8).toString('hex').slice(0, 10)}`;
 }
 
 // Titles stay short and plain: one line, no trailing full stop.
-export function cleanTitle(title: string): string {
+function cleanTitle(title: string): string {
   const t = title.replace(/\s+/g, ' ').trim().replace(/\.$/, '');
   if (!t) throw bad('A task needs a title.');
   if (t.length > TASK_TITLE_MAX) throw bad(`Keep the title to ${TASK_TITLE_MAX} characters or fewer (it has ${t.length}), like a Linear issue's: put the rest in details.`);
@@ -675,7 +675,7 @@ function links(v: unknown): TaskLink[] | null | undefined {
   return v as TaskLink[];
 }
 
-export function taskEdit(p: Record<string, unknown>): TaskEdit {
+function taskEdit(p: Record<string, unknown>): TaskEdit {
   if (p.rev !== undefined && typeof p.rev !== 'number') throw bad('rev must be a number.');
   return {
     ...(typeof p.rev === 'number' ? { rev: p.rev } : {}),
@@ -731,7 +731,7 @@ export type TaskControl = {
   update(id: string, e: TaskEdit): Promise<ProjectTask>;
 };
 
-export const DRAIN_TASK_OPS = ['list', 'find', 'create', 'update'] as const;
+const DRAIN_TASK_OPS = ['list', 'find', 'create', 'update'] as const;
 export type DrainTaskOp = (typeof DRAIN_TASK_OPS)[number];
 
 // drain.tasks (docs/protocol/updates.md, "Handovers"): a kept thread's task

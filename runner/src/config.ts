@@ -25,7 +25,7 @@ export const RUNNER_VERSION = RELEASE.version;
 // goes in their runner.json's defaults.cwd.
 export const DEFAULT_CWD = '~';
 export const DEFAULT_PORT = 8797;
-export const DEFAULT_MAX_LIVE = 6;
+const DEFAULT_MAX_LIVE = 6;
 
 // Notes shown with an account in the app's account menu (runner.json
 // accountNotes, e.g. { "claude-2": "Work only" }). None by
@@ -38,7 +38,7 @@ export const DEFAULT_ACCOUNT_NOTES: Record<string, string> = {};
 // person's folders would otherwise apply to anyone's second login. A runner.json `pools` list carries its own folders.
 export const DEFAULT_POOL_FOLDERS: Record<string, string[]> = {};
 
-export type CliUpdatesConfig = {
+type CliUpdatesConfig = {
   claude: CliPolicy;
   codex: CliPolicy;
   // The ACP agents: absent is off, as they have no version feed to notify from.
@@ -51,7 +51,7 @@ export type CliUpdatesConfig = {
   // Other CLIs' update commands, run daily (updates/extra.ts). None by default.
   extra?: ExtraUpdate[];
 };
-export const DEFAULT_CLI_UPDATES: CliUpdatesConfig = { claude: 'auto', codex: 'auto', checkMinutes: 60, keepCodexVersions: 2, extra: [] };
+const DEFAULT_CLI_UPDATES: CliUpdatesConfig = { claude: 'auto', codex: 'auto', checkMinutes: 60, keepCodexVersions: 2, extra: [] };
 
 // Everything that differs between the real install and a test lives here, so
 // tests can point THREADBEAR_HOME and THREADBEAR_PORT somewhere harmless and
@@ -267,6 +267,10 @@ export type RunnerJson = {
   // threads when you didn't need to read the reply (runner/inbox-guess.ts).
   // Off unless true.
   quietInbox?: boolean;
+  // prAutoFix: false stops the runner watching a pull request a thread opens
+  // as if its auto-fix wand had been clicked (runner/pr-watch.ts). On when
+  // absent.
+  prAutoFix?: boolean;
   // bringIn: how often a fork's runner starts a thread to bring in Mike's
   // releases (bring-in.ts): every so many days, 'important' or 'off'.
   // checkup: false stops that thread offering Mike a check-up (checkup.ts).
@@ -314,12 +318,12 @@ export type RunnerJson = {
 // What defaults.permissionMode may be. Not Plan first: that waits for Mike
 // to approve a plan, so a thread nobody's watching (a schedule, one from
 // the phone) would only sit there.
-export type DefaultMode = Exclude<PermissionMode, 'plan'>;
+type DefaultMode = Exclude<PermissionMode, 'plan'>;
 // See Config.labPanelLines.
-export const LAB_PANEL_LINES = 150;
+const LAB_PANEL_LINES = 150;
 
 
-export function defaultModeOf(v: unknown): DefaultMode | undefined {
+function defaultModeOf(v: unknown): DefaultMode | undefined {
   return v === 'full' || v === 'ask' || v === 'auto' ? v : undefined;
 }
 
@@ -369,7 +373,7 @@ export class RunnerJsonError extends Error {
 // "...secret..." is not valid JSON"), and this goes to the log, an RPC
 // error and, through a logged warning, Sentry. Only its generic part and a
 // line and column worked out here.
-export function jsonProblem(text: string, error: unknown): string {
+function jsonProblem(text: string, error: unknown): string {
   if (!text.trim()) return 'it is empty';
   const message = error instanceof Error ? error.message : '';
   const at = /^(.*?) in JSON at position (\d+)/.exec(message);
@@ -658,7 +662,7 @@ function cliUpdatesConfig(raw: Partial<CliUpdatesConfig> | undefined, envValue: 
   };
 }
 
-export const DEFAULT_SMALL_MODEL_POOL = 'claude';
+const DEFAULT_SMALL_MODEL_POOL = 'claude';
 
 // Small-job providers in Mike's chosen order (runner.json `models.providers`).
 // Lenient on disk: unknown or non-smallJobs entries are skipped, duplicates
@@ -683,7 +687,7 @@ export function smallJobProviderProblem(raw: unknown): string | undefined {
   return undefined;
 }
 
-export function modelSettingsFrom(json: RunnerJson): Config['models'] {
+function modelSettingsFrom(json: RunnerJson): Config['models'] {
   const folders = json.models?.privateFolders;
   const pool = json.models?.pool;
   const providers = parseSmallJobProviders(json.models?.providers);

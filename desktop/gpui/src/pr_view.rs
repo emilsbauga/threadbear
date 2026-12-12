@@ -120,7 +120,13 @@ impl PrPanes {
             // The words the tab draws, for the specs.
             Some(PrLoad::Ready(pr)) => {
                 let (checks, failed) = rules::checks_summary(&pr.checks);
-                json!({ "title": pr.title, "state": pr.state.words(), "status": rules::status_words(pr), "checks": checks, "failed": failed, "files": pr.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(), "filesLater": pr.files_later, "activity": pr.activity.iter().map(|a| a.body.clone()).collect::<Vec<_>>(), "canMerge": pr.can_merge, "fromCache": self.from_cache.contains(url) })
+                let (syntax_lines, word_diff_lines) =
+                    (0..pr.files.len()).fold((0usize, 0usize), |(syn, word), i| {
+                        let s =
+                            crate::rows::diff::diff_highlight_stats(&format!("pr-diff-{url}-{i}"));
+                        (syn + s.syntax_lines, word + s.word_diff_lines)
+                    });
+                json!({ "title": pr.title, "state": pr.state.words(), "status": rules::status_words(pr), "checks": checks, "failed": failed, "files": pr.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(), "filesLater": pr.files_later, "activity": pr.activity.iter().map(|a| a.body.clone()).collect::<Vec<_>>(), "canMerge": pr.can_merge, "fromCache": self.from_cache.contains(url), "diffHighlights": { "syntaxLines": syntax_lines, "wordDiffLines": word_diff_lines } })
             }
             Some(PrLoad::Failed(e)) => json!({ "error": e }),
             _ => json!("loading"),
@@ -1593,7 +1599,7 @@ impl SidePane {
                         .py(px(4.))
                         .overflow_hidden()
                         .child(crate::rows::diff::diff_with_note(
-                            SharedString::from(format!("pr-diff-{i}")),
+                            SharedString::from(format!("pr-diff-{url}-{i}")),
                             std::slice::from_ref(&diff),
                             usize::MAX,
                             8.,

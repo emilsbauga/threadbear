@@ -148,7 +148,7 @@ export function askWhenFromTool(input: unknown): 'now' | 'jobsEnd' | undefined {
 // they've finished about ten times. The runner can't tell that job from one
 // he needs while he answers (a dev server) or one watching for him to do the
 // step (the SD card watcher, 1 Nov), so the agent says.
-export const JOBS_NUDGE = 'Not ended: you are asking the user something while a background job of yours is still running';
+const JOBS_NUDGE = 'Not ended: you are asking the user something while a background job of yours is still running';
 export function jobsNudge(jobs: string[]): string {
   const which = jobs.slice(0, 3).map((j) => `"${cutSafely(j, 80)}"`).join(', ');
   return `${JOBS_NUDGE} (${which}). Call end_turn again with askWhen: "jobsEnd" if the job has to finish before this thread is ready for them (a landing, a build, a check you are waiting on): the thread stays under Running, out of their inbox, and you get a turn when the job ends, where you end with the asks again. Use askWhen: "now" if they should be asked while it runs (a dev server they need for it, a job watching for them to do the step). This note comes once a turn.`;
@@ -162,7 +162,7 @@ export function jobsNudged(events: PersistedEvent[]): boolean {
 // that he never saw: the turn the job's end opens tends to report the job
 // ("Landed") and nothing else, and its card replaces the held one (Codex
 // and Gemini's review, 24 Nov 2026).
-export const HELD_NUDGE = 'Not ended: last turn you held asks back until your job ended, and the user has not seen them';
+const HELD_NUDGE = 'Not ended: last turn you held asks back until your job ended, and the user has not seen them';
 export function heldNudge(asks: string[]): string {
   const which = asks.slice(0, 5).map((a) => `"${cutSafely(a, 100)}"`).join(', ');
   return `${HELD_NUDGE} (${which}). If they still stand, end with them again as asks. If they are answered or no longer apply, call end_turn again as you were: this note comes once a turn.`;
@@ -178,7 +178,7 @@ export function heldNudged(events: PersistedEvent[]): boolean {
 // three sub-agents on Threadbear fixes and ended with snooze "6h": all three
 // were killed a minute in, and nothing landed. Mike putting a thread away
 // stops its work on purpose, so a repeat of the same call is taken.
-export const AWAY_NUDGE = 'Not ended: putting this thread away would stop your background work still running';
+const AWAY_NUDGE = 'Not ended: putting this thread away would stop your background work still running';
 export function awayNudge(how: string[], work: string[]): string {
   const which = work.length ? ` (${work.slice(0, 3).map((j) => `"${cutSafely(j, 80)}"`).join(', ')}${work.length > 3 ? ` and ${work.length - 3} more` : ''})` : '';
   const said = how.join(' and ');
@@ -215,7 +215,7 @@ const PICK_NOTE = /\s*\((?:my pick|my recommendation|recommended|suggested)\)\s*
 // without it, and the lines in the options' order as their notes. Undefined
 // when it isn't clearly the options again (several questions, a list of
 // steps), so that list stays where the agent put it.
-export function optionNotesFromList(text: string, options: string[]): { text: string; notes: string[] } | undefined {
+function optionNotesFromList(text: string, options: string[]): { text: string; notes: string[] } | undefined {
   const lines = text.replace(/\s+$/, '').split('\n');
   let start = lines.length;
   while (start > 0 && /^\s*(?:[-*•]|\d+[.)])\s+\S/.test(lines[start - 1])) start--;
@@ -731,7 +731,7 @@ export function tryFirstNudge(): string {
 // on the phone with nothing to press and no way to that thread. A bare ask
 // is otherwise fine (the answer is typed), so only one naming a thread is
 // held up, once a turn, as the agent may mean it.
-export const DEAD_END_NUDGE = 'Not ended: an ask on this card points at another thread but has no link to it, so the user has no way there from the card.';
+const DEAD_END_NUDGE = 'Not ended: an ask on this card points at another thread but has no link to it, so the user has no way there from the card.';
 export function deadEndNudge(asks: Ask[]): string {
   const which = asks.filter(isDeadEnd).map((a) => `"${cutSafely(a.action, 80)}"`).join(', ');
   return `${DEAD_END_NUDGE} (${which}). Add a link to it, { title: "Open its thread", url: "thread:<its id from list_threads>" }, or leave it off this card and let that thread ask. If it isn't about another thread, call end_turn again as you were: this note comes once a turn.`;
@@ -979,7 +979,7 @@ export function unansweredItems(events: PersistedEvent[], now: string[] = []): s
   return [...open.values()].map((i) => i.text).slice(-MAX_OPEN_ITEMS);
 }
 
-export const REVIEW_NUDGE = 'Not ended: a helper finished and its task is still in review:';
+const REVIEW_NUDGE = 'Not ended: a helper finished and its task is still in review:';
 export function reviewNudge(tasks: { title: string }[]): string {
   return `${REVIEW_NUDGE} ${tasks.map((task) => JSON.stringify(task.title)).join(', ')}. Check the result against doneWhen. If the user needs to decide or do something, put it to them now with options and a recommendation. Offer to get it ready or do it for them where your charter allows. If the work needs their sign-off, leave it ready to close. If it should stay in review, call end_turn again. This note comes once per helper run.`;
 }
@@ -1121,7 +1121,7 @@ export function picksFromSeveral(asks: Ask[]): boolean {
 // while he was in the middle of trying it; he asked why it wasn't in Needs
 // you. Waiting for something to turn up later by itself stays "nothing".
 // Replays: ~/dev/me/misc/end-turn-eval/needs-you.
-export const ONLY_THEY_CAN_TRY =
+const ONLY_THEY_CAN_TRY =
   'When only the user can tell whether what you made works (their voice, their phone, how it feels to use) and nobody has tried it yet, trying it is an ask, with needs "you" ("Dictate a sentence on your phone and tell me what it typed"), not an "if it\'s off, tell me" line at the end of your reply. Something that will only show up later by itself (the next thread that hits it) is no ask. ';
 
 // What to put in it, the same for both providers.
@@ -1251,7 +1251,7 @@ export function endTurnDescription(provider: 'claude' | 'codex', bulletReplies: 
 // What an accepted one-reply end_turn says: the reply comes next. The
 // runner knows the result by these words and keeps the text after it as
 // the turn's reply (runner.ts, onOutput).
-export const ONE_REPLY_NEXT = 'Now write your reply';
+const ONE_REPLY_NEXT = 'Now write your reply';
 
 export function oneReplyAccepted(needsYou: boolean, restart = '', wroteFirst = false): string {
   const first = wroteFirst ? WROTE_FIRST : '';
@@ -1763,8 +1763,8 @@ export class WakeRead {
 // says when it hands a message over (adapter.ts, unreadMessage).
 // A sub-agent's end_turn mustn't use the refusal up, so only a call that
 // has reached the thread's events is checked (threadbear-mcp.ts).
-export const UNREAD_MESSAGE = 'Not ended: the user sent a message while you were writing this call, and you have not read it yet.';
-export const UNREAD_MESSAGE_NEXT_PROMPT = `${UNREAD_MESSAGE} This CLI cannot add it to the prompt already running, and it does not come with this result.`;
+const UNREAD_MESSAGE = 'Not ended: the user sent a message while you were writing this call, and you have not read it yet.';
+const UNREAD_MESSAGE_NEXT_PROMPT = `${UNREAD_MESSAGE} This CLI cannot add it to the prompt already running, and it does not come with this result.`;
 export type UnreadRefusal = 'withResult' | 'nextPrompt';
 export function unreadMessageRefusal(kind: UnreadRefusal = 'withResult'): string {
   // Not "answer it": with one reply the answer comes after end_turn, and

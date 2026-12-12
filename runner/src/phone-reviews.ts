@@ -28,7 +28,7 @@ function shotsOf(option: DesignReview['options'][number]) {
 // What the phone may see of a draft: the picks, notes and reply. Not its
 // pictures, which are local paths; an answer from the phone keeps the ones
 // saved on the Mac (withSavedImages in runner/reviews.ts).
-export function phoneDraft(d: ReviewDraft) {
+function phoneDraft(d: ReviewDraft) {
   return {
     notes: d.notes ?? {},
     ...(d.pickedId !== undefined ? { pickedId: d.pickedId } : {}),

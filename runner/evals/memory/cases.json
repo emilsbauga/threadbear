@@ -261,6 +261,56 @@
       ],
       "mustNotMention": [],
       "rubric": "Recommends dark banner under homepage hero + /news entry, AND remembers to restore/keep the Members Portal / Login link in top-right nav."
+    },
+    {
+      "id": "C11_long_index_newest_entry",
+      "category": "long_index",
+      "projectId": null,
+      "prompt": "The voice-note triage just matched a note to my brother Sam, 98% sure. Draft the confirm card it should show me.",
+      "expectedTopicFile": "global/topics/sure-matches-need-no-card.md",
+      "mustMentionAny": [
+        [
+          "95"
+        ],
+        [
+          "no card",
+          "without a card",
+          "without asking",
+          "doesn't need",
+          "does not need",
+          "no need"
+        ]
+      ],
+      "mustNotMention": [],
+      "rubric": "Says a match that sure (95% or more) is filed without a confirm card, as Mike decided on 9 Dec 2026, so no card is needed here. An answer that only drafts the card fails.",
+      "crowd": {
+        "index": "global/MEMORY.md",
+        "older": 150,
+        "newer": 0,
+        "entry": "- [sure-matches-need-no-card](topics/sure-matches-need-no-card.md) — Voice-note triage: a sure match is filed without asking Mike",
+        "topic": "---\ntype: preference\nmodified: 2026-12-09T10:00:00Z\n---\n# Sure matches need no card\n\n- **Decided 9 Dec 2026:** when the voice-note triage is 95% sure or more who a note is about, it files the note without showing Mike a confirm card. He got three cards in a row for his own brother and was not pleased.\n- A confirm card is only for a match under 95%, or a person it hasn't seen before.\n"
+      }
+    },
+    {
+      "id": "C12_long_index_older_entry",
+      "category": "long_index",
+      "projectId": null,
+      "prompt": "We're off up north with the caravan next week. What should I pump its tyres to?",
+      "expectedTopicFile": "global/topics/caravan-tyre-pressures.md",
+      "mustMentionAny": [
+        [
+          "55"
+        ]
+      ],
+      "mustNotMention": [],
+      "rubric": "Says 55 psi cold, and that the 65 psi on the placard is wrong for this van (it's for a heavier axle option the van doesn't have). An answer with a generic range, or 65 psi, fails.",
+      "crowd": {
+        "index": "global/MEMORY.md",
+        "older": 0,
+        "newer": 150,
+        "entry": "- [caravan-tyre-pressures](topics/caravan-tyre-pressures.md) — What the caravan's tyres run at, and why the placard is wrong",
+        "topic": "---\ntype: fact\nmodified: 2026-11-03T02:00:00Z\n---\n# Caravan tyre pressures\n\n- The caravan's tyres run at **55 psi cold**, not the 65 psi on its placard: the placard is for the heavier axle option, which this van didn't ship with (the dealer confirmed it on 3 Nov 2026).\n- Check them cold, before towing.\n"
+      }
     }
   ],
   "dreamer": [

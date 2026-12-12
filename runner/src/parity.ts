@@ -26,8 +26,8 @@
 
 import { drawParityDoc } from './draw-parity.ts';
 
-export type Where = 'yes' | { no: string };
-export type PhoneWhere = { via: string } | { no: string };
+type Where = 'yes' | { no: string };
+type PhoneWhere = { via: string } | { no: string };
 export type Row = { what: string; relay: Where; phone: PhoneWhere; ios?: { no: string }; android?: { no: string } };
 
 export const THREAD_REQUESTS: Record<string, Row> = {

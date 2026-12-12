@@ -5310,7 +5310,10 @@ test('agy usage runs as a group of its own, ended whole at its deadline even whe
       return true;
     }
   });
-  assert.deepEqual(registry.pids(), [], 'out of the registry');
+  // Its entry goes once its group has emptied: on a loaded CI box the group
+  // can outlive the SIGKILL by a moment (a child not yet reaped), and the
+  // entry then goes a grace period later (run 48719275481).
+  await until(() => registry.pids().length === 0);
 });
 
 test('agy usage that ends leaving a helper in its group with its output closed has the helper ended too', async () => {

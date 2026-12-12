@@ -43,7 +43,7 @@ export const BOX_THREAD_LOST_NOTE = "This thread's earlier messages are gone: it
 // mode, as for one another Mac's thread asked for (fromThread). A
 // schedule's: the mode it starts the thread at, as its maker was allowed
 // to set it. Mike's own and the runner's: none.
-export function startCeiling(params: { origin?: MessageOrigin; startedBy?: ThreadStartedBy; creatorMode?: PermissionMode; fromThread?: true }, mode: PermissionMode): { scheduleStartCeiling?: PermissionMode } {
+function startCeiling(params: { origin?: MessageOrigin; startedBy?: ThreadStartedBy; creatorMode?: PermissionMode; fromThread?: true }, mode: PermissionMode): { scheduleStartCeiling?: PermissionMode } {
   const own = ceilingMode(mode);
   if (params.creatorMode !== undefined) return { scheduleStartCeiling: higherMode(ceilingMode(params.creatorMode), own) };
   if (params.fromThread || params.origin === 'schedule' || params.startedBy?.kind === 'thread' || params.startedBy?.kind === 'schedule') return { scheduleStartCeiling: own };
@@ -226,6 +226,10 @@ export const newThreadsPart = {
     const turnId = this.sendTo(st, params.text ?? '', params.images ?? [], {
       origin: params.origin, wakeReason: params.wakeReason, scheduleId: params.scheduleId,
       ceiling: st.rec.scheduleStartCeiling,
+      // Another Mac's thread's words, whatever line they start with (a
+      // "Started by thread" brief isn't sentByAgent): not Mike's writing.
+      // Only where its runner said a thread asked (sync.ts, create).
+      ...(params.fromThread && params.startedBy ? { notOwner: true as const } : {}),
       ...(outside ? { outside } : {}),
       ...(params.videos?.length ? { videos: params.videos } : {}),
     });

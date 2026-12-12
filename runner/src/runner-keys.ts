@@ -32,7 +32,7 @@ type Flags = { ssh?: string; out?: string; id?: string; json?: boolean; finish?:
 // characters or escape sequences (which could rewrite the terminal), no
 // zero-width or direction marks, one line, cut short. Never put in a
 // command for Mike to run: rows are referred to by number instead.
-export function clean(s: unknown, max = 160): string {
+function clean(s: unknown, max = 160): string {
   const one = String(s ?? '')
     .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
     .replace(/\u001b[@-_]/g, '')
@@ -135,7 +135,7 @@ export async function listDeployKeys(url: string, token: string | undefined, fet
 // (secrets/made-deploy-keys: setup's and the Convex panel's): the only ones
 // rotate-owner takes as this Mac's without Mike looking. A name alone,
 // hostname and all, says nothing about where copies of a key are.
-export function madeDeployKeys(home: string): Set<string> {
+function madeDeployKeys(home: string): Set<string> {
   try {
     return new Set(fs.readFileSync(path.join(home, 'secrets', 'made-deploy-keys'), 'utf8').split('\n').map((l) => l.trim()).filter(Boolean));
   } catch {
@@ -569,7 +569,7 @@ async function rotateOwner(home: string, key: string, f: Flags, call: (kind: 'qu
 // How recently a runner must have heartbeated for rotate-owner to count it
 // as still running on the main key. One not seen for longer is a Mac
 // that's gone (or a lost one, which rotating should cut off anyway).
-export const ON_MAIN_KEY_SEEN_MS = 30 * 24 * 60 * 60 * 1000;
+const ON_MAIN_KEY_SEEN_MS = 30 * 24 * 60 * 60 * 1000;
 const REVOKE_SLACK_MS = 2 * 60 * 1000; // two heartbeats
 
 // Runners other than this Mac's that rotating the main key would cut off:

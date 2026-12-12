@@ -913,7 +913,10 @@ export class RpcServer {
           const beforeSend = typeof by === 'string' && creatorMode ? () => r.checkCreator(by, creatorMode) : undefined;
           // Named as a thread's words, so that runner holds them to the new
           // thread's mode as it starts (sync.ts, create; Daybreak finding 224).
-          const asked = typeof by === 'string' && creatorMode ? { ...p, text: `${AGENT_MESSAGE_PREFIX}${by.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64)} on the main Mac]\n\n${optString(p, 'text') ?? ''}` } : p;
+          // With the hold outside content has on it, should the gate's
+          // look have missed one (runner/outside.ts).
+          const held = typeof by === 'string' && r.has(by) ? r.get(by).outside?.source : undefined;
+          const asked = typeof by === 'string' && creatorMode ? { ...p, ...(held ? { outside: held } : {}), text: `${AGENT_MESSAGE_PREFIX}${by.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64)} on the main Mac]\n\n${optString(p, 'text') ?? ''}` } : p;
           return this.opts.relay.create(p.runnerId, asked, beforeSend).then((res) => {
             // Never one of this runner's own: its requests would come here.
             const id = (res as { thread?: { id?: unknown } }).thread?.id;

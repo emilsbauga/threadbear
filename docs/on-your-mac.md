@@ -90,18 +90,6 @@ the link serves only the uploaded file in an opaque sandbox isolated from
 Threadbear's sign-in, with background requests, subresources and forms blocked.
 Removing the web copy deletes the row and its stored file.
 
-With the optional `weaveMerge` experiment on (`runner/src/weave-merge.ts`),
-`tb land` looks for an already-installed `weave-driver` binary on your `PATH`
-or in `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin` or `/usr/local/bin`
-(never in a repository folder) and passes it to git's rebase, merge and
-`merge-tree` calls with `WEAVE_STATS=0` (so it does not write `~/.weave/stats.json`).
-Accepted landing merges (and terminal conflicts) append one owner-private JSON
-line (`ts`, `outcome`, `file`, `repo`, no file contents) to
-`<data dir>/weave-merges.jsonl`, opened non-blocking on regular files only, while
-speculative or retried group attempts are discarded. Threadbear does not download
-or install `weave-driver`, and never reads a merge driver from repository git
-config.
-
 ## What setup and install add
 
 Optional `runner.json` Pi profiles (`runner/src/pi-profiles.ts`) register runnable
@@ -993,6 +981,23 @@ output cannot renew image work. Rejected oversized output imports no images.
   origin main` and `git push origin main`; when `origin` has commits main
   doesn't, it merges them in first, runs the repo's check on that, and
   pushes only if it passes. Otherwise `tb land` never pushes.
+- **A git hook in Threadbear's own checkout** (`scripts/git-hooks/pre-push`,
+  put in by `scripts/git-hooks/install.sh`, which `worktree-setup.sh` runs
+  for each thread's worktree of this repo): a copy at `.git/hooks/pre-push`,
+  which git runs on every `git push` in that checkout and its worktrees. It
+  reads the refs being pushed and the repo's git config, refuses a push of
+  `main` to `origin` made by hand (docs/thread-worktrees.md, "A hand push of
+  main is refused"), and does nothing else. A `pre-push` hook or
+  `core.hooksPath` of your own, or a hook or hooks folder that is a link, is
+  left as it is, with an empty
+  `.git/threadbear-pre-push-not-installed` so that's said only once. Two
+  more go in the same way (`reference-transaction`, `pre-rebase`): git runs
+  them whenever a ref is about to change or a rebase to start, and in an
+  agent's shell they refuse a move of this repo's local `main` made by hand
+  (docs/thread-worktrees.md, "A hand move of main is refused"). After
+  refusing a merge or reset they put that checkout's files and index back
+  to `main`, keeping uncommitted edits. In your own terminal they do
+  nothing. No other repo of yours gets a hook.
 - **Following GitHub on a second machine** (`runner/src/follow-origin.ts`):
   only with `followOrigin: true` in that machine's `runner.json`, which
   nothing sets for you. Every 5 minutes the runner runs `git fetch origin
@@ -1184,12 +1189,27 @@ output cannot renew image work. Rejected oversized output imports no images.
   second opinion on any proposed relay) to steer running threads, settle
   stale inbox duplicates, or queue quiet notes for the next turn without
   pushing into snoozed, archived, private or outside-tainted threads.
+  The last update passed between two threads is kept in `librarian.json`
+  for a day and shown to the second opinion, so a repeat is refused.
   A few seconds after you write in a thread, and when a turn ends with a
   card of questions, the same two models are also sent your latest message
   there (with its agent's words just before and since) and, for idle inbox
   threads that name that thread or read alike, their open questions and
   the start of their agent's last message, to tick off any you have
   already settled.
+  With the `askBox` experiment on, a sentence typed into the Open Anything
+  box (⌘K) goes to Haiku the same way, with one line for each of this
+  runner's threads that isn't archived, the 50 archived ones active most
+  recently and the 100 others sharing most words with it: the start of its
+  id, its state, when it was last active, its title, the librarian's line
+  on where it's up to and its search words. Never a thread in a private
+  folder, or one that was in one. While the box is open the runner keeps
+  one `claude` started and waiting in the same empty folder
+  (`--input-format stream-json`, with the same lock-down as `claude -p`),
+  so the answer skips its start-up. Nothing goes to the model until you
+  ask; that process is stopped after 90 seconds unasked, when the runner
+  stops, and as soon as it has answered, and an ask gives up after 20
+  seconds.
   Mike's publishing runner also sends commit messages to Opus through its
   Claude pool when preparing a daily release, to write the plain-language release notes.
   The input includes subjects and bodies of merged commits, including pull requests.
@@ -1444,7 +1464,7 @@ output cannot renew image work. Rejected oversized output imports no images.
 | Your other Macs, over ssh | yours | Only when you run `tb runner add <name> --ssh <host>` or `tb runner check --ssh <host>` on your first Mac: it reads that Mac's Threadbear `runner.json`, writes its id and the deployment's address there if it hasn't them, writes its new key into that Mac's `secrets/convex-key`, and looks whether that Mac has a deploy key, Convex panel keys or a Convex login (names only, never a key), through your own ssh setup with agent and port forwarding off (`runner/src/runner-keys.ts`). `tb runner audit` asks this Mac's runner for its threads' last seqs and your deployment for what the main key made. `tb runner rotate-owner` sets env vars on your deployment with your deploy key, and, if you give it a Convex team access token for that run (`CONVEX_TEAM_TOKEN`, never kept), asks api.convex.dev for the deployment's deploy keys (their names and dates) before it rotates. |
 | Your update build hosts, over ssh | yours | Only from the installed GPUI app, when `runner.json` has `updateBuildHosts` and main's `desktop/` has changed: a copy of your main's files to build it from, rsynced to `~/.cache/threadbear-check/gpui` on the first one that's a Mac and answers, and the two built binaries copied back (`desktop/scripts/stage-update.sh`) |
 | threadbear.mikecann.app | Mike (the What's new page) | Only in a fork, while one of Mike's releases is waiting: at each release check (every 6 hours) the runner reads `/changelog.json` (about 20 KB, 15-second timeout, nothing sent with it), and the GPUI app then downloads the pictures of the cards its Updates panel shows (at most 4 MB each, public addresses only), once each while it runs. Nothing from it is run or merged. |
-| GitHub | Mike's repo | Release tags fetched every 6 hours (15 minutes after a failed look); the fork at setup; from `tb land`, through your `gh`, a marked workflow's recent runs on main; after a thread pushes, runs `gh workflow run` or `gh run rerun`, or passes `waitForRuns` to `end_turn`, through your `gh`, the workflow runs it set off while any are queued or running (`runner/src/ci-runs.ts`); when you open a PR link or view Highlights' Pull requests in the desktop app, through your `gh`, that PR, its diff, its checks, its repo's merge settings, and the status/state of PRs a thread links to; every minute while any PR's auto-fix wand is on (`runner/src/pr-watch.ts`, state in `pr-watch.json`, optional rules in `~/.threadbear/pr-auto-fix.md`), a GraphQL look at watched PRs; a check-up comment on Mike's check-ups Discussion, through your `gh`, only after you say Send on its card (`runner/src/checkup.ts`); and only when you press its button, a merge, close, reopen, review or the comment you typed (`runner/src/github-pr.ts`). A runner that publishes releases (`releases.publish`) also pushes a settled main and each release tag to your origin, reads that commit's Actions runs from api.github.com (no token), and starts each new release's Mac build through your `gh` (`runner/src/upstream.ts`) |
+| GitHub | Mike's repo | Release tags fetched every 6 hours (15 minutes after a failed look); the fork at setup; from `tb land`, through your `gh`, a marked workflow's recent runs on main; after a thread pushes, runs `gh workflow run` or `gh run rerun`, or passes `waitForRuns` to `end_turn`, through your `gh`, the workflow runs it set off while any are queued or running (`runner/src/ci-runs.ts`); when you open a PR link or view Highlights' Pull requests in the desktop app, through your `gh`, that PR, its diff, its checks, its repo's merge settings, and the status/state of PRs a thread links to; every minute while any PR's auto-fix wand is on, which it is from the start for a PR a thread opens unless Settings > Code review > Pull requests is off (`"prAutoFix": false`) (`runner/src/pr-watch.ts`, state in `pr-watch.json`, optional rules in `~/.threadbear/pr-auto-fix.md`), a GraphQL look at watched PRs, 40 to a call; a check-up comment on Mike's check-ups Discussion, through your `gh`, only after you say Send on its card (`runner/src/checkup.ts`); and only when you press its button, a merge, close, reopen, review or the comment you typed (`runner/src/github-pr.ts`). A runner that publishes releases (`releases.publish`) also pushes a settled main and each release tag to your origin, reads that commit's Actions runs from api.github.com (no token), and starts each new release's Mac build through your `gh` (`runner/src/upstream.ts`) |
 | github.com/mikecann/threadbear releases | Mike | Only with the `runnerScreens` experiment on and a Mac's Screen switched on (`runner/src/screen.ts`): that Mac downloads the pinned Voxl tarball (`voxl/<version>` release, which GitHub redirects to its own file storage) once per Voxl version, and checks its SHA-256 before using it |
 | index.crates.io | crates.io (Rust's package registry) | With the daily CEF check above, the installed Mac runner reads `/3/c/cef`, the list of published releases of cef-rs (CEF's Rust bindings), so the warning can say whether a newer CEF can be moved to yet. It sends nothing else and keeps only the newest version in `<home>/runner/web-runtime-check.json`. |
 | cef-builds.spotifycdn.com | Spotify (CEF's official builds) | The installed Mac runner, only while a web runtime is installed, reads `/index.json` once a day, a minute after starting if due, to warn when this release's CEF pin is over 14 days behind stable (or checks fail for 3 days). Dev runners/tests do not poll; `THREADBEAR_CLI_UPDATES=off` disables it too. It sends no user content and stores the check in `<home>/runner/web-runtime-check.json`. From the GPUI app, only when you press Install web runtime: one download of the pinned build (141 MB), which nothing is sent with. Threadbear will publish its own signed copy later. Chromium itself then goes online only for the pages the GPUI app's web panels show; its own background requests are off (`--disable-background-networking`), and an agent's html and diagrams reach nothing (`desktop/web/src/mac/sealed.rs`). |

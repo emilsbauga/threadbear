@@ -306,7 +306,7 @@ const URL_IN_TEXT = /https?:\/\/[^\s"'<>)\]]+/g;
 // The gateway's MCP server, as install-clients.sh names it (findGateway
 // reads the same entry): its tools are mcp__connectors__<service>__<tool>,
 // and its own are mcp__connectors__connectors__<tool> (status, approvals).
-export const GATEWAY_TOOL_PREFIX = 'mcp__connectors__';
+const GATEWAY_TOOL_PREFIX = 'mcp__connectors__';
 
 // What a tool result says about signing in, from where it came from and
 // whether it failed, never from what it says: what a connector reads (an

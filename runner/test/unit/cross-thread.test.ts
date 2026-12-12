@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
 import { Projects } from '../../src/projects.ts';
-import { Librarian, KEYWORDS_SYSTEM, SETTLE_MS } from '../../src/librarian.ts';
+import { Librarian, CATCH_UP_MS, KEYWORDS_SYSTEM, SETTLE_MS } from '../../src/librarian.ts';
 import { ErrorCode, RpcError } from '../../src/protocol.ts';
 import { toMessageDoc } from '../../src/sync.ts';
 import { latestMessages } from '../../src/runner/card-review.ts';
@@ -20,6 +20,7 @@ import {
   ASKS_SETTLE_MS,
   ASKS_SHORTLIST_SYSTEM,
   canRelayPair,
+  CROSS_THREAD_GATE_SYSTEM,
   formatActiveRelayMessage,
   formatRelatedThreadsLead,
   isEligibleSiblingRecord,
@@ -405,6 +406,47 @@ test('librarian cross-thread relay steers running threads, settles idle inbox th
   await s.finish(staleSentry.id, 'Verified and archived.');
 
   s.librarian.stop();
+});
+
+test('a second update between the same two threads shows the checker what was already passed on', async () => {
+  let shortlistReply: unknown = { relays: [] };
+  let gateReply: unknown = { send: false, action: 'none', why: 'no', summary: '' };
+  const s = setupCrossThread({
+    enabled: true,
+    shortlist: () => okJson(shortlistReply, 'haiku'),
+    gate: () => okJson(gateReply, 'opus'),
+  });
+  const waiting = s.h.runner.create({ text: 'Prepping the video shoot, short on disk space', cwd: s.misc, accountId: 'claude-3', permissionMode: 'full' }).thread;
+  await s.finish(waiting.id, 'Only 20 GB free, which blocks the shoot.');
+  const disk = s.h.runner.create({ text: 'Free up disk space for the video shoot', cwd: s.misc, accountId: 'claude-3', permissionMode: 'full' }).thread;
+  const relay = (summary: string) => ({ otherId: waiting.id.slice(0, 8), direction: 'source_to_target', action: 'passive_note', why: 'Disk freed', summary });
+  shortlistReply = { relays: [relay('Disk freed to 51 GB.')] };
+  gateReply = { send: true, action: 'passive_note', why: 'Disk freed', summary: 'Disk freed to 51 GB.' };
+  await s.finish(disk.id, 'Freed disk to 51 GB.');
+  s.h.clock.advance(SETTLE_MS);
+  await tick(8);
+  assert.equal(s.gateCalls.length, 1);
+  assert.ok(!s.gateCalls[0]!.prompt.includes('ALREADY PASSED ON'), 'nothing was passed on before the first update');
+  assert.equal(s.h.runner.threads.get(waiting.id)!.rec.siblingNotes?.length, 1);
+
+  // The same thread says more after the cooldown: the checker sees the
+  // earlier update, and its no leaves the waiting thread with the one note.
+  s.h.clock.advance(RELAY_COOLDOWN_MS + 60_000);
+  shortlistReply = { relays: [relay('Disk freed to 76 GB.')] };
+  gateReply = { send: false, action: 'none', why: 'Same point as the earlier update', summary: '' };
+  s.h.runner.send(disk.id, 'Anything else to clear?');
+  await tick(2);
+  // Long enough, and late enough, for the librarian to look at the thread again.
+  await s.finish(disk.id, `Freed disk to 76 GB. ${'Cleared another render cache. '.repeat(20)}`);
+  s.h.clock.advance(CATCH_UP_MS + SETTLE_MS);
+  await tick(8);
+  assert.equal(s.gateCalls.length, 2, 'the second update reached the checker');
+  const second = s.gateCalls[1]!.prompt;
+  assert.ok(second.includes('ALREADY PASSED ON'), second);
+  assert.ok(second.includes('Disk freed to 51 GB.'), 'the checker reads the earlier update');
+  assert.ok(CROSS_THREAD_GATE_SYSTEM.includes('ALREADY PASSED ON'), 'and is told what to do with it');
+  const notes = s.h.runner.threads.get(waiting.id)!.rec.siblingNotes ?? [];
+  assert.deepEqual(notes.map((n) => n.summary), ['Disk freed to 51 GB.']);
 });
 
 test('cross-thread security regressions: empty Opus summary, outsideAt, moved private folder, archive-during-turn, Ask active relay downgrade, and notOwner lastMikeSeq', async () => {

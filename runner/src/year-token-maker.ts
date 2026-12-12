@@ -20,13 +20,13 @@ import type { Account } from './protocol.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
 import { TOKEN_FILE } from './year-token.ts';
 
-export type YearTokenState = 'idle' | 'starting' | 'waiting' | 'checking' | 'done' | 'failed';
+type YearTokenState = 'idle' | 'starting' | 'waiting' | 'checking' | 'done' | 'failed';
 export type YearTokenAnswer = { state: YearTokenState; url?: string; message?: string; madeAt?: string };
 export type YearTokenParams = { code?: string; check?: boolean; cancel?: boolean };
 
 // One not finished in this long is stopped: setup-token's own page doesn't
 // last much longer, and a pty left waiting is a process nobody's watching.
-export const SESSION_MS = 10 * 60_000;
+const SESSION_MS = 10 * 60_000;
 // How long a start or a code waits for the next state before answering with
 // where it's got to; the app asks again (`check`) every couple of seconds.
 // Short, as through Convex each answer is a command's.
@@ -45,7 +45,7 @@ const CODE = /^([A-Za-z0-9_-]{8,512})#([A-Za-z0-9_-]{8,512})$/;
 // 75026195). A token in what setup-token prints goes to the file (0600,
 // through a temp file), and the helper says `done`. It never prints the
 // token or setup-token's own words: `failed` carries a fixed message.
-export const HELPER = String.raw`
+const HELPER = String.raw`
 import datetime, fcntl, json, os, pty, re, select, signal, struct, sys, termios, time
 cli, target = sys.argv[1], sys.argv[2]
 code_wait = float(sys.argv[3]) if len(sys.argv) > 3 else 30

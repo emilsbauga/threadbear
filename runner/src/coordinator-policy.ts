@@ -11,12 +11,12 @@ const SUBAGENT_TOOLS = new Set(['Agent', 'Task', 'TaskOutput', 'TaskStop', 'invo
 const HELPER_BLOCKED_TOOLS = new Set(['Agent', 'Task', 'TaskOutput', 'TaskStop', 'invoke_subagent', 'define_subagent', 'manage_subagents', 'run_workflow', 'send_message', 'subagent', 'task', 'AskUserQuestion', 'ask_question', 'EnterPlanMode', 'ExitPlanMode', 'request_user_input', 'request_user_input_async']);
 const ACP_READ_KINDS = new Set(['read', 'search', 'fetch', 'think']);
 
-export const PROJECT_READS = new Set(['list_projects', 'read_project', 'list_tasks', 'list_threads', 'read_thread', 'list_schedules', 'list_accounts']);
+const PROJECT_READS = new Set(['list_projects', 'read_project', 'list_tasks', 'list_threads', 'read_thread', 'list_schedules', 'list_accounts']);
 // Quiet sweeper coordinators delegate work to normal parallel project threads
 // via create_thread (auto-archived by Quiet inbox when routine) and can manage
 // their own sweep schedules and shared project tasks. add_button still lets
 // them offer unrelated side jobs that only the user's press starts.
-export const COORDINATOR_TOOLS = new Set(['create_thread', 'schedule_message', 'update_schedule', 'delete_schedule', 'update_project', 'update_tasks', 'send_message', 'end_turn', 'ask_secret', 'pin', 'unpin', 'show_options', 'show_panel', 'add_button', 'coordinator']);
+const COORDINATOR_TOOLS = new Set(['create_thread', 'schedule_message', 'update_schedule', 'delete_schedule', 'update_project', 'update_tasks', 'send_message', 'end_turn', 'ask_secret', 'pin', 'unpin', 'show_options', 'show_panel', 'add_button', 'coordinator']);
 export const COORDINATOR_THREADBEAR_TOOLS = new Set([...PROJECT_READS, ...COORDINATOR_TOOLS]);
 export const HELPER_THREADBEAR_TOOLS = PROJECT_READS;
 
@@ -33,7 +33,7 @@ export const ARCHIVE_READ_TOOL_NAMES: readonly string[] = [...ARCHIVE_READ_TOOLS
 export function archiveReadTool(serverAndTool: string): boolean {
   return serverAndTool.startsWith('agent-archive__') && ARCHIVE_READ_TOOLS.has(serverAndTool.slice('agent-archive__'.length));
 }
-export function readOnlyMcpTool(name: string): boolean {
+function readOnlyMcpTool(name: string): boolean {
   return name.startsWith('mcp__') && archiveReadTool(name.slice('mcp__'.length));
 }
 
@@ -49,7 +49,7 @@ Do not call end_turn, ask_secret, user question tools, start another agent or cr
 // another way (26 Nov: `cat plan.md | head` and `tb schedules update` were
 // refused with only "not available", five times in two coordinators).
 const OTHER_THREADS = "To change another thread's work, message it with send_message; to schedule a sweep or timed check, use schedule_message or coordinator action update with wakeAt.";
-export const COORDINATOR_SHELL_REFUSAL = (reads: string): string =>
+const COORDINATOR_SHELL_REFUSAL = (reads: string): string =>
   `The project coordinator has no shell. Read and search files with ${reads}. ${OTHER_THREADS} Anything else that runs a command goes to a spawned project thread (create_thread or coordinator action startHelper).`;
 export const COORDINATOR_TB_REFUSAL = `This Threadbear tool is not available to a project coordinator; it has ${[...COORDINATOR_THREADBEAR_TOOLS].join(', ')}. ${OTHER_THREADS}`;
 

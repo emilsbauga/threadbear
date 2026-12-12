@@ -323,15 +323,36 @@ rest, and `tb <command> --help` explains one.
   (`eslint.config.mjs`): fix the cause the message names; old problems are
   exempt in `eslint-suppressions.json`, and a disable comment needs a reason
   after `--`. GitHub runs the same lint, all of it, on pull requests and
-  main (`.github/workflows/lint.yml`). Its "unused exports" step
+  main (`.github/workflows/lint.yml`). `eslint-suppressions.json` is ESLint's
+  to write, never edited by hand: `npx eslint <file> --suppress-rule <rule>`
+  records the problems a file has, `npx eslint <file> --prune-suppressions`
+  takes out the fixed ones. The "lint suppressions" step
+  (`scripts/check-suppressions.mjs`, when that file changed, and in the
+  workflow) holds a change to it: a count it raised from main's, or an entry
+  it added, must be exactly the number of problems ESLint finds for that rule
+  in that file, and the file must be the JSON ESLint writes. A count bumped
+  by hand past the real number is slack that lets the next problems in, and
+  the lint itself passes it. Counts left as they were or lowered aren't
+  looked at (one left too high after a fix is tolerated), and with nothing
+  raised no lint runs; otherwise ESLint runs over just the files whose counts
+  rose. Its failure names the file, the rule, the count written and the real
+  one, and the command that sets it right. "Main's" is the main branch's
+  copy where this checkout left it (never a tag called main), and a run that
+  can't get that copy fails rather than passes: no main branch here, a base
+  that didn't reach the check host (a file of that name the branch commits
+  is never used), or on GitHub the commit before a push that couldn't be
+  fetched. A branch can meet it with no hand
+  edit in one case: main fixed problems in a file without pruning while the
+  branch recorded new ones of the same rule there, so the rebased count is
+  above the code's; `npx eslint <file> --prune-suppressions` settles it. Its "unused exports" step
   (`scripts/unused-exports.mjs`, whenever code changed, and in that workflow)
   fails on an export nothing imports any more, in runner/src, runner/evals,
   relay/, convex/, web/src or features/: delete it, or drop `export` if its
   own file still uses it. It reads every code file each time (a second or
   two), as the export that lost its last importer is in a file the landing
   didn't touch. One only tests import passes, as do Convex functions and the
-  findings from the day it came in (`scripts/unused-exports-allow.txt`); one
-  that must stay is added with `node scripts/unused-exports.mjs --update` and
+  few that stay exported on purpose (`scripts/unused-exports-allow.txt`, each
+  with its reason); one that must stay is added with `node scripts/unused-exports.mjs --update` and
   its reason after a `#` on its line. `--list` shows everything it found. It skips the deploy tests unless something they
   cover changed from main (`--all` runs them anyway). Nothing in it touches
   the live runner. In `--quick` (tb land's check) the runner's unit tests

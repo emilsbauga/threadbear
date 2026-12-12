@@ -47,7 +47,7 @@ function redact(text: string): string {
 }
 
 // What's said in the thread and Patches when a patch makes every edit ask.
-export function editsAskText(patch: string, why: UnsureWhy | undefined): string {
+function editsAskText(patch: string, why: UnsureWhy | undefined): string {
   return redact(editsAskWords(patch, why));
 }
 

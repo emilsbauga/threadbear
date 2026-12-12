@@ -20,7 +20,7 @@
 
 export const PLATFORMS = ['ios', 'android', 'web'] as const;
 export type Platform = (typeof PLATFORMS)[number];
-export type Drawn = 'yes' | { no: string };
+type Drawn = 'yes' | { no: string };
 export type DrawRow = { what: string; ios: Drawn; android: Drawn; web: Drawn; sign?: Partial<Record<Platform, string>> };
 
 /** Where each family's kinds are read from, and its heading in the doc. */
@@ -142,7 +142,7 @@ export function signFor(kind: string, row: DrawRow, p: Platform): string {
 
 /** A pasted row's answer, left as it is: kept out of the doc, so pasting
  * the test's line is all a fork has to do. */
-export const PASTED_NO = 'Desktop only for now.';
+const PASTED_NO = 'Desktop only for now.';
 
 /** The line a new kind's row starts as, for the test's failure to print. */
 export function pasteLine(kind: string): string {

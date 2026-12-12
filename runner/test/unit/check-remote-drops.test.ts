@@ -147,7 +147,7 @@ test('a connection lost during the check goes to the next host, and with none to
 
 test('--on-host stops a run past its own limit, so a host this Mac gave up on frees its lock', () => {
   const started = Date.now();
-  const { r } = onHost(0, macDf(100 * GiB), { hang: true, env: { THREADBEAR_CHECK_HOST_MAX_SECS: '2' } });
+  const { r } = onHost(0, macDf(100 * GiB), { hang: true, env: { THREADBEAR_CHECK_HOST_MAX_SECS: '2', THREADBEAR_LIMIT_STEP_SAMPLE: 'off' } });
   // Not 124, which this Mac takes for a host that dropped out.
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.ok(Date.now() - started < 40_000);

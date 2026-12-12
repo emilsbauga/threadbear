@@ -54,7 +54,9 @@ large_enum_variant = "allow" # Boxing to even out variants costs an allocation f
 # so scripted clicks land on it rather than its whole middle, which for one
 # scrolled half out of a pane is over its neighbour (13 Nov).
 # And links in a SelectableText (`links`), drawn in a colour and followed on a
-# click that isn't a drag, for the web addresses in Mike's bubble (16 Nov).
+# click that isn't a drag, for the web addresses in Mike's bubble (16 Nov),
+# plus styled highlight runs (`highlights`) for syntax-highlighted diff lines
+# (10 Dec).
 # And a paste longer than a textarea scrolled to its end: `scroll_to` clamped
 # its target with the old text's height and left the box at the top (Mike,
 # 17 Nov: a dictated brain dump showed its start, the end cut off).

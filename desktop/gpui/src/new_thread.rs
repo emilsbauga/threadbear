@@ -1095,6 +1095,7 @@ impl Threadbear {
         match icon {
             Some(icon) if icon.image_path.is_some() => img(crate::fit_picture::icon_source(
                 icon.image_path.as_deref().unwrap_or_default(),
+                Some(side),
             ))
             .size(px(side))
             .rounded(px(4.))

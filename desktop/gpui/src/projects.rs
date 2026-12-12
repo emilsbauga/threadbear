@@ -1536,7 +1536,7 @@ pub(crate) fn project_icon(
         // The letter stands in if the file can't be read (a project on
         // another Mac's disk, or a picture this app can't draw).
         let fallback = letter_tile;
-        return img(crate::fit_picture::icon_source(&path))
+        return img(crate::fit_picture::icon_source(&path, Some(size)))
             .size(px(size))
             .flex_none()
             .rounded(px(size * 0.22))

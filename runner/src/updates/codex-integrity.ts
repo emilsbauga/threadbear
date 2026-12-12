@@ -27,7 +27,7 @@ function inventory(folder: string, prefix = ''): string[] {
   return result.sort();
 }
 
-export function identityOf(stat: fs.BigIntStats): string {
+function identityOf(stat: fs.BigIntStats): string {
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 }
 
@@ -45,7 +45,7 @@ function loneFile(stat: fs.BigIntStats, maxSize?: bigint): string {
   return identityOf(stat);
 }
 
-export type FileDigest = { identity: string; hash: string };
+type FileDigest = { identity: string; hash: string };
 
 // A file's SHA-256, a megabyte at a time, with the identity of what was read:
 // the same before and after, or it changed while being read.

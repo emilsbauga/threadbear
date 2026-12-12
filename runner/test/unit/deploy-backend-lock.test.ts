@@ -9,10 +9,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { tmpDir } from '../helpers/tmp.ts';
+import { backendRepo } from '../helpers/backend-repo.ts';
 import { skipOnWindows } from '../helpers/platform.ts';
 
-const repo = path.resolve(import.meta.dirname, '../../..');
-const script = path.join(repo, 'runner/scripts/deploy-backend.mjs');
+const script = path.join(import.meta.dirname, '../../scripts/deploy-backend.mjs');
+const repo = backendRepo();
 
 // The same hashes the script compares (its treeOf).
 function joinHashes(out: string): string {

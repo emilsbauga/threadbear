@@ -71,8 +71,8 @@ export type ArchiveSettings = {
   pushTo?: { host: string; node: string }[];
 };
 
-export type SessionAgent = 'claude' | 'codex';
-export type SessionEntry = {
+type SessionAgent = 'claude' | 'codex';
+type SessionEntry = {
   sessionId: string;
   agent: SessionAgent;
   threadId: string;
@@ -117,7 +117,7 @@ export type ArchiveUpdateState = {
 
 // docs/protocol.md, "Searching Agent Archive". The archive's command makes
 // these; only what the app needs to find is checked, the rest passed on.
-export type ArchiveHit = {
+type ArchiveHit = {
   threadId: string;
   title: string;
   agent: string;
@@ -160,7 +160,7 @@ export type ArchiveStatus = {
 
 // Where Agent Archive keeps its config and runtime: the same places its
 // daemon picks (daemon/config.ts defaultConfigPath there).
-export function archiveDir(platform: NodeJS.Platform = process.platform, home = os.homedir(), env: NodeJS.ProcessEnv = process.env): string {
+function archiveDir(platform: NodeJS.Platform = process.platform, home = os.homedir(), env: NodeJS.ProcessEnv = process.env): string {
   if (platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'Agent Archive');
   return path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'agent-archive');
 }
@@ -188,7 +188,7 @@ export function archiveMcpServer(dir = archiveDir()): { command: string; args: s
 }
 
 // Bruce's archive server, whose deployer keeps Bruce's sync on main.
-export function serverDir(platform: NodeJS.Platform = process.platform, home = os.homedir()): string | undefined {
+function serverDir(platform: NodeJS.Platform = process.platform, home = os.homedir()): string | undefined {
   return platform === 'darwin' ? path.join(home, 'Library', 'Application Support', 'Agent Archive Server') : undefined;
 }
 

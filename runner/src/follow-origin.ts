@@ -27,7 +27,7 @@ const GIT_TIMEOUT_MS = 2 * 60_000;
 // Shown in a heartbeat and the app, so kept to a line or two.
 const MAX_ERROR = 300;
 
-export type OriginProblem = {
+type OriginProblem = {
   // fetch: GitHub couldn't be reached. diverged: main here has commits GitHub's
   // doesn't. stuck: main is behind and git wouldn't move it (uncommitted
   // changes in the way, a rebase under way).

@@ -213,7 +213,7 @@ function thoughtLevelInfo(options: ConfigOption[] | null | undefined): { levels:
 // The effort levels each model lists, those that are Threadbear's own, and
 // the one it marks as its default: Grok's `_meta.reasoningEfforts`, or
 // Antigravity's `<modelId>-<level>` entries in `models.availableModels`.
-export function modelEfforts(
+function modelEfforts(
   models: ModelState | undefined,
   options?: ConfigOption[] | null,
   includeCurrentAsDefault = true,
@@ -296,10 +296,10 @@ function notFound(e: unknown): boolean {
 type Limits = Extract<AdapterOutput, { kind: 'limits' }>;
 
 // How long a read of a login's limits on a thread's own process may take.
-export const TURN_LIMITS_MS = 5_000;
+const TURN_LIMITS_MS = 5_000;
 // A completed turn reads the login's limits at most this often per process;
 // one that ran out of usage always does.
-export const LIMITS_EVERY_MS = 5 * 60_000;
+const LIMITS_EVERY_MS = 5 * 60_000;
 
 // What an ACP agent says when its API couldn't be reached: a DNS miss, no
 // route, a dropped, reset or refused connection, a TLS/captive-portal error,
@@ -598,7 +598,7 @@ export const ANTIGRAVITY_QUOTA_GRACE_MS = 30_000;
 // the executor died and will never send another update for it.
 export const ANTIGRAVITY_QUOTA_TOOL_GRACE_MS = 30 * 60_000;
 // How often background shells reported by OpenCode are probed for liveness.
-export const BACKGROUND_SHELL_POLL_MS = 1_000;
+const BACKGROUND_SHELL_POLL_MS = 1_000;
 // How long the runner waits for OpenCode's own turn after a background shell
 // ends (AgentAdapter.wakeGraceMs). That turn opens only when the model's first
 // words arrive: 12 s for Gemini on 28 Nov 2026, and over the runner's usual 15 s
@@ -610,10 +610,10 @@ export const ACP_WAKE_GRACE_MS = 90_000;
 // open tools are watched as a prompted turn's are (turn-watch.ts): a shell
 // can run silently past OpenCode's 600 s foreground timeout, so it gets the
 // 20-minute window and a process look, never the settle (3 Dec 2026, e4828320).
-export const UNSOLICITED_END_TURN_SETTLE_MS = 5_000;
-export const UNSOLICITED_END_TURN_WAIT_TEXT_MS = 15_000;
-export const UNSOLICITED_TEXT_SETTLE_MS = 30_000;
-export const UNSOLICITED_IDLE_SETTLE_MS = 60_000;
+const UNSOLICITED_END_TURN_SETTLE_MS = 5_000;
+const UNSOLICITED_END_TURN_WAIT_TEXT_MS = 15_000;
+const UNSOLICITED_TEXT_SETTLE_MS = 30_000;
+const UNSOLICITED_IDLE_SETTLE_MS = 60_000;
 // What ends a quiet turn, every move in turn-watch.ts: nothing open for 20
 // minutes, or only local tools for 5, fails it; foreground shells after 20
 // minutes, and other open work (an MCP tool, a fetch, a sub-agent's tool)

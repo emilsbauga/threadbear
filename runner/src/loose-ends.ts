@@ -255,7 +255,7 @@ export type PrLookup = (repo: string, branch: string, owner: string) => Promise<
 // itself included, as opening a thread checks again every few seconds.
 const PR_TTL_MS = 60_000;
 const prCache = new Map<string, { at: number; pr: Promise<Pr | undefined> }>();
-export const githubPr: PrLookup = (repo, branch, owner) => {
+const githubPr: PrLookup = (repo, branch, owner) => {
   const key = `${repo}#${owner}:${branch}`;
   const hit = prCache.get(key);
   if (hit && Date.now() - hit.at < PR_TTL_MS) return hit.pr;

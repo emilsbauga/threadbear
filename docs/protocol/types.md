@@ -811,6 +811,11 @@ type Settings = {
                         // (runner/src/runner/inbox-guess.ts); runner.json
                         // quietInbox, off unless true. Absent from an older
                         // runner: clients show no switch
+  prAutoFix?: boolean   // a pull request a thread opens is watched for it,
+                        // as if its auto-fix wand had been clicked
+                        // (runner/src/runner/pr-watch.ts); runner.json
+                        // prAutoFix, on unless false. Absent from an older
+                        // runner: clients show no switch
   fullSync: boolean     // full sync, as runner.json's sync.full says; it
                         // takes effect when the runner next starts
                         // (docs/convex-backend.md, "Full sync"; `tb settings full on|off`)

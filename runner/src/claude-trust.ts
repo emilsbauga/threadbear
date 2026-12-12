@@ -40,7 +40,7 @@ export const CLAUDE_PATCH_ID = 'claude-settings';
 // installed yourself. extraKnownMarketplaces is in (a marketplace can be
 // fetched by a command, or with a headersHelper), and so is its alias
 // additionalMarketplaces.
-export const COMMAND_KEYS = [
+const COMMAND_KEYS = [
   'hooks',
   'statusLine',
   'subagentStatusLine',
@@ -62,7 +62,7 @@ export const COMMAND_KEYS = [
 // CLAUDE_CODE_USE_BEDROCK with its endpoint, OTEL_* exporters) or load
 // code (NODE_OPTIONS, PATH), and new ones come with each release, so the
 // whole block counts rather than a list of known ones.
-export const ASK_KEYS = [...COMMAND_KEYS, 'env'] as const;
+const ASK_KEYS = [...COMMAND_KEYS, 'env'] as const;
 
 // What lets tools run without the approval card: `permissions` (allow
 // rules, additionalDirectories, defaultMode and anything else in it but
@@ -74,7 +74,6 @@ export const ASK_KEYS = [...COMMAND_KEYS, 'env'] as const;
 // allow rules before the runner's canUseTool, so from an untrusted repo
 // they'd skip the card that Ask mode is for (Gautam's scan, 6 Nov: F2, F8,
 // F15).
-export const GRANT_KEYS = ['permissions', 'sandbox'] as const;
 
 // The parts of `permissions` that only ever ask more or allow less, which
 // count for nothing and stay in an untrusted folder's settings.

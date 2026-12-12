@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { decodeProposalTarget, isTier1VaultPath, isTier2TopicPath, isTier2VaultPath, mainCheckoutPath, MemoryVault, memoryVaultMethods, normalizeVaultPath, repoFolderForCwd, rewriteLegacyMemoryLinks } from '../../src/memory-vault.ts';
+import { clipIndex, clipProse, decodeProposalTarget, isTier1VaultPath, isTier2TopicPath, isTier2VaultPath, mainCheckoutPath, MemoryVault, memoryVaultMethods, normalizeVaultPath, repoFolderForCwd, rewriteLegacyMemoryLinks } from '../../src/memory-vault.ts';
 import { MEMORY_PATH, MemorySync, slugOf, type MemoryBackend, type MemoryOffer, type MemoryPut, type MemoryRow } from '../../src/memory-sync.ts';
 import { notesIndex, Projects } from '../../src/projects.ts';
 import { ACP_AGENTS } from '../../src/adapters/acp/agents.ts';
@@ -1821,4 +1821,156 @@ test("runner: a coordinator's helper whose vault news a crash cut off gets the w
   assert.equal(rec.status, 'stopped');
   assert.equal(rec.vaultInFlight, undefined);
   assert.equal(rec.vaultTold, undefined, 'its next message gets the whole brief');
+});
+
+// A long index in a brief. Until 10 Dec 2026 it was cut at a size with
+// nothing to say so, and new entries go at the end: ~/dev/me/misc showed 43
+// of its 253, the newest never.
+const indexOf = (n: number): string => `# Memory\n\n${Array.from({ length: n }, (_, i) => `- [Topic ${i}](topics/topic-${i}.md) — what was learned about thing ${i}, in a line about as long as a real one is`).join('\n')}\n`;
+
+test('brief index: one that fits goes whole, as written', () => {
+  const idx = indexOf(20);
+  assert.equal(clipIndex(idx, 6_000, 'global/MEMORY.md'), idx.trim());
+});
+
+const namesOf = (out: string): string[] => {
+  const line = out.split('\n').find((l) => / by name only \(/.test(l));
+  return line ? line.slice(line.indexOf('): ') + 3).split(', ') : [];
+};
+
+test('brief index: a long one shows its newest entries whole, the older by name, and says so', () => {
+  const out = clipIndex(indexOf(250), 6_000, 'repos/x/MEMORY.md');
+  const lines = out.split('\n');
+  assert.equal(lines[0], '# Memory');
+  // Newest first, each whole: no entry is cut part-way.
+  const whole = lines.filter((l) => l.startsWith('- ['));
+  assert.ok(whole.length > 30, `${whole.length} whole entries`);
+  assert.equal(lines[2], `(Too long to show whole: 250 entries. The newest ${whole.length} are below, newest first. The full list is repos/x/MEMORY.md.)`);
+  whole.forEach((l, i) => assert.match(l, new RegExp(`topic-${249 - i}\\.md\\) — .* real one is$`)));
+  // Every older one is still named, the newest of them first.
+  const listed = namesOf(out);
+  assert.equal(listed.length, 250 - whole.length);
+  assert.equal(listed[0], `topic-${249 - whole.length}`);
+  assert.equal(listed.at(-1), 'topic-0');
+  assert.match(out, /^Older entries, by name only \(a plain name is topics\/<name>\.md beside this index, one ending \.md a path from it; repos\/x\/MEMORY\.md says what each is about\): /m);
+  assert.doesNotMatch(out, /more entr(y is|ies are) /);
+  assert.equal(clipIndex(indexOf(250), 6_000, 'repos/x/MEMORY.md'), out, 'the same index gives the same brief');
+});
+
+test('brief index: names stop where they stop fitting, and the rest are counted', () => {
+  // A long name part-way down: nothing older is named past it, so the names stay the newest.
+  const idx = `${indexOf(100)}- [Long](topics/${'n'.repeat(300)}.md) — an older entry with a long name\n${indexOf(100).split('\n').slice(2).join('\n')}`;
+  const out = clipIndex(idx, 6_000, 'global/MEMORY.md', 500);
+  const whole = out.split('\n').filter((l) => l.startsWith('- [')).length;
+  const listed = namesOf(out);
+  assert.ok(listed.join(', ').length <= 500);
+  listed.forEach((n, i) => assert.equal(n, `topic-${99 - whole - i}`));
+  const more = Number(/^\((\d+) more entries are only in global\/MEMORY\.md\.\)$/m.exec(out)![1]);
+  assert.equal(whole + listed.length + more, 201);
+});
+
+test('brief index: one runaway entry is shown cut, and takes no room from the others', () => {
+  const idx = `${indexOf(250)}- [Runaway](topics/runaway.md) — ${'y'.repeat(9_000)}\n\nA closing paragraph, after a blank line.\n`;
+  const out = clipIndex(idx, 6_000, 'global/MEMORY.md');
+  const lines = out.split('\n');
+  assert.equal(lines[3], 'A closing paragraph, after a blank line.', 'an item of its own, not part of the entry above it');
+  assert.match(lines[4]!, /^- \[Runaway\]\(topics\/runaway\.md\) — y{500,580}… \(cut for length: the rest is in global\/MEMORY\.md\)$/);
+  assert.match(lines[5]!, /topic-249\.md/);
+  assert.ok(lines.filter((l) => l.startsWith('- [Topic')).length > 25);
+  // Nothing fits whole: it says so, and doesn't call the newest "older".
+  const tiny = clipIndex(indexOf(30), 200, 'global/MEMORY.md');
+  assert.match(tiny, /^# Memory\n\n\(Too long to show whole: 30 entries\. The full list is global\/MEMORY\.md\.\)\nEntries, newest first, by name only \(.*\): topic-29, topic-28, /);
+});
+
+test('brief index: every file an entry links to is named, and only plain paths', () => {
+  const old = ['- [Both](../../global/topics/setup.md) and [local](topics/local-setup.md) — two links', '- [Legacy](old-note.md) — beside the index', '- [Odd](a,b%20x.md) — not a plain path', '- [Bare](notes) — not a file', '- a note with no link'].join('\n');
+  const out = clipIndex(`# Memory\n\n${old}\n${indexOf(250).split('\n').slice(2).join('\n')}`, 6_000, 'projects/p/MEMORY.md');
+  assert.deepEqual(namesOf(out).slice(-3), ['old-note.md', '../../global/topics/setup.md', 'local-setup']);
+  assert.match(out, /^\(3 more entries are only in projects\/p\/MEMORY\.md\.\)$/m);
+
+  // Another scope's topic is a path, never a name here; nor is the tail of a URL or of a path in plain words.
+  const others = ['- [Repo](../../repos/~-dev-me-app/topics/setup.md) and [local](topics/local.md)', '- [Docs](https://example.com/topics/setup.md) — a web page', '- See ../../global/topics/setup.md for it', '- Plain words naming topics/worded.md here'].join('\n');
+  const named = namesOf(clipIndex(`# Memory\n\n${others}\n${indexOf(250).split('\n').slice(2).join('\n')}`, 6_000, 'projects/p/MEMORY.md'));
+  assert.deepEqual(named.slice(-3), ['worded', '../../repos/~-dev-me-app/topics/setup.md', 'local']);
+});
+
+test('brief index: an indented list, nested bullets and loose spacing', () => {
+  // Indented by a space: still one list, newest first.
+  const indented = indexOf(250)
+    .split('\n')
+    .map((l) => (l.startsWith('- ') ? ` ${l}` : l))
+    .join('\n');
+  const out = clipIndex(indented, 6_000, 'global/MEMORY.md');
+  assert.match(out.split('\n')[3]!, /^ - \[Topic 249\]/);
+  assert.equal(namesOf(out).at(-1), 'topic-0');
+  // The same with no heading: its first line's indent isn't lost.
+  const bare = clipIndex(indented.split('\n').slice(2).join('\n'), 6_000, 'global/MEMORY.md');
+  assert.match(bare.split('\n')[1]!, /^ - \[Topic 249\]/);
+  assert.equal(namesOf(bare).at(-1), 'topic-0');
+
+  // A nested bullet and a continuation line stay with their entry, and its topic is named with it.
+  const nested = `${indexOf(100)}- [Parent](topics/parent.md) — first line\n  and its second line\n  - [Child](topics/child.md) — nested\n`;
+  assert.match(clipIndex(nested, 6_000, 'global/MEMORY.md'), /- \[Parent\]\(topics\/parent\.md\) — first line\n {2}and its second line\n {2}- \[Child\]\(topics\/child\.md\) — nested\n- \[Topic 99\]/);
+  assert.deepEqual(namesOf(clipIndex(`${nested}${indexOf(100).split('\n').slice(2).join('\n')}`, 6_000, 'global/MEMORY.md')).filter((n) => /parent|child/.test(n)), ['parent', 'child']);
+
+  // Only its blank lines put it over: shown whole, in its own order, with no note.
+  const loose = `# Memory\n\n${Array.from({ length: 40 }, (_, i) => `- [T${i}](topics/t-${i}.md) — short`).join(`\n${'\n'.repeat(200)}`)}`;
+  assert.ok(loose.length > 6_000);
+  assert.equal(clipIndex(loose, 6_000, 'global/MEMORY.md'), `# Memory\n\n${Array.from({ length: 40 }, (_, i) => `- [T${i}](topics/t-${i}.md) — short`).join('\n')}`);
+});
+
+test('brief index: one in sections, or prose, is cut at a line end and says how much is left', () => {
+  const sectioned = `# Memory\n\n## Old\n${indexOf(60).split('\n').slice(2).join('\n')}## New\n${indexOf(60).split('\n').slice(2).join('\n')}`;
+  const out = clipIndex(sectioned, 6_000, 'global/MEMORY.md');
+  assert.ok(out.startsWith('# Memory\n\n## Old\n- [Topic 0]'));
+  const last = out.split('\n').at(-1)!;
+  assert.match(last, /^\(Cut here for length: \d+ more lines in global\/MEMORY\.md\.\)$/);
+  assert.match(out.split('\n').at(-2)!, /real one is$/, 'the line before the cut is whole');
+
+  const notes = Array.from({ length: 200 }, (_, i) => `- Decision ${i}: something agreed, with its reason, about so long.`).join('\n');
+  const cut = clipProse(notes, 6_000, 'projects/p/NOTES.md');
+  assert.ok(cut.length <= 6_100);
+  const shown = cut.split('\n').filter((l) => l.startsWith('- Decision')).length;
+  assert.match(cut, new RegExp(`\\(Cut here for length: ${200 - shown} more lines in projects/p/NOTES\\.md\\.\\)$`));
+  assert.equal(clipProse('short', 6_000, 'projects/p/NOTES.md'), 'short');
+  // A rule that is one long line: most of it, not just the heading above it.
+  const para = clipProse(`# Crew\n${'word '.repeat(1_400)}`, 6_000);
+  assert.ok(para.length > 5_900 && para.length < 6_100);
+  assert.match(para, /^# Crew\nword word .*…\n\(Cut here for length\.\)$/);
+});
+
+test('brief index: with no snapshot to read, a cut names no file', () => {
+  assert.match(clipProse(Array.from({ length: 300 }, (_, i) => `- Rule ${i}: something to keep to.`).join('\n'), 6_000), /\n\(Cut here for length: \d+ more lines, not shown\.\)$/);
+  const out = clipIndex(indexOf(250), 6_000, undefined, 200);
+  assert.match(out, /^\(Too long to show whole: 250 entries\. The newest \d+ are below, newest first\.\)$/m);
+  assert.match(out, /^Older entries, by name only \(their files could not be made available\): /m);
+  assert.match(out, /^\(\d+ more entries are not shown\.\)$/m);
+  assert.doesNotMatch(out, /MEMORY\.md/);
+
+  // A rules-only session has no snapshot: its crew rules, cut, point nowhere.
+  const dataDir = tmp();
+  const home = tmp('tb-home-');
+  const vault = new MemoryVault({ dataDir, token: 'test-startup-token' });
+  vault.writeUserRule('projects/p_app/CREW.md', `# Crew\n${Array.from({ length: 300 }, (_, i) => `- Rule ${i}: something to keep to.`).join('\n')}\n`);
+  const brief = vault.sessionBrief({ cwd: home, home, projectIds: ['p_app'], memoryMode: 'rules-only' })!;
+  assert.equal(brief.view, undefined);
+  assert.match(brief.text, /\n\(Cut here for length: \d+ more lines, not shown\.\)$/);
+  assert.doesNotMatch(brief.text, /CREW\.md/);
+});
+
+test('brief index: a session in a folder with a long memory list is shown a memory saved last', () => {
+  const dataDir = tmp();
+  const home = tmp('tb-home-');
+  const repo = path.join(home, 'dev', 'app');
+  fs.mkdirSync(repo, { recursive: true });
+  const vault = new MemoryVault({ dataDir, token: 'test-startup-token' });
+  const folder = repoFolderForCwd(repo, home)!;
+  assert.equal(vault.write(`repos/${folder}/MEMORY.md`, `${indexOf(250)}- [Sure guesses](topics/sure-guesses-need-no-card.md) — a sure match needs no card\n`).outcome, 'written');
+  assert.equal(vault.write('global/MEMORY.md', `${indexOf(120)}- [Say less](topics/ui-say-less.md) — no repeated captions\n`).outcome, 'written');
+  const brief = vault.sessionBrief({ cwd: repo, home, projectIds: [] })!.text;
+  assert.match(brief, /^- \[Sure guesses\]\(topics\/sure-guesses-need-no-card\.md\) — a sure match needs no card$/m);
+  assert.match(brief, /^- \[Say less\]\(topics\/ui-say-less\.md\) — no repeated captions$/m);
+  assert.match(brief, new RegExp(`251 entries\\. .* The full list is repos/${folder}/MEMORY\\.md\\.`));
+  assert.match(brief, /Older entries, by name only .*\btopic-0\b/);
+  assert.equal(vault.sessionBrief({ cwd: repo, home, projectIds: [] })!.text, brief);
 });

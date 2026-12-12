@@ -250,14 +250,26 @@ older runner's `openRouterKey`, `dailyBudgetUsd`, `spentTodayUsd` and
   - A login that answers that it's out of room counts as run dry, as it
     does for a turn, and the next one is tried. At most 2 calls run at
     once, and each times out after 60 seconds.
+  - A call someone is waiting on (`ask.threads`, threads.md, "Asking for
+    a thread") can have its CLI started before its question exists: the
+    same lock-down with `--output-format stream-json --input-format
+    stream-json --verbose` and stdin left open, on the login the call would
+    pick. The question goes in as one line, `{"type":"user","message":
+    {"role":"user","content":"..."}}`, the answer is the line with
+    `"type":"result"`, and the process is stopped then. One at a time; one
+    nobody asks is stopped after 90 seconds, and one started for another
+    login or system prompt than the call's is stopped unused. Such a call
+    doesn't wait for one of the 2 slots, and has its own time limit (20
+    seconds).
 - **Private folders.** `models.privateFolders` in `runner.json` lists
   folders whose threads are never sent anywhere, for client work and the
   like. A call for a thread in one of them, or anywhere under one,
   doesn't go out.
 - **Usage.** Each call that goes out adds a line to `models/usage.ndjson`
   in the data dir: `{ ts, feature, job, model, ok, ms, inputTokens?,
-  outputTokens?, accountId?, notionalUsd?, error? }`. `notionalUsd` is
-  what the CLI says it would have cost on the API, which isn't spent. No
+  outputTokens?, accountId?, notionalUsd?, ahead?, error? }`. `notionalUsd` is
+  what the CLI says it would have cost on the API, which isn't spent;
+  `ahead: true` is a call a CLI started ahead of it answered. No
   text from the call is kept.
 - **Titles.** A new thread's title is the first line of its first
   message, as before; a few seconds later a small model's title replaces
@@ -436,7 +448,7 @@ type UsageStats = {
   // Per login, hourly estimated USD spend and tokens by upstream provider
   // and model, oldest first: [startMs, provider, model, costUsd, totalTokens].
   // `startMs` is the start of the UTC hour, so the app buckets today and
-  // the last 7 days in its own time zone, as it does for `tokens`.
+  // the last 7, 30 or 90 days in its own time zone, as it does for `tokens`.
   spend?: { accountId: string, hours: [number, string, string, number, number][] }[]
 }
 ```
@@ -454,8 +466,10 @@ type UsageStats = {
   prompt text). The runner reads only what's new since its last
   look, once a minute, and keeps the hourly totals and where it got to in
   each file in `<data dir>/token-tally.json`, so a restart doesn't read
-  everything again. The first read goes back 14 days and takes a while
-  (`ready: false` until it's done). Hours older than 15 days are dropped.
+  everything again. The first read goes back 91 days and takes a while
+  (`ready: false` until it's done). Hours older than 92 days are dropped.
+  A `token-tally.json` kept for fewer days (15, before 9 Dec 2026) is read
+  again from scratch, so the Usage panel's 90 days fill in at once.
   `THREADBEAR_TOKEN_TALLY=off` turns the reading off (dev runners and the
   e2e tests set it): `tokens` stays empty and `ready` false.
 - **Limit readings** are whatever `accounts.updated` would show, sampled

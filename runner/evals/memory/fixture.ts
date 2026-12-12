@@ -9,7 +9,7 @@ import { MemoryVault, type VaultRole } from '../../src/memory-vault.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
-export type FixtureProject = {
+type FixtureProject = {
   title: string;
   folders: string[];
   goals: string;
@@ -20,14 +20,14 @@ export type FixtureProject = {
   topics: Record<string, string>;
 };
 
-export type Fixture = {
+type Fixture = {
   globalRules: string;
   globalMemoryIndex: string;
   globalTopics: Record<string, string>;
   projects: Record<string, FixtureProject>;
 };
 
-export const FIXTURE: Fixture = JSON.parse(fs.readFileSync(path.join(HERE, 'fixture.json'), 'utf8'));
+const FIXTURE: Fixture = JSON.parse(fs.readFileSync(path.join(HERE, 'fixture.json'), 'utf8'));
 
 function must(res: { outcome: string; path: string; reason: string }): void {
   if (res.outcome !== 'written') throw new Error(`fixture write ${res.path}: ${res.outcome} (${res.reason})`);
@@ -53,6 +53,42 @@ export function seedVault(dataDir: string, opts: { extra?: Record<string, string
   }
   for (const [rel, body] of Object.entries(opts.extra ?? {})) must(vault.write(rel, body));
   return vault;
+}
+
+// A long index for a recall case (`crowd` in cases.json): the made-up vault
+// is small and tidy, and a real index runs to hundreds of entries, far past
+// what a brief shows whole. `older` filler entries, then the case's own
+// entry, then `newer` ones, after the fixture's: so its entry is among the
+// newest (shown whole) or far down the older ones (shown by name only).
+export type Crowd = { index: string; older: number; newer: number; entry: string; topic: string };
+
+const FILLER_AREAS = ['garden-irrigation', 'tax-receipts', 'bike-servicing', 'sourdough-starter', 'photo-scanning', 'router-settings', 'school-pickup', 'gym-bookings', 'aquarium-care', 'lawn-mower', 'piano-lessons', 'insurance-renewal', 'dog-vet', 'library-loans', 'window-cleaner', 'book-club', 'shed-tidy', 'passport-renewal', 'kayak-storage', 'bin-nights'];
+const FILLER_ASPECTS = ['supplier-choice', 'schedule', 'gotchas', 'login-notes', 'costs', 'checklist', 'contacts', 'settings', 'history', 'reminders'];
+
+function filler(i: number): { name: string; line: string; body: string } {
+  const area = FILLER_AREAS[i % FILLER_AREAS.length]!;
+  const aspect = FILLER_ASPECTS[Math.floor(i / FILLER_AREAS.length) % FILLER_ASPECTS.length]!;
+  const name = `${area}-${aspect}`;
+  const words = `${area.replace(/-/g, ' ')}: ${aspect.replace(/-/g, ' ')}`;
+  return { name, line: `- [${name}](topics/${name}.md) — ${words[0]!.toUpperCase()}${words.slice(1)} worked out in an earlier thread, kept so it isn't asked again`, body: `---\ntype: fact\n---\n# ${name}\n\n- Nothing here bears on today's question: notes on ${words}.\n` };
+}
+
+/** The files a crowded case adds on top of the fixture (seedVault's `extra`). */
+export function crowdFiles(c: Crowd): Record<string, string> {
+  if (c.older + c.newer > FILLER_AREAS.length * FILLER_ASPECTS.length) throw new Error(`crowd: at most ${FILLER_AREAS.length * FILLER_ASPECTS.length} filler entries`);
+  const project = /^projects\/([^/]+)\/MEMORY\.md$/.exec(c.index)?.[1];
+  const base = c.index === 'global/MEMORY.md' ? FIXTURE.globalMemoryIndex : project ? FIXTURE.projects[project]?.memoryIndex : undefined;
+  if (base === undefined) throw new Error(`crowd: no fixture index ${c.index}`);
+  const dir = c.index.slice(0, -'MEMORY.md'.length);
+  const own = /topics\/([A-Za-z0-9._-]+\.md)/.exec(c.entry)?.[1];
+  if (!own) throw new Error(`crowd: the entry names no topic: ${c.entry}`);
+  const fillers = Array.from({ length: c.older + c.newer }, (_, i) => filler(i));
+  const lines = [...fillers.slice(0, c.older).map((f) => f.line), c.entry, ...fillers.slice(c.older).map((f) => f.line)];
+  const files: Record<string, string> = { [`${dir}topics/${own}`]: c.topic };
+  for (const f of fillers) files[`${dir}topics/${f.name}.md`] = f.body;
+  // The index last: it is what names them.
+  files[c.index] = `${base.trimEnd()}\n${lines.join('\n')}\n`;
+  return files;
 }
 
 // What the runner's project block says about a project (Projects.brief),

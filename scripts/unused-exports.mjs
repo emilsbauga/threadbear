@@ -516,12 +516,13 @@ export function parseAllowList(text) {
   return out;
 }
 
-const HEADER = `# Exports nothing imported on the day scripts/unused-exports.mjs came in
-# (8 Dec 2026), and any recorded since. These pass; one not listed fails.
+const HEADER = `# Exports nothing imports that stay exported all the same, each with why
+# after a \`#\` on its line. These pass; one not listed fails. (The 786 found
+# the day scripts/unused-exports.mjs came in, 8 Dec 2026, were cleared on
+# 10 Dec: what's here is here on purpose.)
 # A line whose export has gone or found a user never fails a check:
 #   node scripts/unused-exports.mjs --update
-# rewrites this file from what's found now. Say why one must stay after a
-# \`#\` on its line (--update keeps that), or in the commit.
+# rewrites this file from what's found now (and keeps each line's reason).
 `;
 
 function formatAllowList(unused, reasons) {

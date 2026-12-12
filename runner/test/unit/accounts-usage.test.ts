@@ -365,6 +365,10 @@ test('a rejected rate limit blocks the account, fails the turn as usageLimit, an
   const [byText] = normalizer().handle({ type: 'result', subtype: 'success', is_error: true, result: 'Claude AI usage limit reached|1793002800', duration_ms: 5 });
   assert.equal((byText as any).result.errorKind, 'usageLimit');
 
+  const [spend] = normalizer().handle({ type: 'result', subtype: 'success', is_error: true, result: "You've hit your individual spend limit", duration_ms: 5 });
+  assert.ok(spend?.kind === 'result');
+  assert.equal(spend.result.errorKind, 'usageLimit');
+
   const s = setup({ now: GENERATED + 1000 });
   const store = s.make();
   store.start();
@@ -692,6 +696,11 @@ test('usageLine', () => {
   const now = new Date(2026, 9, 27, 9, 0).getTime(); // a Tuesday, local time
   const at = (d: number, h: number, m = 0) => new Date(2026, 9, d, h, m).toISOString();
   const u = (windows: UsageWindow[], extra: Partial<AccountUsage> = {}): AccountUsage => ({ windows, readAt: new Date(now).toISOString(), source: 'tokenStats', ...extra });
+  // Refused before the reading caught up: the tighter window's reset still
+  // shows. Under a spend limit it doesn't, as no window measures that cap.
+  const room: UsageWindow[] = [{ kind: 'five_hour', title: '5-hour', remainingPercent: 3, resetsAt: at(27, 15, 40) }, { kind: 'weekly', title: 'Weekly', remainingPercent: 78, resetsAt: at(29, 13) }];
+  assert.equal(usageLine(u(room, { blocked: true }), now), 'limit reached, resets 3:40 pm');
+  assert.equal(usageLine(u(room, { blocked: true, notice: 'Individual spend limit reached' }), now), 'limit reached');
   assert.equal(
     usageLine(u([{ kind: 'five_hour', title: '5-hour', remainingPercent: 89.4, resetsAt: at(27, 15, 40) }, { kind: 'weekly', title: 'Weekly', remainingPercent: 78, resetsAt: at(29, 13) }, { kind: 'weekly_model', title: 'Weekly Fable', remainingPercent: 5 }]), now),
     '5-hour 89% left, weekly 78% left, resets Thu 1 pm',

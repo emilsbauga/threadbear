@@ -255,8 +255,10 @@ main takes the whole release back out in one go.
 `pushAfterLanding`), so their own copy on GitHub (`origin`) is still on
 the old main: if this Mac went, the merge and anything of theirs not yet
 pushed would go with it. Once it's landed, if `git log origin/main..main`
-lists anything, say so and ask whether to push it. Run `git push origin
-main` only when they say yes. GitHub refuses a push that changes
+lists anything, say so and ask whether to push it. Run
+`scripts/sync-main.sh` only when they say yes (it pushes the landed main; a
+plain `git push origin main` is refused by the repo's pre-push hook,
+docs/thread-worktrees.md, "A hand push of main is refused"). GitHub refuses a push that changes
 `.github/workflows/` (most releases do) from an HTTPS login without the
 `workflow` scope, which the GitHub CLI doesn't ask for by default. If
 `origin` pushes over HTTPS, look at `gh auth status` before you ask, and if
