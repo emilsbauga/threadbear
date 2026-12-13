@@ -105,6 +105,35 @@ function visibilityOf(row: { visibility?: ArtifactVisibility } | null): Artifact
   return row.visibility ?? 'public';
 }
 
+// Every hosted page, for the owner's Live pages list (API 137): what the
+// list shows of each and the `source` the runner pairs with its own record
+// of the file. Never the page itself: a legacy row's inline `html` stays
+// here. Read once by a runner as it starts and when its list is refreshed,
+// not followed, so a page saving doesn't read the whole table again.
+export const ARTIFACT_LIST_MAX = 2000;
+export const artifactListItem = v.object({
+  url: v.string(),
+  title: v.string(),
+  visibility: artifactVisibility,
+  hasTables: v.boolean(),
+  source: v.optional(v.string()),
+  bytes: v.optional(v.number()),
+  updatedAt: v.optional(v.number()),
+});
+
+export async function listArtifacts(ctx: QueryCtx): Promise<(typeof artifactListItem.type)[]> {
+  const rows = await ctx.db.query('artifacts').order('desc').take(ARTIFACT_LIST_MAX);
+  return rows.map((row) => ({
+    url: artifactUrl(row.slug),
+    title: row.title,
+    visibility: row.visibility ?? 'public',
+    hasTables: Boolean(row.hasTables),
+    ...(row.source !== undefined ? { source: row.source } : {}),
+    ...(row.bytes !== undefined ? { bytes: row.bytes } : {}),
+    ...(row.updatedAt !== undefined ? { updatedAt: row.updatedAt } : {}),
+  }));
+}
+
 function expectedMatches(expected: string | null | undefined, current: { slug: string } | null): boolean {
   if (expected === undefined) return true;
   if (expected === null) return current === null;

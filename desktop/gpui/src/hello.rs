@@ -201,10 +201,8 @@ impl Threadbear {
             composer.update(cx, |c, cx| c.focus(window, cx));
             crate::web_panels::keyboard_to_app(window);
         }
-        if std::mem::take(&mut self.hello.open_connectors)
-            && !self.activity_panel_showing(crate::shell::CONNECTORS, cx)
-        {
-            self.toggle_under_threads(crate::shell::CONNECTORS, cx);
+        if std::mem::take(&mut self.hello.open_connectors) {
+            self.open_settings(Some(crate::settings_window::Tab::Connectors), cx);
         }
         if self.setup_checklist().left() > 0 {
             self.show_setup(cx);

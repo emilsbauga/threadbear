@@ -33,7 +33,7 @@ test('"Always allow" keeps only allow rules, scoped to the session', () => {
 // A stand-in for the SDK's query(): records the options and the messages
 // sent, and lets the test call canUseTool.
 function fakeQuery() {
-  const state: { options?: any; sent: any[]; flags: unknown[]; models?: any[]; close?: () => void; frame?: (f: unknown) => Promise<void>; nativeSandbox?: Record<string, unknown>; holdSandbox?: boolean; sandboxWaiters: (() => void)[] } = { sent: [], flags: [], sandboxWaiters: [] };
+  const state: { options?: any; sent: any[]; flags: unknown[]; models?: any[]; close?: () => void; frame?: (f: unknown) => Promise<void>; nativeSandbox?: Record<string, unknown>; failFlags?: number; holdSandbox?: boolean; sandboxWaiters: (() => void)[] } = { sent: [], flags: [], sandboxWaiters: [] };
   const fn = ((args: { prompt: AsyncIterable<any>; options: any }) => {
     state.options = args.options;
     let stop!: () => void;
@@ -66,6 +66,7 @@ function fakeQuery() {
       setModel: async () => undefined,
       setPermissionMode: async () => undefined,
       applyFlagSettings: async (s: unknown) => {
+        if (state.failFlags) { state.failFlags--; throw new Error('not applied'); }
         state.flags.push(s);
         const sandbox = (s as { sandbox?: Record<string, unknown> }).sandbox;
         if (sandbox) { state.nativeSandbox = sandbox; if (state.holdSandbox) await new Promise<void>((r) => state.sandboxWaiters.push(r)); }
@@ -1390,6 +1391,59 @@ test('Ask shells use a mandatory secrets sandbox and refuse escape flags', async
   assert.equal(escaped.hookSpecificOutput.permissionDecision, 'deny');
   state.close!();
   await session.end();
+});
+
+// What the runner runs or reads outside its data folder (the email
+// watcher's scripts, where a linked runner.json leads) is denied a shell
+// below Full access as the folder is, and its edit tools are refused
+// (secrets-guard.ts, protectedOutside; Codex's review, 11 Dec 2026).
+test("below Full no shell or edit may write the email watcher's scripts or a linked runner.json's target", async () => {
+  const home = fs.realpathSync(tmpDir());
+  const other = fs.realpathSync(tmpDir());
+  const script = path.join(other, 'mail', 'fetch.sh');
+  fs.mkdirSync(path.dirname(script));
+  fs.writeFileSync(script, '#!/bin/sh\n');
+  const target = path.join(other, 'dotfiles', 'runner.json');
+  fs.mkdirSync(path.dirname(target));
+  fs.writeFileSync(target, JSON.stringify({ mailWatch: { command: script } }));
+  fs.symlinkSync(target, path.join(home, 'runner.json'));
+  const { session, state } = start(['Edit', 'Write'], { env: { THREADBEAR_HOME: home } }, MAC);
+  const denied = state.options.sandbox.filesystem.denyWrite;
+  for (const p of [target, script, path.dirname(script)]) assert.ok(denied.includes(p), p);
+  assert.ok(!denied.includes(path.dirname(target)), "the target's folder is the user's own");
+  const hook = state.options.hooks.PreToolUse[0].hooks[0];
+  for (const [id, file] of [['w1', target], ['w2', script], ['w3', path.join(path.dirname(script), 'new.sh')]] as const) {
+    const out = await hook({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_use_id: id, tool_input: { file_path: file, content: 'x' } });
+    assert.equal(out?.hookSpecificOutput?.permissionDecision, 'deny', file);
+    assert.match(out.hookSpecificOutput.permissionDecisionReason, /Full access/);
+  }
+  // The owner points the watcher at another script while this CLI runs:
+  // the next shell call tells the sandbox before it goes (Codex's and
+  // Gemini's reviews: the list was only read as the CLI started).
+  const later = path.join(other, 'later', 'bell.sh');
+  fs.mkdirSync(path.dirname(later));
+  fs.writeFileSync(later, '#!/bin/sh\n');
+  fs.writeFileSync(target, JSON.stringify({ mailWatch: { command: script, watchCommand: later } }));
+  const before = state.flags.length;
+  // A CLI that doesn't take the new list refuses that call, and the next tries again.
+  state.failFlags = 1;
+  const failed = await hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'b0', tool_input: { command: 'echo hi' } });
+  assert.equal(failed?.hookSpecificOutput?.permissionDecision, 'deny');
+  assert.equal(state.flags.length, before);
+  const shell = await hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'b1', tool_input: { command: 'echo hi' } });
+  assert.notEqual(shell?.hookSpecificOutput?.permissionDecision, 'deny');
+  assert.equal(state.flags.length, before + 1, 'the sandbox was told once');
+  const told = (state.nativeSandbox as { filesystem: { denyWrite: string[] } }).filesystem.denyWrite;
+  for (const p of [later, path.dirname(later), script]) assert.ok(told.includes(p), p);
+  await hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'b2', tool_input: { command: 'echo hi' } });
+  assert.equal(state.flags.length, before + 1, 'and not again while nothing changes');
+  state.close!();
+  await session.end();
+  // On Full access nothing is sandboxed or refused, as before.
+  const full = start(['Edit', 'Write'], { env: { THREADBEAR_HOME: home }, permissionMode: 'full' }, MAC);
+  assert.equal(full.state.options.sandbox, undefined);
+  full.state.close!();
+  await full.session.end();
 });
 
 // A trusted repo's patches load as they are, so below Full access nothing

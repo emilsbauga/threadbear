@@ -14,6 +14,13 @@
 // public one) start nothing. And the thread isn't snoozed while the PR waits
 // for review: its reply saying the PR is open would leave the inbox unread.
 //
+// Two things keep that from running away (Mike, 11 Dec 2026, after it
+// turned itself on for a work repo's PR). An `auto` watch is only kept where
+// the repo is the signed-in gh login's own, or one runner.json's
+// `prAutoFixAlso` names and `prAutoFixNever` doesn't (`autoAllowed`). And a
+// PR is looked at less often the longer it has been quiet (`due`), so a
+// list of old open PRs doesn't cost a GitHub call a minute for ever.
+//
 // Pure apart from the `gh` passed to fetchWatched, so tests give a fake.
 // The Runner part (runner/pr-watch.ts) keeps the state and does the actions.
 import os from 'node:os';
@@ -103,6 +110,98 @@ function talkOf(n: GhGraphPr, me: string): { problems: string[]; outsiders: stri
   return { problems: out, outsiders };
 }
 
+// The repos a PR is watched in by itself, beyond the gh login's own:
+// runner.json's `prAutoFixAlso` and `prAutoFixNever`. Each entry is an owner
+// ("acme", or "acme/*"), a repo ("acme/api") or "*" for every repo.
+export type AutoRepos = { also: string[]; never: string[] };
+
+const names = (list: string[], ref: PrRef) => {
+  const owner = ref.owner.toLowerCase();
+  const full = `${owner}/${ref.repo.toLowerCase()}`;
+  return list.some((raw) => {
+    const e = raw.trim().toLowerCase();
+    return e === '*' || e === owner || e === `${owner}/*` || e === full;
+  });
+};
+
+/** A repo `never` names: no PR there is watched by itself, whoever gh is. */
+export function autoNever(ref: PrRef, repos: AutoRepos): boolean {
+  return names(repos.never, ref);
+}
+
+/** Whether a PR a thread opened in this repo is watched by itself: never
+ *  where `never` names it, else where it's `me`'s own or `also` names it.
+ *  With `me` not known yet, only what `also` names. */
+export function autoAllowed(ref: PrRef, me: string | undefined, repos: AutoRepos): boolean {
+  if (autoNever(ref, repos)) return false;
+  return (me !== undefined && ref.owner.toLowerCase() === me.toLowerCase()) || names(repos.also, ref);
+}
+
+/** The login gh is signed in as. Throws when gh can't say. */
+export async function whoAmI(gh: Gh): Promise<string> {
+  const r = await gh(['api', 'graphql', '-f', 'query={viewer{login}}'], os.tmpdir());
+  let login: unknown;
+  try {
+    login = (JSON.parse(r.stdout) as { data?: { viewer?: { login?: unknown } } })?.data?.viewer?.login;
+  } catch {
+    login = undefined;
+  }
+  if (typeof login !== 'string' || !login) throw new Error(r.stderr.trim().split('\n').pop() || 'gh failed');
+  return login;
+}
+
+// How often a PR is looked at, by how long it has been quiet: a minute
+// apart for its first hour, then 5 minutes for a day, 15 for a week, and
+// hourly after. A review on a PR that sat for a month is seen within the hour.
+const PACE: [quietUnder: number, every: number][] = [[3_600_000, 60_000], [86_400_000, 300_000], [7 * 86_400_000, 900_000]];
+const SLOWEST_MS = 3_600_000;
+// A look booked a minute after the last may come a moment early.
+const EARLY_MS = 5_000;
+
+export function lookEvery(quietMs: number): number {
+  return PACE.find(([under]) => quietMs < under)?.[1] ?? SLOWEST_MS;
+}
+
+// When each PR was last looked at, when GitHub says it last changed (ms, 0
+// for not known), and how many looks running GitHub has left it out. Kept
+// in memory: after a restart everything is due.
+export type Looked = Map<string, { at: number; changedAt: number; missed?: number }>;
+
+// Left out this many looks running, a PR is taken to be gone rather than a
+// blip: until then it's asked about again at the next look.
+const MISSES = 3;
+
+/** Notes a look at `key`: what GitHub gave for it, or that it left it out.
+ *  True once it has left it out long enough to count as gone (a repo
+ *  deleted, or one gh can no longer see) with nothing known to have changed
+ *  on it for as long as a quiet PR is kept. */
+export function noteLook(looked: Looked, key: string, at: number, p: WatchedPr | undefined): boolean {
+  if (p) {
+    looked.set(key, { at, changedAt: Date.parse(p.updatedAt) || 0 });
+    return false;
+  }
+  const was = looked.get(key);
+  const missed = (was?.missed ?? 0) + 1;
+  const changedAt = was?.changedAt ?? 0;
+  looked.set(key, { at, changedAt, missed });
+  return missed >= MISSES && at - changedAt > AUTO_QUIET_MS;
+}
+
+const lastStir = (e: PrWatchEntry, changedAt = 0) => Math.max(changedAt, Date.parse(e.since) || 0, e.sentAt ? Date.parse(e.sentAt) || 0 : 0);
+
+/** The watched PRs due a look now. Quiet is counted from the latest of the
+ *  PR changing on GitHub, its wand going on and the last message about it.
+ *  A thread's PRs are looked at together, at the pace of its liveliest one:
+ *  whether the thread is put away for a day is decided from all of them. */
+export function due(state: PrWatchState, looked: Looked, now: number): string[] {
+  const threads = new Set<string>();
+  for (const [key, e] of Object.entries(state)) {
+    const l = looked.get(key);
+    if (!l || (l.missed !== undefined && l.missed < MISSES) || now - l.at >= lookEvery(now - lastStir(e, l.changedAt)) - EARLY_MS) threads.add(e.thread);
+  }
+  return Object.entries(state).filter(([, e]) => threads.has(e.thread)).map(([key]) => key);
+}
+
 const FIELDS = 'state isDraft mergeable reviewDecision updatedAt headRefOid commits(last:1){nodes{commit{statusCheckRollup{state}}}} reviewThreads(first:100){nodes{id isResolved comments(first:1){nodes{authorAssociation author{login __typename}}}}} reviews(last:20){nodes{id state body authorAssociation author{login __typename}}} comments(last:20){nodes{id authorAssociation author{login __typename}}}';
 
 // One `gh api graphql` call asks for this many: more is a second call, so a
@@ -110,24 +209,38 @@ const FIELDS = 'state isDraft mergeable reviewDecision updatedAt headRefOid comm
 const PER_CALL = 40;
 
 /** The watched PRs as GitHub has them now, a `gh api graphql` call for each
- *  40. A PR it doesn't give is left out (a blip, or a repo gh can't see). */
-export async function fetchWatched(urls: string[], gh: Gh): Promise<Map<string, WatchedPr>> {
+ *  40, and the login gh is signed in as ('' when nothing was asked). A PR
+ *  it doesn't give is left out (a blip, or a repo gh can't see), and so are
+ *  the PRs of a call that failed after one that worked: what was read
+ *  isn't thrown away. Throws when the first call fails. */
+export async function fetchWatched(urls: string[], gh: Gh): Promise<{ prs: Map<string, WatchedPr>; me: string; asked: string[] }> {
   const all = urls.map(parsePrUrl).filter((r): r is PrRef => Boolean(r));
   const out = new Map<string, WatchedPr>();
+  // The PRs of the calls that worked: the rest weren't looked at.
+  const asked: string[] = [];
+  let login = '';
   for (let from = 0; from < all.length; from += PER_CALL) {
     const refs = all.slice(from, from + PER_CALL);
     const parts = refs.map((ref, i) => `p${i}:repository(owner:${JSON.stringify(ref.owner)},name:${JSON.stringify(ref.repo)}){pullRequest(number:${ref.number}){${FIELDS}}}`);
-    const r = await gh(['api', 'graphql', '-f', `query={viewer{login} ${parts.join(' ')}}`], os.tmpdir());
     let data: GhGraphData | undefined;
+    let failed = 'gh failed';
     try {
+      const r = await gh(['api', 'graphql', '-f', `query={viewer{login} ${parts.join(' ')}}`], os.tmpdir());
+      failed = r.stderr.trim().split('\n').pop() || failed;
       data = (JSON.parse(r.stdout) as { data?: GhGraphData })?.data;
-    } catch {
+    } catch (e) {
+      if (!from) throw e instanceof SyntaxError ? new Error(failed) : e;
       data = undefined;
     }
-    if (!data?.viewer?.login) throw new Error(r.stderr.trim().split('\n').pop() || 'gh failed');
+    if (!data?.viewer?.login) {
+      if (!from) throw new Error(failed);
+      break;
+    }
     const me = String(data.viewer.login);
+    login = me;
     const d = data;
     refs.forEach((ref, i) => {
+      asked.push(prKey(ref));
       const n = graphPr(d, i);
       if (!n) return;
       const s = String(n.state ?? '').toUpperCase();
@@ -142,7 +255,7 @@ export async function fetchWatched(urls: string[], gh: Gh): Promise<Map<string, 
       });
     });
   }
-  return out;
+  return { prs: out, me: login, asked };
 }
 
 // The thread fixes what's plain and asks about the rest (Mike, 10 Dec 2026:
@@ -165,19 +278,39 @@ const approvedText = (key: string, url: string) =>
   + 'Check CI is green and no review thread is open. Then end the turn with needs "you" and one ask: "Merge ' + short(key) + '?", '
   + 'with the options "Merge it" and "Not yet". Merge only if I pick "Merge it".';
 
+// How long a PR watched by itself may sit quiet before it's let go.
+const AUTO_QUIET_MS = 30 * 86_400_000;
+
 const onlyTalk = (problems: string[]) => !problems.some((k) => !OLD_TALK.test(k));
 const waitsForReview = (p: WatchedPr) => !p.draft && onlyTalk(p.problems) && p.ci !== 'PENDING' && p.ci !== 'EXPECTED' && p.review === 'REVIEW_REQUIRED';
 
 /** What to do after a look. Changes `state` for what needs no action (a PR
  *  gone, seen keys that cleared, the first look's old talk); an action's
  *  `done` goes into its entries once it has worked. */
-export function plan(state: PrWatchState, prs: Map<string, WatchedPr>, threadOf: (id: string) => WatchThread | undefined, now: number, rules?: string): { actions: WatchAction[]; changed: boolean } {
+export function plan(state: PrWatchState, prs: Map<string, WatchedPr>, threadOf: (id: string) => WatchThread | undefined, now: number, rules?: string, gone?: string[]): { actions: WatchAction[]; changed: boolean } {
   const actions: WatchAction[] = [];
   let changed = false;
   for (const [key, entry] of Object.entries(state)) {
     const p = prs.get(key);
-    if (!p) continue; // not looked at this time: kept as it is
+    if (!p) {
+      // Not looked at this time, or left out by GitHub: kept as it is,
+      // unless nobody turned it on, GitHub has left it out look after look
+      // (`gone`, from noteLook) and nothing has happened on it for as long
+      // as a quiet one is kept (a repo deleted, or one gh can no longer see).
+      if (entry.auto && gone?.includes(key) && now - lastStir(entry) > AUTO_QUIET_MS) {
+        delete state[key];
+        changed = true;
+      }
+      continue;
+    }
     if (p.state !== 'open') {
+      delete state[key];
+      changed = true;
+      continue;
+    }
+    // One nobody turned on is let go once its PR has sat quiet this long:
+    // a review a season later shouldn't wake a thread long put away.
+    if (entry.auto && now - lastStir(entry, Date.parse(p.updatedAt) || 0) > AUTO_QUIET_MS) {
       delete state[key];
       changed = true;
       continue;
@@ -211,13 +344,17 @@ export function plan(state: PrWatchState, prs: Map<string, WatchedPr>, threadOf:
   // a day, once per PR update. A message for a new problem wakes it. Only
   // where a wand was clicked: a thread that just opened a PR has a reply
   // Mike hasn't read.
+  // And only when every PR it watches was looked at this time: one not due
+  // a look may be the one with a problem still open.
   const byThread = new Map<string, [string, WatchedPr, PrWatchEntry][]>();
+  const unseen = new Set<string>();
   for (const [key, entry] of Object.entries(state)) {
     const p = prs.get(key);
     if (p) byThread.set(entry.thread, [...(byThread.get(entry.thread) ?? []), [key, p, entry]]);
+    else unseen.add(entry.thread);
   }
   for (const [thread, list] of byThread) {
-    if (actions.some((a) => a.thread === thread)) continue;
+    if (unseen.has(thread) || actions.some((a) => a.thread === thread)) continue;
     if (!list.every(([, p]) => waitsForReview(p)) || list.every(([, , e]) => e.auto)) continue;
     const mark = list.map(([, p]) => p.updatedAt).sort().pop()!;
     if (list.every(([, , e]) => e.snoozedFor === mark)) continue;

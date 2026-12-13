@@ -1,7 +1,7 @@
 ---
 id: runnerScreens
 name: Runner screens
-title: Runner screens: a Screen switch on each Mac in the Runners panel shares its screen, opened in your browser
+title: Runner screens: a Screen switch on each Mac in Settings > Runners shares its screen, opened in your browser
 added: 2026-12-08
 on: false
 reminder: b28ac48b
@@ -9,7 +9,7 @@ reminder: b28ac48b
 
 ## What it does
 
-Each Mac runner in the Runners panel gets a Screen switch. Switched on, Threadbear sets that Mac's screen up by itself: it downloads [Voxl](https://github.com/tembo/voxl) (a pinned build, checked against its SHA-256) into `~/Applications/Threadbear Screen.app`, makes the screen a password, runs Voxl from a LaunchAgent and puts it on your tailnet with `tailscale serve`, so only your own devices reach it. Open a runner's card in the Runners panel: its Screen section has a "Share its screen" switch and a line saying how it's going (Setting up; macOS hasn't let it see the screen yet; View only: macOS hasn't let it click or type yet; or why it failed). Once it's on, the screen icon on the runner's header, or "<name>'s screen" in Open Anything (⌘K, type "screen" or the runner's name), opens it in your browser already signed in.
+Each Mac runner in Settings > Runners gets a Screen switch. Switched on, Threadbear sets that Mac's screen up by itself: it downloads [Voxl](https://github.com/tembo/voxl) (a pinned build, checked against its SHA-256) into `~/Applications/Threadbear Screen.app`, makes the screen a password, runs Voxl from a LaunchAgent and puts it on your tailnet with `tailscale serve`, so only your own devices reach it. Open a runner's card in Settings > Runners: its Screen section has a "Share its screen" switch and a line saying how it's going (Setting up; macOS hasn't let it see the screen yet; View only: macOS hasn't let it click or type yet; or why it failed). Once it's on, the screen icon on the runner's header, or "<name>'s screen" in Open Anything (⌘K, type "screen" or the runner's name), opens it in your browser already signed in.
 
 macOS makes a person allow Screen Recording (and Accessibility, for clicks and keys) once. On the Mac you're at, "Turn on permission" opens System Settings on that pane. For another Mac, it starts and opens a thread here whose agent turns the switches on over a headless VNC connection to that Mac, asking you for its login password with ask_secret; Screen Sharing has to be on there (System Settings > General > Sharing). Switched off, the screen comes off the tailnet and stops; the app and its password stay, so macOS's permission does too.
 

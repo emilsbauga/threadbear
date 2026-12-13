@@ -1,7 +1,7 @@
 // Runner screens (experiment runnerScreens): the owner lists a web address
 // for a runner's screen in this runner's runner.json, such as a Voxl stream
 // on that machine, and runners.list passes it on as that runner's
-// `screenUrl`, so the app's Runners panel can offer to open it in the
+// `screenUrl`, so the app's Settings > Runners can offer to open it in the
 // browser. Nothing here starts, reaches or checks the screen itself, and
 // nothing goes to the backend: the addresses stay in this Mac's runner.json.
 // A hand-written address wins over the screen Threadbear sets up on a

@@ -11,7 +11,7 @@
 // can be on one list more than once on different models, so rows are known
 // by their place in their list, not their provider.
 //
-// Every change's rows drag into order the way the Runners panel's cards do
+// Every change's rows drag into order the way Settings > Runners' cards do
 // (runners_panel.rs); the panel's order means nothing, so it has no grip.
 // Every change is the whole list, shown at once (update_runner_settings
 // guesses, and puts it back if the runner refuses) and saved as one
@@ -696,7 +696,7 @@ impl SettingsWindow {
             return shell.child(row).into_any_element();
         }
         // A drop on a row puts the dragged one in its place; the slot shows
-        // dashed meanwhile, as on the Runners panel.
+        // dashed meanwhile, as in Settings > Runners.
         let slot = style::tertiary_label(cx);
         let order = list.to_vec();
         shell

@@ -41,6 +41,20 @@ Then('the box lists the thread {string}', async function (this: ThreadbearWorld,
   await this.until(`"${title}" under Threads`, (d) => d.anything?.groups.find((g) => g.title === 'Threads')?.items.some((i) => i === title || i.startsWith(`${title} | `)));
 });
 
+// A thread something else started has that symbol where its icon goes (the
+// sidebar's: a clock, a paw, the tool's own), and its row's tip says who.
+Then('the box marks {string} with {string}, saying {string}', async function (this: ThreadbearWorld, title: string, symbol: string, words: string) {
+  await this.until(`"${title}" marked ${symbol}, saying "${words}"`, (d) => d.anything?.startedBy?.some((s) => s.title === title && s.symbol === symbol && s.tip.endsWith(words)));
+});
+
+Then('the box has no mark on {string}', async function (this: ThreadbearWorld, title: string) {
+  await this.until(`"${title}" listed without a mark`, (d) => {
+    const a = d.anything;
+    const listed = a?.groups.some((g) => g.items.some((i) => i === title || i.startsWith(`${title} | `)));
+    return listed && !a?.startedBy?.some((s) => s.title === title);
+  });
+});
+
 // Describing a thread to the librarian (experiment askBox; the rules are
 // desktop/core/src/ask_box.rs). Its group is the box's last, "Librarian":
 // one row to ask with or saying it's looking, then the threads it found, or

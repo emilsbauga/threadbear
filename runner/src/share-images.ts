@@ -344,6 +344,37 @@ export function replyImagesInEvent(e: PersistedEvent, cwd: string | undefined, h
   return replyMediaType(file) ? [{ seq: e.seq, path: file, pinned: true }] : [];
 }
 
+// The pages an event puts in front of the user, for the Live pages list
+// (live-pages-store.ts): a reply's ![title](page.html) and a pinned .html
+// file, with the title the agent gave each. Only where they are; nothing is
+// read or uploaded for it.
+export function pagesInEvent(e: PersistedEvent, cwd: string | undefined, home = os.homedir()): { path: string; title?: string }[] {
+  const named = (file: string, title: string | undefined) => {
+    const one = title?.replace(/\s+/g, ' ').trim();
+    return { path: file, ...(one ? { title: Array.from(one).slice(0, 120).join('') } : {}) };
+  };
+  if (e.type === 'assistant.text') {
+    return markdownImages(e.text, home, (file) => (isPageName(file) ? PAGE_TYPE : undefined)).map(({ src, path: file }) => named(file, altOf(e.text, src)));
+  }
+  if (e.type !== 'tool.call' || e.name !== PIN_TOOL || typeof e.input.path !== 'string') return [];
+  const raw = e.input.path.trim();
+  if (!raw || (!path.isAbsolute(raw) && !raw.startsWith('~') && !cwd)) return [];
+  if (path.isAbsolute(raw) && !isLocalPath(raw)) return [];
+  const file = absolute(raw, cwd ?? '/', home);
+  return isPageName(file) ? [named(file, typeof e.input.title === 'string' ? e.input.title : undefined)] : [];
+}
+
+// The words between "![" and "]" of the first image with this src.
+function altOf(text: string, src: string): string | undefined {
+  const found = [text.indexOf(`](${src}`), text.indexOf(`](<${src}>`)].filter((i) => i >= 0);
+  if (!found.length) return undefined;
+  const end = Math.min(...found);
+  const start = text.lastIndexOf('![', end);
+  if (start < 0) return undefined;
+  const alt = text.slice(start + 2, end);
+  return alt.includes(']') || alt.includes('\n') ? undefined : alt;
+}
+
 // The pictures Mike pasted into a message, for his own website (`sync.pastedPictures`
 // in runner.json, on by default; docs/on-your-mac.md). `src` is picture:N, for
 // the [Picture N] that stands for it (docs/protocol/threads.md, "Pictures in a message"):

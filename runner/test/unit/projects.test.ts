@@ -2324,8 +2324,11 @@ test('update_project says how to make room when the notes are full', async () =>
 // keeps the old ones on disk and says so in what it did; it leaves short
 // notes alone, notes it couldn't shorten, and notes that changed while
 // the model was writing.
+// A tidy's answer as the model is asked for it: the three sections, bullets under each.
+const tidied = (bullet: string) => `## Decisions\n- ${bullet.repeat(20).trim()}\n\n## Facts and gotchas\n- ${bullet.repeat(20).trim()}\n\n## Open\n- ${bullet.repeat(10).trim()}`;
+
 test('the librarian tidies long project notes and keeps the old ones', async () => {
-  let answer = '```markdown\n## Decisions\n- ' + 'Keep pools provider-agnostic. '.repeat(10) + '\n```';
+  let answer = '```markdown\n' + tidied('Keep pools provider-agnostic. ') + '\n```';
   let during: (() => void) | undefined;
   const { h, projects, librarian, asked } = setup({
     models: (p) => {
@@ -2349,7 +2352,7 @@ test('the librarian tidies long project notes and keeps the old ones', async () 
   assert.equal(fs.readFileSync(path.join(dir, kept[0]), 'utf8'), before);
   const entry = librarian.status().recent[0];
   assert.deepEqual([entry.threadId, entry.reason, entry.outcome, entry.projectIds], ['', 'notes', 'updated', [long.id]]);
-  assert.match(entry.text, /^Tidied Long's notes, [\d,]+ to \d+ characters$/);
+  assert.match(entry.text, /^Tidied Long's notes, [\d,]+ to [\d,]+ characters$/);
 
   // An answer that's no shorter is dropped, and the same notes aren't sent again.
   projects.update(long.id, { notes: before });
@@ -2361,7 +2364,7 @@ test('the librarian tidies long project notes and keeps the old ones', async () 
 
   // A note added while the model was writing wins; the tidy waits for next time.
   projects.update(long.id, { notes: before + ' One more.' });
-  answer = '## Open\n- ' + 'A thing still owed. '.repeat(15);
+  answer = tidied('A thing still owed. ');
   during = () => projects.appendNote(long.id, 'Added mid-tidy.');
   await librarian.keepNotes();
   assert.match(projects.record(long.id)!.notes, /Added mid-tidy\.$/);
@@ -2548,6 +2551,65 @@ test('Backlog naming respects user titles and the Evolving titles setting', asyn
     assert.equal(s.h.runner.get(thread.id).title, before.title);
     assert.deepEqual(s.h.runner.get(thread.id).backlog, before.backlog);
   }
+});
+
+// A tidy's answer replaces the notes only when it is the notes. On 11 Dec
+// 2026 a model answered with an apology instead, and its 493 characters
+// passed as short enough and replaced a project's 12,397 characters of
+// notes: the only check then was the answer's length.
+test("the librarian leaves the notes alone when a tidy's answer isn't the notes", async () => {
+  const refusal = "I can't reproduce that response, so I'm not sending a rewritten version of the notes. The reminder says the earlier output was stopped by a safety classifier. Nothing in the notes or the project summary you sent me should have triggered that, and I'm not able to tell from here what did.\n\nIf you'd like the tidy-up, tell me which part you want and I'll redo it. I can also work from a smaller section, such as just the Decisions list or just the Open items, to make the output easier to check.";
+  assert.equal(refusal.length, 493);
+  let answer = refusal;
+  const said: { msg: string; why: unknown }[] = [];
+  const log: Logger = { ...nullLogger, info: (msg, extra) => void said.push({ msg, why: extra?.why }) };
+  const { h, projects, librarian, asked } = setup({ log, models: (p) => ({ ok: true, value: p.system?.startsWith('You tidy') ? answer : '{}', model: 'haiku' }) });
+  const notes = `## Decisions\n${'- Recordings stay on the phone until Mike says upload.\n'.repeat(120)}\n## Facts and gotchas\n${'- The pendant drops BLE when the case closes.\n'.repeat(120)}\n## Open\n- Battery test owed.`;
+  assert.ok(notes.length > NOTES_LONG);
+  const p = projects.create({ title: 'Pendant', by: 'mike', notes });
+  const tidyCalls = () => asked.filter((x) => x.system?.startsWith('You tidy')).length;
+  const left = (what: string, as: string, why: string) => {
+    assert.ok(projects.record(p.id)!.notes === as, `${what}: the notes are as they were`);
+    assert.equal(fs.existsSync(path.join(h.home, 'project-notes')), false, `${what}: nothing was replaced, so nothing is kept`);
+    assert.equal(librarian.status().recent.some((e) => e.reason === 'notes'), false, `${what}: it doesn't say it tidied them`);
+    assert.deepEqual(said.at(-1), { msg: 'librarian could not shorten notes', why }, what);
+  };
+
+  await librarian.keepNotes();
+  assert.equal(tidyCalls(), 1);
+  left('the apology of 11 Dec', notes, 'too short');
+
+  // Other answers that aren't the notes. The same notes aren't sent twice,
+  // so each goes with a note added first.
+  const tries: [what: string, answer: string, why: string][] = [
+    ['an empty answer', '', 'too short'],
+    ['three sections with next to nothing in them', '## Decisions\n- None.\n\n## Facts and gotchas\n- None.\n\n## Open\n- None.', 'too short'],
+    ['an apology long enough to pass for notes', `${refusal}\n\n`.repeat(3), 'not its three sections'],
+    ['the apology under one heading', `## Decisions\n\n${refusal}\n\n`.repeat(3), 'not its three sections'],
+    ['notes that lost a section', `## Decisions\n- ${'Keep it on the phone. '.repeat(30)}\n\n## Open\n- ${'Battery test owed. '.repeat(30)}`, 'not its three sections'],
+    ['words before the notes', `Here are the tidied notes:\n\n${tidied('Keep it on the phone. ')}`, 'not its three sections'],
+    ['the three headings with prose under them', `## Decisions\n${refusal}\n\n## Facts and gotchas\n${refusal}\n\n## Open\n${refusal}`, 'not a list'],
+  ];
+  let now = notes;
+  for (const [i, [what, value, why]] of tries.entries()) {
+    projects.appendNote(p.id, `Try ${i}.`);
+    now = projects.record(p.id)!.notes;
+    answer = value;
+    await librarian.keepNotes();
+    assert.equal(tidyCalls(), i + 2, what);
+    left(what, now, why);
+  }
+
+  // The notes it was asked for do replace them, and the old ones are kept.
+  projects.appendNote(p.id, 'One more.');
+  now = projects.record(p.id)!.notes;
+  answer = tidied('Keep it on the phone. ');
+  await librarian.keepNotes();
+  assert.equal(projects.record(p.id)!.notes, answer);
+  const dir = path.join(h.home, 'project-notes');
+  const kept = fs.readdirSync(dir);
+  assert.equal(kept.length, 1);
+  assert.equal(fs.readFileSync(path.join(dir, kept[0]), 'utf8'), now);
 });
 
 // ------------------------------------------------------- parts, retired

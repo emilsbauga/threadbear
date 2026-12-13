@@ -1,5 +1,5 @@
-// check.sh --quick (what tb land runs) runs features/verify-pairing.mjs when
-// a spec, its steps or features.md changed. On 13 Nov a board.feature with
+// check.sh --quick (what tb land runs) checks feature pairing and step
+// definitions when a spec, its steps or features.md changed. On 13 Nov a board.feature with
 // its id tag on the Feature line, not on each scenario, passed tb land and
 // then failed the Desktop workflow on all three systems at that step
 // (actions run 43435160875), holding up every desktop landing after it.
@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
-function checkout(feature: string, typecheck = 'true') {
+function checkout(feature: string, typecheck = 'true', stepCheck = '') {
   const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tb-check-features-'));
   const put = (rel: string, text: string) => {
     fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
@@ -41,8 +41,11 @@ function checkout(feature: string, typecheck = 'true') {
   put('docs/gpui-port/features.md', '| `highlights.board` | The board |\n');
   put('features/board.feature', feature);
   put('features/steps/board.steps.ts', '');
-  // The steps' typecheck (features/tsconfig.json), a stand-in too.
-  put('features/package.json', JSON.stringify({ scripts: { typecheck } }));
+  // Use the real check script with a stand-in for Cucumber so the unit test
+  // doesn't need the features package's dependencies.
+  const { scripts: { check } } = JSON.parse(fs.readFileSync(path.join(repo, 'features/package.json'), 'utf8'));
+  put('features/package.json', JSON.stringify({ scripts: { check, typecheck } }));
+  put('features/check-steps.mjs', stepCheck);
   put('features/node_modules/.keep', '');
   return root;
 }
@@ -92,6 +95,18 @@ test('a change nowhere near the specs skips it', () => {
     assert.equal(r.status, 0, r.out);
     assert.match(r.out, /^skip  feature pairing/m, r.out);
     assert.match(r.out, /^skip  features typecheck/m, r.out);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('ambiguous step definitions fail --quick', () => {
+  const root = checkout(perScenario, 'true', "console.error('Multiple matching step definitions found'); process.exitCode = 1;");
+  try {
+    const r = quick(root, ['features/steps/board.steps.ts']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^FAIL  feature pairing/m, r.out);
+    assert.match(r.out, /Multiple matching step definitions found/, r.out);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

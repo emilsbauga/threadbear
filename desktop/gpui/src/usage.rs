@@ -99,6 +99,9 @@ pub(crate) struct UsageState {
     pot: Pot,
     /// The panel as a view of its own, made the first time it's shown.
     pub(crate) view: Option<Entity<UsagePanelView>>,
+    /// Lightweight background fetch for the new-thread stats horizon.
+    new_thread_fetch: Option<Task<()>>,
+    new_thread_fetched_at: Option<Instant>,
 }
 
 /// The Usage panel as a view of its own, so the dock reuses its last frame
@@ -152,6 +155,8 @@ impl UsageState {
             width: Rc::new(Cell::new(0.)),
             pot: Pot::default(),
             view: None,
+            new_thread_fetch: None,
+            new_thread_fetched_at: None,
         }
     }
 }
@@ -195,6 +200,44 @@ async fn fetch_usage(
 }
 
 impl Threadbear {
+    /// Loads up to 92 days of hourly token counts for the new-thread stats
+    /// horizon when the Usage panel hasn't already fetched them recently.
+    pub(crate) fn ensure_new_thread_usage_stats(&mut self, cx: &mut Context<Self>) {
+        if !self.connected()
+            || self.usage.supported == Some(false)
+            || self.usage.new_thread_fetch.is_some()
+        {
+            return;
+        }
+        let fresh = self
+            .usage
+            .new_thread_fetched_at
+            .is_some_and(|at| at.elapsed() < REFRESH);
+        if fresh && self.usage.stats.is_some() {
+            return;
+        }
+        self.usage.new_thread_fetched_at = Some(Instant::now());
+        let client = self.client.clone();
+        self.usage.new_thread_fetch = Some(cx.spawn(async move |this, cx| {
+            let res = usage_call(client, "usage.stats", 92, None).await;
+            this.update(cx, |t, cx| {
+                t.usage.new_thread_fetch = None;
+                match res {
+                    Ok(v) => {
+                        t.usage.stats = Some(Stats::decode(&v));
+                        t.usage.supported = Some(true);
+                        cx.notify();
+                    }
+                    Err(e) if e.code == -32601 => {
+                        t.usage.supported = Some(false);
+                    }
+                    Err(_) => {}
+                }
+            })
+            .ok();
+        }));
+    }
+
     /// The panel's charts (`loadUsageStats`): asks `usage.refresh` (soft) when
     /// the panel opens so stale quotas and token counts catch up at once, then
     /// polls `usage.stats` once a minute while it's on screen; ends when closed.
@@ -780,6 +823,7 @@ impl Threadbear {
                     // reading, why.
                     "logo": l.provider,
                     "line": l.headline.as_ref().map(|v| &v.text).or_else(|| l.spend.as_ref().map(|s| &s.line)),
+                    "lineTip": l.headline_tip.as_deref().or_else(|| l.spend.as_ref().map(|s| s.tip.as_str())),
                     "ring": l.ring.map(|r| r.round() as i64),
                     "fiveHour": l.five_hour.as_ref().map(|c| &c.text),
                     "why": l.unknown.as_ref().map(|u| &u.text),
@@ -1690,14 +1734,22 @@ fn login_row(
     } else {
         login.headline.as_ref().map(|v| {
             let (tone, loud) = tone_colour(v.tone, p);
-            div()
+            let words = div()
                 .text_size(px(11.))
                 .line_height(px(14.))
                 .when(loud, |d| d.font_weight(FontWeight::MEDIUM))
                 .text_color(tone)
                 .line_clamp(2)
-                .child(v.text.clone())
-                .into_any_element()
+                .child(v.text.clone());
+            match login.headline_tip.as_deref().filter(|t| !t.is_empty()) {
+                Some(tip) => crate::highlights::tipped_as(
+                    words.id(id("verdict")),
+                    tip.to_owned(),
+                    gpui_kit::Role::GenericContainer,
+                )
+                .into_any_element(),
+                None => words.into_any_element(),
+            }
         })
     };
     let ring_tip = login

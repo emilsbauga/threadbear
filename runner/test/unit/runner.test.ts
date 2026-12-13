@@ -6,7 +6,7 @@ import { FakeAccounts, FakeAdapter, makeHarness, tick, tmpDir, withCodex } from 
 import { checkSequence, checkSummary } from '../helpers/protocol-check.ts';
 import { makePng } from '../helpers/png.ts';
 import { AGENT_MESSAGE_PREFIX, RpcError, type ModelChoice } from '../../src/protocol.ts';
-import { MODEL_LIST_RETRY_MS, MODEL_LIST_TIMEOUT_MS, SessionNotFoundError } from '../../src/adapters/types.ts';
+import { MODEL_LIST_REFRESH_MS, MODEL_LIST_RETRY_MS, MODEL_LIST_TIMEOUT_MS, SessionNotFoundError } from '../../src/adapters/types.ts';
 import { askedLine, onMissingDisk, UNTIL_RESTART, WROTE_INSTEAD } from '../../src/runner.ts';
 import { PATIENCE_MS } from '../helpers/patience.ts';
 
@@ -1277,6 +1277,35 @@ test("a model list that couldn't be read is read again a while later, and again 
   await tick();
   assert.equal(calls, 3, 'its install changed');
   assert.deepEqual(models(), [opus, sonnet]);
+});
+
+test("a login's model list is read again an hour on, so a model the lab adds turns up without a restart", async () => {
+  const h = makeHarness(undefined, {}, { accounts: new FakeAccounts([{ id: 'claude-main', provider: 'claude', title: 'Claude', configDir: '/tmp/claude' }]) });
+  const opus = { id: 'opus', model: 'claude-opus-5-5', title: 'Opus' };
+  const newer = { id: 'fable', model: 'claude-fable-5-2', title: 'Fable' };
+  let calls = 0;
+  let list = [opus];
+  h.adapter.models = async () => {
+    calls++;
+    return list;
+  };
+  const models = () => h.runner.hello().accounts.find((a) => a.id === 'claude-main')?.models;
+  await h.runner.probeModels();
+  assert.deepEqual(models(), [opus]);
+  list = [newer, opus];
+  h.clock.advance(MODEL_LIST_REFRESH_MS - 1);
+  h.runner.rescanAccounts();
+  await tick();
+  assert.equal(calls, 1, 'not before the hour');
+  h.clock.advance(1);
+  h.runner.rescanAccounts();
+  await tick();
+  await tick();
+  assert.equal(calls, 2);
+  assert.deepEqual(models(), [newer, opus]);
+  h.runner.rescanAccounts();
+  await tick();
+  assert.equal(calls, 2, 'then not again until the next hour');
 });
 
 test('a CLI that dies mid-turn fails the turn with an error event', () => {

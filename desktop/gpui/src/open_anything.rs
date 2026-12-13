@@ -28,6 +28,7 @@
 // rows.
 use crate::app::Threadbear;
 use crate::call;
+use crate::icons;
 use crate::shell::{self, Command};
 use crate::spinner::Spinner;
 use crate::style::{self, size};
@@ -157,11 +158,12 @@ impl AnythingBox {
     fn typed(&mut self, cx: &mut Context<Self>) {
         self.selected = None;
         self.scroll.scroll_to_item(0);
-        // A question for the words before is dropped and the librarian's
-        // rows go, until the matches for these say what they need.
+        // A question for the words before is dropped. The librarian's rows
+        // stay as they read until the matches for these say what they need
+        // (`show`), as the box's own do: gone meanwhile, they blinked on
+        // every letter.
         self.asking_task = None;
         self.asking.typed();
-        self.list();
         self.search(cx);
         cx.notify();
     }
@@ -213,7 +215,9 @@ impl AnythingBox {
     /// background search hasn't caught up (Return straight after a letter).
     fn groups_now(&mut self, cx: &mut Context<Self>) -> Arc<Vec<Group>> {
         let query = self.query(cx);
-        if query != self.matched {
+        // Held: a letter typed and taken out again leaves the same words,
+        // with the librarian's rows not yet theirs.
+        if query != self.matched || self.asking.held() {
             self.searching = None;
             let groups = self.catalog.groups(&query, &self.recent);
             self.show(query, groups, cx);
@@ -490,6 +494,14 @@ impl Threadbear {
             "Recipes",
             Some(ShortcutCommand::ShowRecipes),
         ));
+        // While the runner keeps the list (live_pages_list.rs).
+        if self.live_pages.on {
+            pages.push(entry(
+                Page::LivePages,
+                threadbear_core::live_pages::TITLE,
+                Some(ShortcutCommand::ShowLivePages),
+            ));
+        }
         pages.push(entry(
             Page::Settings(None),
             "Settings",
@@ -497,12 +509,6 @@ impl Threadbear {
         ));
         pages.push(entry(Page::Usage, "Usage", None));
         pages.push(entry(Page::Updates, "Updates", None));
-        if self.connectors_on() {
-            pages.push(entry(Page::Connectors, "Connectors", None));
-        }
-        if self.remote.all_runners.len() > 1 {
-            pages.push(entry(Page::Runners, "Runners", None));
-        }
         // Each runner's screen, where it has one: a hand-written address, or
         // its own shared screen, up (experiment runnerScreens).
         for r in &self.remote.all_runners {
@@ -529,6 +535,7 @@ impl Threadbear {
             &tabs,
             &threadbear_core::sidebar::local_now(),
         )
+        .with_live_pages(&self.live_pages.pages)
     }
 
     /// Something picked: the box goes and the thing opens, straight away.
@@ -547,7 +554,10 @@ impl Threadbear {
         let field = window.focused(cx);
         let before = self.close_open_anything(false, window, cx);
         let key = item.kept_key().to_owned();
-        self.note_recent(key.clone(), cx);
+        // A live page is only ever found by its title, never under Recent.
+        if item.kind != Kind::LivePage {
+            self.note_recent(key.clone(), cx);
+        }
         // In the activity log as the menu-like pick it is: which kind, and
         // whether beside, so `tb activity` shows how the box gets used.
         let kind = match item.kind {
@@ -555,6 +565,7 @@ impl Threadbear {
             Kind::Thread => "a thread",
             Kind::Panel => "a panel",
             Kind::Project => "a project",
+            Kind::LivePage => "a live page",
             Kind::App => "a page",
             Kind::Ask => "the librarian",
         };
@@ -580,6 +591,7 @@ impl Threadbear {
                 }
             }
             Target::Project(id) => self.open_project_page(&id, cx),
+            Target::LivePage(id) => self.open_anything_live_page(&id, beside, window, cx),
             Target::Page(page) => self.open_anything_page(page, window, cx),
             Target::Panel {
                 id,
@@ -609,6 +621,7 @@ impl Threadbear {
             Page::Projects => Command::ShowProjects,
             Page::Librarian => Command::ShowLibrarian,
             Page::Recipes => Command::ShowRecipes,
+            Page::LivePages => Command::ShowLivePages,
             Page::Settings(tab) => {
                 self.open_settings(
                     tab.as_deref()
@@ -619,8 +632,6 @@ impl Threadbear {
             }
             Page::Usage => return self.show_activity_panel(shell::USAGE, cx),
             Page::Updates => return self.show_activity_panel(shell::UPDATES, cx),
-            Page::Connectors => return self.show_activity_panel(shell::CONNECTORS, cx),
-            Page::Runners => return self.show_activity_panel(shell::RUNNERS, cx),
             Page::Screen(id) => return self.open_runner_screen(&id, cx),
         };
         self.run_command(command, window, cx);
@@ -971,7 +982,13 @@ impl AnythingBox {
                     None => crate::patch_icons::glyph(item.symbol, 12., Some(secondary)),
                 }
             }
-            _ => crate::patch_icons::glyph(item.symbol, 12., Some(secondary)),
+            // A thread Mike didn't start: who did, as its sidebar row has
+            // it, and brighter than the plain icon so the eye finds them
+            // down the column.
+            _ => match &item.byline {
+                Some(by) => byline_glyph(&by.symbol, style::primary_opacity(cx, 0.85)),
+                None => crate::patch_icons::glyph(item.symbol, 12., Some(secondary)),
+            },
         };
         let tip: SharedString = row_tip(item).into();
         let picked = item.clone();
@@ -1165,6 +1182,9 @@ impl Threadbear {
             "query": b.query(cx),
             "matched": b.matched,
             "groups": b.groups.iter().map(|g| json!({ "title": g.title, "items": g.items.iter().map(line).collect::<Vec<_>>(), "note": g.note })).collect::<Vec<_>>(),
+            // The threads Mike didn't start, with the symbol in each one's
+            // icon and what hovering it says.
+            "startedBy": b.groups.iter().flat_map(|g| g.items.iter().filter_map(|i| i.byline.as_ref().map(|by| json!({ "group": g.title, "title": i.title, "symbol": by.symbol, "tip": row_tip(i) })))).collect::<Vec<_>>(),
             "picked": picked.map(|i| i.title.clone()),
             "pickedFound": picked.is_some_and(|i| i.found()),
             "recent": self.anything_recent,
@@ -1198,8 +1218,31 @@ fn line(item: &Item) -> String {
     text
 }
 
-/// What hovering an entry says it does.
+/// The symbol for who started a thread, where its icon goes. One the
+/// bundled set hasn't got (a tool names its own) is the sidebar's wrench,
+/// not the dashed square, which is a panel's here.
+fn byline_glyph(symbol: &str, colour: Hsla) -> AnyElement {
+    icons::try_symbol(symbol)
+        .or_else(|| icons::try_symbol(symbol.trim_end_matches(".fill")))
+        .unwrap_or_else(|| icons::symbol("wrench.and.screwdriver"))
+        .with_size(px(12.))
+        .text_color(colour)
+        .into_any_element()
+}
+
+/// What hovering an entry says it does, and for a thread Mike didn't start
+/// who did ("Started by Schedule (no new footage)").
 fn row_tip(item: &Item) -> String {
+    match (&item.kind, &item.byline) {
+        (Kind::Thread, Some(by)) => format!(
+            "Open {} (⌘Return: in a panel of its own). {}",
+            item.title, by.tip
+        ),
+        _ => plain_tip(item),
+    }
+}
+
+fn plain_tip(item: &Item) -> String {
     match item.kind {
         Kind::Thread => format!("Open {} (⌘Return: in a panel of its own)", item.title),
         Kind::Panel => format!(
@@ -1207,6 +1250,10 @@ fn row_tip(item: &Item) -> String {
             item.title
         ),
         Kind::Project => format!("Open the {} project's page", item.title),
+        Kind::LivePage => format!(
+            "Show {} on the Live pages page (⌘Return: beside this thread)",
+            item.title
+        ),
         Kind::App => format!("Go to {}", item.title),
         // Drawn by `render_ask_row`, with its own.
         Kind::Ask => item.title.clone(),

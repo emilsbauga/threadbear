@@ -476,8 +476,8 @@ own restarts.
   and the asks ended up in the reply's text.
 - When an app says `hello` with a `tree` other than the one a thread
   remembered for that app, that thread gets a `system.note` "Threadbear app
-  restarted: <old short> to <new short>" ("Threadbear GPUI app" for the
-  GPUI app's) and a message with `origin: "runner"`: "The
+  restarted: <old short> to <new short>" (the desktop app's said
+  "Threadbear GPUI app" until 11 Dec 2026) and a message with `origin: "runner"`: "The
   Threadbear app has restarted onto <short> (<commit>), as you asked to
   hear." and its `text`, or "Check your change in the running app.". Then
   it's off the list. The same build again (the app reconnecting to a

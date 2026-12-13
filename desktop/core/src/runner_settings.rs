@@ -240,6 +240,17 @@ pub struct RunnerSettings {
     /// wand had been clicked (runner.json `prAutoFix`, on unless false). None
     /// from a runner from before it, and Settings then hides the switch.
     pub pr_auto_fix: Option<bool>,
+    /// Where that happens beyond your own repos, and where it never does
+    /// (runner.json `prAutoFixAlso` and `prAutoFixNever`): owners, repos or
+    /// `*`. None from a runner from before them, and Settings then shows no
+    /// boxes.
+    pub pr_auto_fix_also: Option<Vec<String>>,
+    pub pr_auto_fix_never: Option<Vec<String>>,
+    /// An email reaching a thread nobody is watching holds it on Auto, with
+    /// sends and posts asking first (runner.json `outsideHold`, on unless
+    /// false). None from a runner from before it, and Settings then hides the
+    /// switch.
+    pub outside_hold: Option<bool>,
     pub bring_in: BringIn,
     pub bring_in_supported: bool,
     /// The pool whose logins answer small jobs (titles, the librarian);
@@ -256,6 +267,34 @@ pub struct RunnerSettings {
     pub private_folders: Vec<String>,
     /// Every experiment there is, oldest first.
     pub experiments: Vec<Experiment>,
+}
+
+/// A list of strings if that's what's there: None for a runner from before
+/// the field, or one that sends something else in its place.
+fn strings(v: &Value) -> Option<Vec<String>> {
+    Some(
+        v.as_array()?
+            .iter()
+            .filter_map(|e| e.as_str().map(str::to_owned))
+            .collect(),
+    )
+}
+
+/// What's typed in a Pull requests repo box as the list it means: owners,
+/// repos or `*`, with commas, spaces or new lines between, each once.
+pub fn parse_repo_list(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for entry in text.split(|c: char| c == ',' || c.is_whitespace()) {
+        if !entry.is_empty() && !out.iter().any(|e| e == entry) {
+            out.push(entry.to_owned());
+        }
+    }
+    out
+}
+
+/// A repo list as its box shows it.
+pub fn repo_list_text(list: &[String]) -> String {
+    list.join(", ")
 }
 
 impl RunnerSettings {
@@ -294,6 +333,9 @@ impl RunnerSettings {
             spare_week: v["spareWeek"].as_bool(),
             quiet_inbox: v["quietInbox"].as_bool(),
             pr_auto_fix: v["prAutoFix"].as_bool(),
+            pr_auto_fix_also: strings(&v["prAutoFixAlso"]),
+            pr_auto_fix_never: strings(&v["prAutoFixNever"]),
+            outside_hold: v["outsideHold"].as_bool(),
             bring_in_supported: bring_in.is_some(),
             bring_in: bring_in.unwrap_or(BringIn::STANDARD),
             pool: models["pool"]
@@ -756,7 +798,7 @@ mod tests {
     #[test]
     fn settings_read_leniently() {
         let s = RunnerSettings::decode(&json!({
-            "defaultCwd": "/Users/alex/code/misc", "labReview": false, "keepAwake": true, "fullSync": false, "spareWeek": false, "quietInbox": true, "prAutoFix": false, "bringIn": "important",
+            "defaultCwd": "/Users/alex/code/misc", "labReview": false, "keepAwake": true, "fullSync": false, "spareWeek": false, "quietInbox": true, "prAutoFix": false, "prAutoFixAlso": ["acme", "me/tools"], "prAutoFixNever": [], "outsideHold": false, "bringIn": "important",
             "models": { "pool": "claude", "privateFolders": ["~/private"] },
             "experiments": [{ "id": "gpuiApp", "name": "GPUI app", "does": "The `GPUI`  app.", "on": true }, { "id": "bare" }],
         }));
@@ -766,6 +808,12 @@ mod tests {
         assert_eq!(s.spare_week, Some(false));
         assert_eq!(s.quiet_inbox, Some(true));
         assert_eq!(s.pr_auto_fix, Some(false));
+        assert_eq!(
+            s.pr_auto_fix_also,
+            Some(vec!["acme".to_owned(), "me/tools".to_owned()])
+        );
+        assert_eq!(s.pr_auto_fix_never, Some(vec![]));
+        assert_eq!(s.outside_hold, Some(false));
         assert_eq!(s.bring_in, BringIn::Important);
         assert_eq!(s.pool.as_deref(), Some("claude"));
         assert_eq!(s.private_folders, vec!["~/private"]);
@@ -795,6 +843,22 @@ mod tests {
         assert!(
             old.pr_auto_fix.is_none(),
             "an older runner shows no pull request switch"
+        );
+        assert!(
+            old.pr_auto_fix_also.is_none() && old.pr_auto_fix_never.is_none(),
+            "nor its repo boxes"
+        );
+        assert_eq!(
+            parse_repo_list(" acme, me/tools\nacme  * ,"),
+            vec!["acme", "me/tools", "*"]
+        );
+        assert_eq!(
+            repo_list_text(&["acme".to_owned(), "me/tools".to_owned()]),
+            "acme, me/tools"
+        );
+        assert!(
+            old.outside_hold.is_none(),
+            "an older runner shows no email hold switch"
         );
         let none = RunnerSettings::decode(&json!({ "models": { "pool": null } }));
         assert!(

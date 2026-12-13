@@ -108,6 +108,18 @@ Feature: The thread's bar, banners and notes
     Then the share popover is closed
     And exactly one context menu offers "Copy thread id"
 
+  # Next Inbox Thread with the ... menu up left the menu over the next thread,
+  # the keyboard gone to its message box, so Escape no longer closed it (the
+  # bug hunt, 11 Dec 2026).
+  @header.more
+  Scenario: The ... menu closes when a key opens another thread
+    When I open the first thread in the Inbox
+    And I click the ... button
+    Then a right-click menu is open
+    When I press "down" with "cmd,opt"
+    Then the second thread in the Inbox is open
+    And no right-click menu is open
+
   # The press that closes it mustn't also open it again: the popover's
   # press-outside closed it and the button's click that followed reopened it.
   @header.share

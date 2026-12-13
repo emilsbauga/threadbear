@@ -792,8 +792,12 @@ outside Full access, of a file Threadbear runs by itself always asks: a patch fi
 home's included, which is trusted whatever it holds), anything under
 `~/.threadbear`, a file a patch the runner has hashed covers (a helper, a
 script it names, one it names that isn't there yet), `.claude/settings*.json`
-(home's too), an `.mcp.json`, a script the thread folder's Claude settings
-name, the runner's own data dir (`patch-trust.json` is the trust itself),
+(home's too), an `.mcp.json`, any file in an added agent plugin's folder
+(its skills and MCP servers, used once trusted again: Daybreak 249), a
+script the thread folder's Claude settings name, the runner's own data dir (`patch-trust.json` is the trust itself),
+where a link straight in it leads and the email watcher's scripts with
+their folders (`protectedOutside`, secrets-guard.ts; a Claude thread's edit
+of those is refused outright, as of the data dir),
 every file a schedule's check on this runner reaches from its folder (the
 check's scripts, what they run in turn, absolute and linked ones, one it
 names that isn't there yet; a check still running though its schedule was changed or deleted since,

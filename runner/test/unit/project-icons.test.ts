@@ -181,7 +181,7 @@ test('a project with no picture gets a symbol from the list; a made-up one is ig
   s.librarian.stop();
 });
 
-test("Alex's and agents' choices stay until set back to automatic", async () => {
+test("Alex's and agents' choices stay until set back to automatic, following their file when it changes", skipOnWindows(NO_RESIZE), async () => {
   const s = setup(() => ({ ok: true, value: 'hammer', model: 'haiku' }));
   const app = folder(s.root, 'tandem', { 'icons/tandem.png': png(300, 300) });
   const mine = path.join(s.root, 'mine.png');
@@ -193,6 +193,22 @@ test("Alex's and agents' choices stay until set back to automatic", async () => 
   assert.deepEqual([chosen.project.icon.by, chosen.project.icon.from, chosen.project.icon.image.width], ['mike', mine, 64]);
   await s.settle(ICON_SWEEP_MS);
   assert.equal(s.projects.list()[0].icon!.from, mine);
+
+  // The chosen file changes (an app's new icon): the next sweep copies it
+  // again, still Mike's, and the old copy goes.
+  const before = s.projects.list()[0].icon!.image!.path;
+  fs.writeFileSync(mine, png(96, 96, [20, 160, 60]));
+  await s.settle(ICON_SWEEP_MS);
+  const followed = s.projects.list()[0].icon!;
+  assert.deepEqual([followed.by, followed.from, followed.image!.width], ['mike', mine, 96]);
+  assert.notEqual(followed.image!.path, before);
+  assert.deepEqual(fs.readdirSync(s.projects.iconDir), [path.basename(followed.image!.path)]);
+
+  // Its file gone: the last copy stays, and nothing of the repo's takes over.
+  fs.rmSync(mine);
+  await s.settle(ICON_SWEEP_MS);
+  assert.deepEqual([s.projects.list()[0].icon!.by, s.projects.list()[0].icon!.image!.path], ['mike', followed.image!.path]);
+  fs.writeFileSync(mine, png(64, 64));
 
   await assert.rejects(Promise.resolve().then(() => m['projects.setIcon']({ projectId: p.id, symbol: 'Not A Symbol!' })), /Not an SF Symbol/);
   await assert.rejects(Promise.resolve().then(() => m['projects.setIcon']({ projectId: p.id, path: '/nope.png' })), /Picture not found/);

@@ -8,7 +8,7 @@
 // the area files) say the gate is wired in, these say what it decides.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CallerGate, GATED_READS, OUTSIDE_KEY_REFUSED, type CallerGateDeps } from '../../src/rpc-gate.ts';
+import { CallerGate, GATED_READS, OUTSIDE_HOLD_SETTING_REFUSED, OUTSIDE_KEY_REFUSED, type CallerGateDeps } from '../../src/rpc-gate.ts';
 import { AGENT_MESSAGE_PREFIX, ErrorCode, RpcError, sentByAgent, type PermissionMode } from '../../src/protocol.ts';
 import { PLAN_EXIT_REFUSED } from '../../src/access.ts';
 import { scheduleAuthority } from '../../src/schedule-authority.ts';
@@ -172,6 +172,9 @@ const USERS_ALONE: [method: string, params: Params, says: RegExp][] = [
   ['artifacts.watchData', { artifactId: 'a1' }, /Data view/],
   ['artifacts.accessRequests', {}, /access requests are answered in Threadbear/],
   ['artifacts.resolveAccessRequest', { requestId: 'r1', allow: true }, /access requests are answered in Threadbear/],
+  ['artifacts.list', {}, /Live pages list is kept in Threadbear/],
+  ['artifacts.recordOpen', { path: '/tmp/a.html' }, /Live pages list is kept in Threadbear/],
+  ['artifacts.forget', { id: 'a'.repeat(64) }, /Live pages list is kept in Threadbear/],
   ...COORDINATOR_ACTIONS.map((m): [string, Params, RegExp] => [m, { projectId: 'p1' }, /user's to do from the project home/]),
   ['threads.warm', { cwd: '/tmp' }, /the app's to do/],
   ['runner.reinstall', {}, /Reinstall now/],
@@ -990,4 +993,19 @@ test("words a thread's key sends to a project's coordinator say which thread the
   // A runner with no coordinators changes nothing.
   assert.equal(world().gate.check(ME.full, 'threads.send', { threadId: THEM.ask, text: 'hi' }).text, 'hi');
   assert.equal(world({ coordinators: { rpcRefusal: () => undefined } }).gate.check(ME.full, 'threads.send', { threadId: THEM.ask, text: 'hi' }).text, 'hi');
+});
+
+// Mike, 11 Dec 2026: the hold after an email can be switched off, but only by
+// him, in Settings. No thread's key changes it, whatever its access, nor one
+// an email holds back; other settings go by the usual rules.
+test('settings.update: no thread key, Full included, switches the email hold either way', () => {
+  const { gate } = world();
+  for (const id of [ME.full, ME.auto, HELD])
+    for (const outsideHold of [false, true]) {
+      const { message } = refusal(() => gate.check(id, 'settings.update', { outsideHold }), id);
+      assert.equal(message, OUTSIDE_HOLD_SETTING_REFUSED);
+      // Smuggled in with another setting too.
+      assert.equal(refusal(() => gate.check(id, 'settings.update', { quietInbox: true, outsideHold })).message, OUTSIDE_HOLD_SETTING_REFUSED);
+    }
+  assert.deepEqual(gate.check(ME.full, 'settings.update', { quietInbox: true }), { quietInbox: true }, 'a Full thread changes others as before');
 });

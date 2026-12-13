@@ -10,11 +10,12 @@ import type { Runner, ThreadState } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import { ErrorCode, RpcError, type EventBody } from '../protocol.ts';
 import { createdPrs, createsPr } from '../highlights.ts';
-import { prAutoFixOn } from '../settings.ts';
+import { prAutoFixOn, prAutoFixRepos } from '../settings.ts';
 import { atomicWriteFileSync } from '../fsutil.ts';
 import { gh as realGh } from '../land-gate.ts';
 import { parsePrUrl } from '../github-pr.ts';
-import { fetchWatched, plan, prKey, type PrWatchState } from '../pr-watch.ts';
+import { autoAllowed, autoNever, due, fetchWatched, noteLook, plan, prKey, whoAmI, type PrWatchState } from '../pr-watch.ts';
+import type { PrRef } from '../github-pr.ts';
 
 const LOOK_MS = 60_000;
 // The first look after a wand is turned on, so a problem it already has goes
@@ -53,8 +54,14 @@ export const prWatchPart = {
       const ref = parsePrUrl(url);
       if (!ref) throw new RpcError(ErrorCode.badParams, `${url} isn't a GitHub pull request link`);
       const key = prKey(ref);
+      // Looked at afresh, however lately it was.
+      this.prWatchLooked?.delete(key);
+      // A click while gh is still being asked whose repo it is has the last word.
+      this.prWatchAsking?.delete(key);
       if (!on) delete state[key];
-      else if (state[key]?.thread !== threadId) state[key] = { url: `https://github.com/${ref.owner}/${ref.repo}/pull/${ref.number}`, thread: threadId, since: this.isoNow(), seen: [] };
+      // One it watched by itself is the user's from here: kept in any repo.
+      else if (state[key]?.thread === threadId) delete state[key].auto;
+      else state[key] = { url: `https://github.com/${ref.owner}/${ref.repo}/pull/${ref.number}`, thread: threadId, since: this.isoNow(), seen: [] };
     }
     this.savePrWatch();
     this.prWatchTouched();
@@ -83,10 +90,26 @@ export const prWatchPart = {
     st.rt.prCalls!.delete(body.itemId);
     if (!body.ok || st.rt.deleted || !prAutoFixOn(this.cfg.home)) return;
     const state = this.prWatchState();
+    const repos = prAutoFixRepos(this.cfg.home);
+    const refs = createdPrs(command, body.text ?? '').slice(0, 5).map(parsePrUrl).filter((r): r is PrRef => Boolean(r && !state[prKey(r)] && !autoNever(r, repos)));
+    // In a repo of the login gh was last seen as (or one Settings names),
+    // watched at once: were that login stale, the first look puts it right
+    // before anything is sent. Anywhere else gh is asked who it is first,
+    // so a PR in someone else's repo is never watched, even for a moment,
+    // and one in a login's own after `gh auth switch` still is.
+    const sure = refs.filter((r) => autoAllowed(r, this.prWatchMe, repos));
+    this.addAutoWatches(st, sure);
+    const rest = refs.filter((r) => !sure.includes(r));
+    if (!rest.length) return;
+    for (const r of rest) (this.prWatchAsking ??= new Set()).add(prKey(r));
+    void this.autoWatchOnceAsked(st, rest);
+  },
+
+  addAutoWatches(this: Runner, st: ThreadState, refs: PrRef[]): void {
+    const state = this.prWatchState();
     let added = false;
-    for (const url of createdPrs(command, body.text ?? '').slice(0, 5)) {
-      const ref = parsePrUrl(url);
-      if (!ref || state[prKey(ref)]) continue;
+    for (const ref of refs) {
+      if (state[prKey(ref)]) continue;
       state[prKey(ref)] = { url: `https://github.com/${ref.owner}/${ref.repo}/pull/${ref.number}`, thread: st.rec.id, since: this.isoNow(), seen: [], auto: true };
       added = true;
     }
@@ -96,6 +119,35 @@ export const prWatchPart = {
     // would miss it.
     this.highlightsChanged(st);
     this.armPrWatch(FIRST_LOOK_MS, true);
+  },
+
+  // gh asked who it's signed in as, then the PRs watched that are in that
+  // login's repos. When gh can't say, none is.
+  async autoWatchOnceAsked(this: Runner, st: ThreadState, refs: PrRef[]): Promise<void> {
+    const ask = this.prWatchAsk();
+    let me: string | undefined;
+    try {
+      me = await whoAmI(this.prWatchGh ?? realGh);
+    } catch (e) {
+      this.log.warn("pr watch: gh couldn't say who it is, so a new pull request isn't watched", { thread: st.rec.id, error: String(e) });
+    }
+    // Not one whose wand was clicked, on or off, in the meantime.
+    const still = refs.filter((r) => this.prWatchAsking?.delete(prKey(r)));
+    if (me === undefined || this.stopping || this.draining) return;
+    this.prWatchIs(ask, me);
+    if (st.rt.deleted || !prAutoFixOn(this.cfg.home)) return;
+    const repos = prAutoFixRepos(this.cfg.home);
+    this.addAutoWatches(st, still.filter((r) => autoAllowed(r, me, repos)));
+  },
+
+  // Who gh says it is, kept from the answer to the latest question only: a
+  // slow look's answer from before `gh auth switch` mustn't undo a newer one.
+  prWatchAsk(this: Runner): number {
+    return (this.prWatchAsks = (this.prWatchAsks ?? 0) + 1);
+  },
+
+  prWatchIs(this: Runner, ask: number, me: string): void {
+    if (me && ask === this.prWatchAsks) this.prWatchMe = me;
   },
 
   /** Whether a PR link is watched, for its highlight's wand. */
@@ -108,6 +160,30 @@ export const prWatchPart = {
   prWatchTouched(this: Runner): void {
     for (const st of this.threads.values()) {
       if (st.rec.highlights?.items.some((h) => h.kind === 'pr')) this.highlightsChanged(st);
+    }
+  },
+
+  // The PRs watched by themselves that aren't to be any more: all of them
+  // with Settings.prAutoFix off, and those in a repo it doesn't start in by
+  // itself (not the gh login's own, or one prAutoFixNever names) once a look
+  // has said who that is. Their wands go out; ones a click turned on stay.
+  dropAutoWatches(this: Runner): void {
+    const state = this.prWatchState();
+    const on = prAutoFixOn(this.cfg.home);
+    const repos = prAutoFixRepos(this.cfg.home);
+    const gone = Object.keys(state).filter((k) => {
+      const e = state[k]!;
+      if (!e.auto) return false;
+      if (!on) return true;
+      const ref = parsePrUrl(e.url);
+      if (!ref) return false;
+      // Never needs no login to tell; whose repo it is waits for one.
+      return autoNever(ref, repos) || Boolean(this.prWatchMe && !autoAllowed(ref, this.prWatchMe, repos));
+    });
+    for (const k of gone) delete state[k];
+    if (gone.length) {
+      this.savePrWatch();
+      this.prWatchTouched();
     }
   },
 
@@ -124,21 +200,41 @@ export const prWatchPart = {
     this.prWatchTimer = undefined;
     if (this.stopping || this.draining || this.prWatchBusy) return;
     const state = this.prWatchState();
-    // Turned off in Settings: the PRs it watched by itself are let go, and
-    // their wands go out. Ones a click turned on stay.
-    if (!prAutoFixOn(this.cfg.home)) {
-      const auto = Object.keys(state).filter((k) => state[k]!.auto);
-      for (const k of auto) delete state[k];
-      if (auto.length) {
-        this.savePrWatch();
-        this.prWatchTouched();
-      }
-    }
+    this.dropAutoWatches();
     if (!Object.keys(state).length) return;
+    // Only the PRs due a look: one that has been quiet a while is asked
+    // about less often (pr-watch.ts, `due`). The timer still ticks a minute
+    // apart, which costs nothing when none is due.
+    const looked = (this.prWatchLooked ??= new Map());
+    for (const k of looked.keys()) if (!state[k]) looked.delete(k);
+    const at = this.clock.now();
+    const keys = due(state, looked, at);
+    if (!keys.length) {
+      this.armPrWatch();
+      return;
+    }
     this.prWatchBusy = true;
     try {
-      const prs = await fetchWatched(Object.values(state).map((e) => e.url), this.prWatchGh ?? realGh);
+      const entries = new Map(keys.map((k) => [k, state[k]!]));
+      const ask = this.prWatchAsk();
+      const { prs, me, asked } = await fetchWatched(keys.map((k) => state[k]!.url), this.prWatchGh ?? realGh);
       if (this.stopping || this.draining) return;
+      const gone: string[] = [];
+      // Only the PRs of the calls that worked were looked at: the rest stay due.
+      for (const k of asked) {
+        // A wand turned off, or off and on again, while GitHub answered:
+        // what came back isn't about this watch.
+        if (state[k] !== entries.get(k)) prs.delete(k);
+        // One GitHub left out (a blip, a repo gh can't see) is asked about
+        // again at the next looks, then paced by when it last changed.
+        else if (noteLook(looked, k, at, prs.get(k))) gone.push(k);
+      }
+      // Every look says who gh is signed in as, which is what makes a repo
+      // "mine", and Settings may have changed while GitHub answered: a PR
+      // watched by itself where it shouldn't be goes now, before anything
+      // is sent for it.
+      this.prWatchIs(ask, me);
+      this.dropAutoWatches();
       const threadOf = (id: string) => {
         const st = this.threads.get(id);
         if (!st || st.rt.deleted) return undefined;
@@ -146,7 +242,7 @@ export const prWatchPart = {
         return { archived: Boolean(st.rec.archivedAt), busy: s === 'starting' || s === 'running' || s === 'waiting', ...(st.rec.snoozedUntil ? { snoozedUntil: st.rec.snoozedUntil } : {}) };
       };
       const before = Object.keys(state).length;
-      const { actions, changed } = plan(state, prs, threadOf, this.clock.now(), fs.existsSync(RULES_FILE) ? RULES_FILE.replace(os.homedir(), '~') : undefined);
+      const { actions, changed } = plan(state, prs, threadOf, this.clock.now(), fs.existsSync(RULES_FILE) ? RULES_FILE.replace(os.homedir(), '~') : undefined, gone);
       let saved = changed;
       for (const a of actions) {
         const keys = a.kind === 'send' ? [a.key] : a.keys;

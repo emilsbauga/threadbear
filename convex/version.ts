@@ -636,4 +636,9 @@
 //    them and that runner took the thread as Mike's own, so a runner
 //    refuses an agent's create through one. `by: "agent"` with no `starter`
 //    is refused.
-export const API_VERSION = 136;
+// 137: sync:artifactsList (owner key only): every hosted HTML page's link,
+//    title, visibility, whether it has tables, size, when it last changed
+//    and the hash of its file's path, for the runner's Live pages list
+//    (artifacts.list). A backend before it has no such function, so a
+//    runner lists only the pages it has seen opened itself.
+export const API_VERSION = 137;

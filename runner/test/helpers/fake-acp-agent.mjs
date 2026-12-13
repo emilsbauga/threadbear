@@ -1151,6 +1151,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         const mcpRes = server ? await callHttpMcp(server, p.mcpCall.name, p.mcpCall.args ?? {}) : undefined;
         log({ wakeOwnMcpRes: mcpRes });
       }
+      // A model thinking with nothing to stream after its tool result.
+      if (p.textGate) await waitWakeGate(p.textGate);
       if (p.text) update(sid, { sessionUpdate: 'agent_message_chunk', messageId: p.messageId ?? 'bg-m1', content: { type: 'text', text: p.text } });
       if (p.endTurnGate) await waitWakeGate(p.endTurnGate);
       if (p.endTurn) {

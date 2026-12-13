@@ -1,4 +1,4 @@
-// The Runners panel's words and numbers, a port of RunnersText.swift and
+// Settings > Runners' words and numbers, a port of RunnersText.swift and
 // RunnerStats.swift: which machines are up and for how long, the build each
 // one runs, its CPU, memory and disk (`runners.stats`), and the order Mike
 // keeps them in (RemoteRunners.swift's `orderedRunners`, ReorderDrag's
@@ -156,7 +156,7 @@ pub fn empty_line(r: &RunnerInfo, asked: bool) -> &'static str {
 pub const ABOUT: [&str; 3] = [
     "The machines your threads run on, as your backend last heard from each. A runner that hasn't checked in for 3 minutes shows as offline. Updating means an old release is finishing its threads before handing over.",
     "The code on the right is the commit each one runs. Click a running thread to open it. Other machines' threads open through this Mac's runner and your backend, with no network link between the machines.",
-    "The star is where new threads start, which you can change in Settings > Runners. A runner is added or renamed on its own machine, so ask an agent to do it.",
+    "The star is where new threads start, which you change under Default runner. A runner is added or renamed on its own machine, so ask an agent to do it.",
 ];
 
 // ---- A runner's figures (runners.stats)
@@ -568,7 +568,7 @@ pub fn runners_about(orderable: bool) -> &'static str {
 }
 
 /// A row in the dump: "m5 *: This Mac", "bruce: Online", with " *" after the
-/// name where new threads start, as the Runners panel's lines have it.
+/// name where new threads start, as Settings > Runners' lines have it.
 pub fn settings_line(row: &SettingsRow) -> String {
     format!(
         "{}{}: {}",

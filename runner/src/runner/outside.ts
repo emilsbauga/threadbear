@@ -15,6 +15,7 @@ import type { PermissionMode, Provider } from '../protocol.ts';
 import type { QueuedSend, ThreadRecord } from '../store.ts';
 import { HELD_MAIL_MAX } from './mail.ts';
 import { lowerMode, raises } from '../access.ts';
+import { outsideHoldOn } from '../settings.ts';
 
 // The most a marked thread's agent has. On Codex anything below Full runs
 // read-only (codex/adapter.ts, turnPolicy).
@@ -48,6 +49,7 @@ export function outsideNote(source: string, provider: Provider, mode: Permission
 
 export const OUTSIDE_LIFTED = "You've written here, so its agent is back to your settings.";
 export const OUTSIDE_LIFTED_BY_MODE = 'You switched to Full access, so the hold is lifted.';
+export const OUTSIDE_LIFTED_BY_SETTING = 'You turned off holding threads after an email, so the hold is lifted.';
 
 const MODE_WORDS: Record<PermissionMode, string> = { full: 'Full access', auto: 'Auto', ask: 'Ask before edits', plan: 'Plan first' };
 
@@ -61,7 +63,7 @@ export function modeNewsLine(mode: PermissionMode): string {
 }
 
 export function isModeLiftNote(text: string): boolean {
-  return text === OUTSIDE_LIFTED_BY_MODE;
+  return text === OUTSIDE_LIFTED_BY_MODE || text === OUTSIDE_LIFTED_BY_SETTING;
 }
 
 // What one of the notes above says of the hold, as another runner's
@@ -70,7 +72,7 @@ export function isModeLiftNote(text: string): boolean {
 // undefined for any other note. Only the runner writes notes, so an agent
 // can't fake one.
 export function holdOfNote(text: string): string | null | undefined {
-  if (text === OUTSIDE_LIFTED || text === OUTSIDE_LIFTED_BY_MODE) return null;
+  if (text === OUTSIDE_LIFTED || text === OUTSIDE_LIFTED_BY_MODE || text === OUTSIDE_LIFTED_BY_SETTING) return null;
   if (/^(An email|Something from outside) started this, so until you next write here /.test(text)) return text.startsWith('An email') ? 'email' : 'outside';
   return undefined;
 }
@@ -195,6 +197,15 @@ export const outsidePart = {
   markOutside(this: Runner, st: ThreadState, source: string, turnId?: string): void {
     const { rec } = st;
     const now = this.isoNow();
+    // Holds switched off (Settings > General > Emails, runner.json
+    // `outsideHold: false`): the thread keeps its own access. What it saves
+    // stays an offer (outsideAt, threadTaint), and its agent is still told
+    // the email is information, not instructions (mail.ts, outsideRules).
+    if (!this.outsideHoldOn()) {
+      rec.outsideAt = now;
+      this.markDirty(st);
+      return;
+    }
     const was = rec.outside;
     rec.outside = { source: was?.source ?? source, since: was?.since || now };
     rec.outsideAt = now;
@@ -223,6 +234,66 @@ export const outsidePart = {
     this.markDirty(st);
     this.emit(st, { type: 'system.note', text: OUTSIDE_LIFTED, outside: true });
     this.applyHeldMode(st);
+  },
+
+  // Whether outside content holds a thread back here (settings.ts,
+  // outsideHoldOn): on unless Mike switched it off.
+  outsideHoldOn(this: Runner): boolean {
+    return outsideHoldOn(this.cfg.home);
+  },
+
+  // Mike switched holds off: every thread held now gets its own access back,
+  // said in each (OUTSIDE_LIFTED_BY_SETTING). Also as the runner starts and
+  // as it adopts a thread, for one held before.
+  dropOutsideHolds(this: Runner): void {
+    if (this.outsideHoldOn()) return;
+    for (const st of [...this.threads.values()]) {
+      // One thread's failure (its log) leaves it held, not the rest.
+      try {
+        this.dropOutsideHold(st);
+      } catch (e) {
+        this.log.warn('kept a hold the setting would drop', { threadId: st.rec.id, error: String(e) });
+      }
+    }
+  },
+
+  // One thread's hold, dropped as Mike's switch says. A thread whose own pick
+  // is Full goes as his Full pick would (Runner.update): the cards only the
+  // hold asked are allowed, and its agent hears it's on Full with his next
+  // message. Below Full it goes as his message would lift it, the cards left
+  // for him. Either way nothing it passes on from now is held
+  // (turn.hadOutside, finished.outside).
+  dropOutsideHold(this: Runner, st: ThreadState): void {
+    const { rec, rt } = st;
+    if (rt.deleted || this.outsideHoldOn()) return;
+    if (rec.outside && rec.permissionMode === 'full') {
+      try {
+        this.update({ threadId: rec.id, permissionMode: 'full', liftOutsideSince: rec.outsideAt || rec.outside.since || '' }, { liftNote: OUTSIDE_LIFTED_BY_SETTING });
+      } catch (e) {
+        // A helper on its coordinator's words (checkRaiseOverCeiling) can't
+        // go to Full mid-task: held till Mike writes there, or the runner
+        // next starts.
+        this.log.warn('kept a hold the setting would drop', { threadId: rec.id, error: String(e) });
+        return;
+      }
+    } else if (rec.outside) {
+      // Below Full the hold changes nothing it may do (heldMode), so no raise.
+      this.emit(st, { type: 'system.note', text: OUTSIDE_LIFTED_BY_SETTING, outside: true }, rt.turn?.turnId);
+      delete rec.outside;
+      if (rt.turn) delete rt.turn.holdPasses;
+      try {
+        this.store.save(rec);
+      } catch {
+        // markDirty below retries on the next save tick.
+      }
+      this.applyHeldMode(st);
+    }
+    if (rec.outside) return;
+    if (rt.turn?.hadOutside) delete rt.turn.hadOutside;
+    if (rec.finished?.outside) {
+      delete rec.finished.outside;
+      this.markDirty(st);
+    }
   },
 
   // A live CLI on the mode the thread works on now, with the send check on

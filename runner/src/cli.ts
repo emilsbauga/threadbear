@@ -1198,7 +1198,11 @@ function printSettings(s: Settings): void {
   console.log(`Lab review       ${s.labReview === false ? 'off' : 'on'}`);
   if (s.keepAwake !== undefined) console.log(`Keep Mac awake   ${s.keepAwake ? 'on' : 'off'}`);
   if (s.quietInbox !== undefined) console.log(`Quiet inbox      ${s.quietInbox ? 'on' : 'off'}`);
-  if (s.prAutoFix !== undefined) console.log(`PR auto-fix      ${s.prAutoFix ? 'on' : 'off'}`);
+  if (s.outsideHold !== undefined) console.log(`Email hold       ${s.outsideHold ? 'on' : 'off'}`);
+  if (s.prAutoFix !== undefined) {
+    const where = [s.prAutoFixAlso?.length ? `also in ${s.prAutoFixAlso.join(', ')}` : '', s.prAutoFixNever?.length ? `never in ${s.prAutoFixNever.join(', ')}` : ''].filter(Boolean).join('; ');
+    console.log(`PR auto-fix      ${s.prAutoFix ? `on, for PRs a thread opens in your own repos${where ? ` (${where})` : ''}` : 'off'}`);
+  }
   if (s.fullSync !== undefined) console.log(`Full sync        ${s.fullSync ? 'on' : 'off'}`);
   printModels(s);
 }

@@ -57,6 +57,8 @@ import {
   runArtifactData,
   runArtifactDataHttp,
   watchArtifactTables,
+  artifactListItem,
+  listArtifacts,
 } from './artifacts';
 
 export const manageArtifact = mutation({
@@ -175,6 +177,18 @@ export const artifactAccessRequests = query({
   handler: async (ctx, { key }) => {
     await runnerAuth(ctx, key, 'artifactAccessRequests');
     return listPendingArtifactAccessRequests(ctx);
+  },
+});
+
+// The owner's Live pages list (API 137): every hosted page's title, link,
+// visibility and path hash, read by the owner's runner when it starts or
+// the list is refreshed. Not the pages themselves.
+export const artifactsList = query({
+  args: { key: v.string() },
+  returns: v.array(artifactListItem),
+  handler: async (ctx, { key }) => {
+    await runnerAuth(ctx, key, 'artifactsList');
+    return listArtifacts(ctx);
   },
 });
 

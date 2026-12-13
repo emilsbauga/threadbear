@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { readYearToken } from '../../year-token.ts';
-import { denySecrets, protectedRunnerPaths, unsafeSecretsSandbox } from '../../secrets-guard.ts';
+import { denySecrets, outsideDenies, protectedRunnerPaths, unsafeSecretsSandbox } from '../../secrets-guard.ts';
 import { FOLLOW_CHECKOUT_REFUSED, followCheckoutDenies, inProtectedFollowTarget } from '../../main-vouch.ts';
 import { defaultHome } from '../../config.ts';
 import { nativeSandboxProblem } from '../../sandbox-ready.ts';
@@ -967,13 +967,13 @@ class ClaudeSession implements AgentSession {
   private platform: NodeJS.Platform = process.platform;
   private sandboxProblem: string | undefined;
 
-  private sandboxSettings(): NonNullable<Options['sandbox']> {
+  private sandboxSettings(outside: string[] = this.outsideDenies()): NonNullable<Options['sandbox']> {
     const protectedPaths = protectedRunnerPaths(this.opts.env?.THREADBEAR_HOME ?? defaultHome());
     return {
       enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false,
       allowUnsandboxedCommands: false, excludedCommands: [],
       enableWeakerNestedSandbox: false, allowNestedUserNamespaces: false, allowAppleEvents: false,
-      filesystem: { allowWrite: [...new Set([path.parse(this.opts.cwd).root, path.parse(os.homedir()).root, path.parse(os.tmpdir()).root])], denyRead: protectedPaths.secrets, denyWrite: [...protectedPaths.secrets, ...protectedPaths.tools, ...protectedPaths.home, ...this.patchDenies(), ...this.followDenies()], disabled: false },
+      filesystem: { allowWrite: [...new Set([path.parse(this.opts.cwd).root, path.parse(os.homedir()).root, path.parse(os.tmpdir()).root])], denyRead: protectedPaths.secrets, denyWrite: [...protectedPaths.secrets, ...protectedPaths.tools, ...protectedPaths.home, ...this.patchDenies(), ...this.followDenies(), ...outside], disabled: false },
       network: { allowedDomains: ['*'], allowAllUnixSockets: true, allowLocalBinding: true },
     };
   }
@@ -985,6 +985,42 @@ class ClaudeSession implements AgentSession {
 
   private followDenies(): string[] {
     return followCheckoutDenies(this.platform, this.opts.cwd, this.opts.followCheckout);
+  }
+
+  // What the runner runs or reads outside its data folder (where a link in
+  // it leads, the email watcher's scripts: secrets-guard.ts, outsideDenies),
+  // as the CLI's sandbox was last told. Read again before each shell call
+  // (refreshOutside), as the owner can change the watcher's command, or
+  // its script can appear, while this CLI runs.
+  private outsideSent: string[] | undefined;
+  private outsideNow(): string[] {
+    return outsideDenies(this.platform, this.opts.env?.THREADBEAR_HOME ?? defaultHome());
+  }
+  private outsideDenies(): string[] {
+    this.outsideSent ??= this.outsideNow();
+    return this.outsideSent;
+  }
+
+  // Before a restricted shell call: if that list changed since the sandbox
+  // was told, tell it again, in line with mode switches, and hand back the
+  // list as it is now, which the check of the effective settings then asks
+  // for: if a mode switch got in first, or the CLI didn't take it, that
+  // check refuses the call (Gemini's review, 11 Dec 2026). The list counts
+  // as sent only once the CLI has it, so a failure is tried again by the
+  // next call. Waited for as a mode switch's is, with no time limit: an
+  // update given up on could still land later, over a newer one.
+  private async refreshOutside(): Promise<string[]> {
+    const now = this.outsideNow();
+    const sent = this.outsideDenies();
+    if (now.length === sent.length && now.every((p, i) => p === sent[i])) return now;
+    const change = this.modeChanges.then(async () => {
+      if (this.mode === 'full' || !this.secretsSandbox) return;
+      await this.q.applyFlagSettings({ sandbox: this.sandboxSettings(now) });
+      this.outsideSent = now;
+    });
+    this.modeChanges = change.catch(() => undefined);
+    await change;
+    return now;
   }
 
   // Edit calls below Full access whose result hasn't come: each a window
@@ -1039,10 +1075,12 @@ class ClaudeSession implements AgentSession {
         // CLI's get_settings control message; older versions fail closed.
         const q = this.q as Query & { getSettings?: () => Promise<{ effective?: unknown }> };
         if (!q.getSettings) throw new Error('No effective settings API');
+        const outside = await this.refreshOutside();
+        if (!this.secretsSandbox) throw new Error('The sandbox policy changed meanwhile');
         let timer: NodeJS.Timeout | undefined;
         try {
           const settings = await Promise.race([q.getSettings(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Settings lookup timed out')), 2000); })]);
-          why = unsafeSecretsSandbox(settings.effective, home, [...this.patchDenies(), ...this.followDenies()]);
+          why = unsafeSecretsSandbox(settings.effective, home, [...this.patchDenies(), ...this.followDenies()], outside);
         } finally { if (timer) clearTimeout(timer); }
       } catch {
         why = "This Claude version could not confirm its effective sandbox settings. Restricted shell tools are blocked; update Claude or use Full access.";
@@ -1616,6 +1654,7 @@ class ClaudeSession implements AgentSession {
     // subsequent restriction. Hooks fail closed until the CLI acknowledges.
     const change = this.modeChanges.then(async () => {
       if (n !== this.modeSwitch) return;
+      if (mode !== 'full') this.outsideSent = undefined;
       await this.q.applyFlagSettings({ sandbox: mode === 'full' ? { enabled: false } : this.sandboxSettings() });
       if (n !== this.modeSwitch) return;
       this.secretsSandbox = mode !== 'full';

@@ -57,7 +57,7 @@ export type StoredSchedule = ScheduleRecord & { runnerId: string; whenText: stri
 // What a runner the backend knows of looks like, and what runners.list
 // answers with (docs/protocol.md, RunnerInfo).
 // version, release, startedAt and draining are what each runner's heartbeat
-// last said (sync.ts), for the app's Runners panel.
+// last said (sync.ts), for the app's Settings > Runners.
 export type BackendRunner = { id: string; name: string; lastSeenAt?: number; icon?: string; version?: string; release?: string; startedAt?: string; draining?: boolean; screen?: ScreenInfo };
 export type RunnerInfo = {
   id: string;

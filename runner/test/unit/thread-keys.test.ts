@@ -1748,6 +1748,8 @@ test("which page's Data view is open, and when its rows change, reaches the app 
     owner.onNotification((m) => heard.owner.push(m));
     agent.onNotification((m) => heard.agent.push(m));
     h.runner.publish({ method: 'artifacts.dataChanged', params: { path: '/Users/me/party.html' } });
+    // The Live pages list names files from every thread and folder.
+    h.runner.publish({ method: 'artifacts.updated', params: { pages: [] } });
     // A note every client gets, after it: once both have it, the first has arrived where it was going.
     h.runner.publish({ method: 'recipes.updated', params: {} });
     const until = Date.now() + 5000;
@@ -1757,6 +1759,8 @@ test("which page's Data view is open, and when its rows change, reaches the app 
     assert.ok(heard.owner.includes('artifacts.dataChanged'));
     assert.ok(heard.agent.includes('recipes.updated'));
     assert.ok(!heard.agent.includes('artifacts.dataChanged'));
+    assert.ok(heard.owner.includes('artifacts.updated'));
+    assert.ok(!heard.agent.includes('artifacts.updated'));
     owner.close();
     agent.close();
   } finally {

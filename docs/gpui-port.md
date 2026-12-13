@@ -362,8 +362,8 @@ Decided: **A, the daily driver first.**
 ## Rollout
 
 1. **An experiment, on only for Mike** (AGENTS.md, "Experiments"). The app
-   installs beside the Swift one, as `~/Applications/Threadbear GPUI.app` with
-   its own bundle id, and connects to the same runner. Nobody else builds or
+   installs beside the Swift one, as `~/Applications/Threadbear GPUI.app` (it
+   took the plain name, `Threadbear.app`, on 11 Dec 2026) with its own bundle id, and connects to the same runner. Nobody else builds or
    gets it. `hello.experiments` tells it what's on.
 2. **Mike's daily app on the Mac.** It uses the same data folder and runner.
    Settings in UserDefaults (dock layout, zoom, appearance) get imported once.

@@ -217,6 +217,8 @@ pub struct Threadbear {
     pub(crate) librarian: crate::librarian::LibrarianState,
     /// The Recipes view (recipes.rs).
     pub(crate) recipes: crate::recipes::RecipesState,
+    /// The Live pages list and its views (live_pages_list.rs).
+    pub(crate) live_pages: crate::live_pages_list::LivePagesState,
     /// The Memory Vault browser view (memory_vault.rs, memoryVault experiment).
     pub(crate) memory_vault: crate::memory_vault::MemoryVaultState,
     /// Bumped on every `plugins.updated` notification so Settings › Plugins refreshes.
@@ -298,8 +300,9 @@ pub struct Threadbear {
     pub(crate) new_thread: crate::new_thread::NewThreadState,
     /// Other runners' threads and logins (remote.rs).
     pub(crate) remote: crate::remote::RemoteState,
-    /// The activity bar's Runners, Updates and Connectors panels
-    /// (runners_panel.rs, updates_panel.rs, connectors_panel.rs).
+    /// The activity bar's Updates panel, and what Settings' Runners and
+    /// Connectors draw (runners_panel.rs, updates_panel.rs,
+    /// connectors_panel.rs: the two were panels until 11 Dec 2026).
     pub(crate) runners_panel: crate::runners_panel::RunnersPanelState,
     pub(crate) updates_panel: crate::updates_panel::UpdatesPanelState,
     pub(crate) connectors_panel: crate::connectors_panel::ConnectorsPanelState,
@@ -358,6 +361,7 @@ impl Threadbear {
             .open_anything_recent
             .clone()
             .unwrap_or_default();
+        let live_pages_hide_one_offs = settings.saved.live_pages_hide_one_offs == Some(true);
         // gpui-kit starts in its light theme whatever the system says; follow
         // the system's light or dark, and keep following it when it changes,
         // in the system's own window colours (style.rs). Scroll bars show only
@@ -632,6 +636,7 @@ impl Threadbear {
                 .collect(),
             None => HashSet::from(["hibernating", "archived"]),
         };
+        let new_thread_stats = settings.saved.new_thread_stats.clone();
         let mut this = Threadbear {
             milestone: crate::milestones::Milestones::new(window.is_window_active()),
             client,
@@ -728,6 +733,7 @@ impl Threadbear {
             restoring_place: false,
             librarian: crate::librarian::LibrarianState::new(),
             recipes: crate::recipes::RecipesState::new(),
+            live_pages: crate::live_pages_list::LivePagesState::new(live_pages_hide_one_offs),
             memory_vault: crate::memory_vault::MemoryVaultState::new(),
             agent_plugins_rev: 0,
             librarian_pokes: crate::home_page::Pokes::new(crate::home_page::Art::Librarian),
@@ -758,7 +764,7 @@ impl Threadbear {
             projects_supported: false,
             all_projects: Vec::new(),
             projects: crate::projects::ProjectsState::default(),
-            new_thread: crate::new_thread::NewThreadState::new(),
+            new_thread: crate::new_thread::NewThreadState::new(new_thread_stats),
             remote: Default::default(),
             runners_panel: Default::default(),
             updates_panel: Default::default(),
@@ -1006,7 +1012,9 @@ impl Threadbear {
             if let Some((path, title)) =
                 item.and_then(|i| i.path.clone().map(|p| (p, i.title.clone())))
             {
-                self.open_preview_panel(&path, Some(title), None, false, None, &thread, cx);
+                // The agent's showing, not Mike's opening: not counted on the
+                // Live pages list (the runner lists what agents show itself).
+                self.show_preview_panel(&path, Some(title), None, false, None, &thread, cx);
             }
             self.tell_panel_shown(&request, &thread);
             return;
@@ -1057,7 +1065,10 @@ impl Threadbear {
             }
             RequestedPanel::Usage => shell::USAGE.to_owned(),
             RequestedPanel::Updates => shell::UPDATES.to_owned(),
-            RequestedPanel::Connectors => shell::CONNECTORS.to_owned(),
+            // A section of Settings since 11 Dec 2026, not a panel.
+            RequestedPanel::Connectors => {
+                return self.open_settings(Some(crate::settings_window::Tab::Connectors), cx)
+            }
         };
         if self.dock.read(cx).layout().contains(&id) {
             self.dock.update(cx, |m, cx| {
@@ -1186,6 +1197,7 @@ impl Threadbear {
                     self.load_clis(cx);
                     self.load_connectors(cx);
                     self.load_recipes(cx);
+                    self.load_live_pages(false, cx);
                     self.load_memory_vault(cx);
                     self.load_artifact_access_requests(cx);
                     self.load_setup_devices(cx);
@@ -1332,6 +1344,7 @@ impl Threadbear {
                     ))
                 }
                 "recipes.updated" => self.load_recipes(cx),
+                "artifacts.updated" => self.live_pages_updated(&params["pages"], cx),
                 "artifacts.dataChanged" => {
                     if let Some(path) = params["path"].as_str() {
                         let path = path.to_owned();
@@ -1364,6 +1377,8 @@ impl Threadbear {
                     self.load_coordinators(cx);
                     self.load_memory_vault(cx);
                     self.load_project_tasks(cx);
+                    // The Live pages list's experiment may have been switched.
+                    self.load_live_pages(false, cx);
                 }
                 "starredModels.updated" => {
                     self.apply_starred_snapshot(&params, cx);
@@ -2287,6 +2302,10 @@ impl Threadbear {
         let Some(summary) = self.threads.get(&id).cloned() else {
             return;
         };
+        // A menu still up (the ... menu, a row's) closes, as a click outside
+        // it would: the new thread's message box takes the keyboard below, so
+        // Escape could no longer reach it (Next Inbox Thread, bug hunt 11 Dec).
+        self.sidebar.menu = None;
         // Another runner's thread: its logins fill the pickers once they've
         // come (`openClient`'s `loadRelayLogins`).
         if let Some(runner) = summary.runner_id.clone() {
@@ -2666,6 +2685,7 @@ impl Threadbear {
             sidebar["sections"] = self.projects_sidebar_dump();
         }
         sidebar["recipes"] = self.recipes_dump();
+        sidebar["livePages"] = self.live_pages_dump(cx);
         if self.archive_on() {
             sidebar["archive"] = self.archive_search_dump(cx);
         }
@@ -2694,6 +2714,7 @@ impl Threadbear {
             "homePage": match self.home_page() {
                 Some(SidebarMode::Scheduled) => self.scheduled_home_dump(),
                 Some(SidebarMode::Projects) => json!({ "title": "Projects" }),
+                Some(SidebarMode::LivePages) => json!({ "title": threadbear_core::live_pages::TITLE }),
                 Some(_) => self.librarian_home_dump(),
                 None => Value::Null,
             },
@@ -2725,7 +2746,7 @@ impl Threadbear {
             "archivedNote": self.archived_note.as_ref().map(|n| n.thread.clone()),
             "inboxEndNote": self.inbox_end_note.as_ref().map(|n| if n.empty { "empty" } else { "end" }),
             "rails": self.rails_dump(cx),
-            // What the activity bar's Runners, Updates and Connectors panels say.
+            // What Settings' Runners and Connectors and the Updates panel say.
             "runners": self.runners_dump(cx),
             "updates": self.updates_dump(cx),
             "connectors": self.connectors_dump(cx),
@@ -3304,10 +3325,18 @@ impl Render for Threadbear {
                 .collect();
             crate::media_view::sweeper(window, crate::media_view::Cover { everything, menus })
         };
+        // The picture viewer is the side pane's, but drawn here over the
+        // whole window: drawn by a section of the pane, it came up only with
+        // a thread open and the pane showing, so a thumbnail clicked in a new
+        // thread's box opened nothing you could see (Mike, 11 Dec).
+        let viewer = self
+            .side
+            .update(cx, |side, cx| side.viewer_overlay(window, cx));
         // Last: every press in the window, for the activity log (tips.rs).
         let anything = self.render_open_anything();
         self.render_shell(window, cx)
             .children(open_menu)
+            .children(viewer)
             .children(anything)
             .child(pages)
             .child(media)

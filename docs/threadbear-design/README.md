@@ -165,8 +165,9 @@ all of them.)
    called Threadbear, the working line is "Bear with me · 12s" with the
    waving sprite, Snooze is Hibernate (Wake to undo), Archive is Den,
    the effort menu has the porridge under each level, and the icon is
-   `mascot-a` (`app/icons/make-icon.swift` cut it out of the tile; now
-   `ios/scripts/make-icon.swift`).
+   `mascot-a` (`app/icons/make-icon.swift` cut it out of the tile). Since
+   11 Dec 2026 every app's icon is the green bear in
+   `shared/icons/threadbear.png`, and that script is gone.
 2. **Panels from a manifest.** The panel bar, web view panels, built-in
    Convex (dashboard URL) and xcode (Simulator screenshot) patches. The
    Convex dashboard alone pays for it. A day or two. Landed 2026-10-27:

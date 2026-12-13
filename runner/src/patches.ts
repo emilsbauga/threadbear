@@ -978,10 +978,13 @@ export function projectPanels(cwd: string, home: string = os.homedir(), projectF
 // `convex dev` writes) wins over `.env`.
 function convexPanel(dir: string, dirs: FolderCache): Panel {
   const deployment = readEnvValue(dir, 'CONVEX_DEPLOYMENT', dirs);
-  const { url, note } = convexSelfHostedDashboard(readEnvValue(dir, 'CONVEX_SELF_HOSTED_URL', dirs)) ?? convexDashboardUrl(deployment);
+  const selfHostedUrl = readEnvValue(dir, 'CONVEX_SELF_HOSTED_URL', dirs);
+  const { url, note } = convexSelfHostedDashboard(selfHostedUrl) ?? convexDashboardUrl(deployment);
   const panel: Panel = { id: 'convex.dashboard', title: 'Convex', kind: 'url', url, icon: 'cylinder.split.1x2', patch: 'convex' };
   if (note) panel.note = note;
-  const embed = convexEmbed(deployment, readEnvWhere(dir, (name) => /(^|_)CONVEX_URL$/.test(name), dirs));
+  // A project on a self-hosted backend, whatever its port, isn't on a
+  // deployment left in an env file from before the move to it.
+  const embed = selfHostedUrl ? undefined : convexEmbed(deployment, readEnvWhere(dir, (name) => /(^|_)CONVEX_URL$/.test(name), dirs));
   if (embed) panel.convex = { ...embed, ...convexProjectOf(dir, dirs) };
   return panel;
 }
@@ -1002,14 +1005,36 @@ function convexProjectOf(dir: string, dirs: FolderCache = new FolderCache()): { 
 }
 
 // What the Mac app needs to show Convex's embedded dashboard, which takes a
-// deploy key instead of a login (docs/protocol/patches.md, "The Convex panel"). Only
-// a cloud deployment: the embedded dashboard is https, and a local one's
-// http://127.0.0.1 address would be blocked there as mixed content.
+// deploy key instead of a login (docs/protocol/patches.md, "The Convex panel"). A
+// cloud deployment at its own convex.cloud address, or a local one
+// (`local:`, a project's deployment that `convex dev` runs on this Mac) at
+// its loopback address. Before 11 Dec 2026 a local one got Convex's own
+// dashboard instead, whose sign-in can't finish in the panel: its Continue
+// with Google went to the browser and failed there. An anonymous one has
+// the dashboard `convex dev` serves.
 function convexEmbed(deployment: string | undefined, deploymentUrl: string | undefined): Panel['convex'] {
   const name = convexDeploymentName(deployment);
   if (!name || deployment!.startsWith('anonymous:') || !deploymentUrl) return undefined;
-  const url = convexCloudUrl(name, deploymentUrl);
+  // The CLI names every local deployment local-<team>-<project>, which no
+  // cloud one is called: a local one under a cloud one's name could
+  // otherwise share that one's page in the app, and its place in the menu.
+  const url = !deployment!.startsWith('local:') ? convexCloudUrl(name, deploymentUrl)
+    : name.startsWith('local-') ? convexLocalUrl(deploymentUrl) : undefined;
   return url ? { deployment: name, deploymentUrl: url } : undefined;
+}
+
+// A local deployment's address as the Convex CLI writes it,
+// `http://127.0.0.1:<port>`, or nothing. Only this Mac's own loopback
+// address: the panel hands it the deployment's admin key, and the URL comes
+// from a project's env file, which a cloned repo writes.
+export function convexLocalUrl(url: string): string | undefined {
+  try {
+    const u = new URL(url);
+    const own = u.protocol === 'http:' && u.hostname === '127.0.0.1' && !!u.port && !u.username && !u.password;
+    return own ? u.origin : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // The deployment's own Convex cloud address (`<name>.convex.cloud`, or with
@@ -1031,9 +1056,11 @@ export function convexCloudUrl(deployment: string, url: string): string | undefi
 
 // The name in a CONVEX_DEPLOYMENT ("dev:happy-otter-123"), if it looks like
 // one. It ends up in a command line and a file name, so nothing else passes.
+// A local one has an underscore where its team's or project's name has a
+// hyphen ("local-alex-my_app").
 export function convexDeploymentName(deployment: string | undefined): string | undefined {
   const name = deployment?.slice(deployment.indexOf(':') + 1);
-  return name && /^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) ? name : undefined;
+  return name && /^[a-z0-9_]+(-[a-z0-9_]+)*$/.test(name) ? name : undefined;
 }
 
 // Mirrors the CLI's own `convex dashboard`: every deployment type is a

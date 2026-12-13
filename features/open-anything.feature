@@ -25,6 +25,14 @@ Feature: Open Anything
     Then the box lists "Rename the Settings tabs | thread" under "Recent"
 
   @nav.openanything
+  Scenario: A thread something else started has that mark where its icon goes
+    When I open the thread "Rename the Settings tabs"
+    And I press "k" with "cmd"
+    Then the box marks "Rename the Settings tabs" with "pawprint", saying "Started by another thread: Uploads (fixing a hook it hit)"
+    When I type "cloudflare tunnel" in the Open Anything box
+    Then the box has no mark on "Set up the Cloudflare tunnel for the preview server"
+
+  @nav.openanything
   Scenario: Typing finds a thread by name, archived ones too, and Return opens it
     When I press "k" with "cmd"
     And I type "cloudflare tunnel" in the Open Anything box
@@ -63,9 +71,9 @@ Feature: Open Anything
   @nav.openanything
   Scenario: A runner's own shared screen opens from the box
     Given laptop's screen is on
-    When I open the Runners panel
-    And I open laptop's details in the Runners panel
-    Then the Runners panel shows "Share its screen: on" under "laptop"
+    When I open Settings on "runners"
+    And I open laptop's details in Settings › Runners
+    Then Settings › Runners shows "Share its screen: on" under "laptop"
     When I press "k" with "cmd"
     And I type "laptop's screen" in the Open Anything box
     Then the box's pick is "laptop's screen"

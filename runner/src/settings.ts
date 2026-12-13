@@ -50,10 +50,19 @@ export type Settings = {
   // archives finished threads you didn't need to see. runner.json `quietInbox`,
   // off unless true.
   quietInbox: boolean;
+  // Hold a thread outside content reaches with nobody watching
+  // (runner/outside.ts): Auto at most, sends ask first, till Mike writes.
+  // runner.json `outsideHold`, on unless false. Only the user's apps change
+  // it: a thread's key is refused (rpc-gate.ts).
+  outsideHold: boolean;
   // A pull request a thread opens is watched for it from then on, as if its
   // auto-fix wand had been clicked (runner/pr-watch.ts). runner.json
   // `prAutoFix`, on unless false.
   prAutoFix: boolean;
+  // Where, beyond the gh login's own repos, and where never: runner.json
+  // `prAutoFixAlso` and `prAutoFixNever` (owners, owner/repo, or "*").
+  prAutoFixAlso: string[];
+  prAutoFixNever: string[];
   // Full sync (docs/convex-backend.md, "Full sync"): tool output goes to Convex too. What
   // runner.json says, which takes effect when the runner next starts.
   fullSync: boolean;
@@ -80,7 +89,10 @@ export type SettingsUpdate = {
   bringIn?: BringInSetting;
   spareWeek?: boolean;
   quietInbox?: boolean;
+  outsideHold?: boolean;
   prAutoFix?: boolean;
+  prAutoFixAlso?: string[];
+  prAutoFixNever?: string[];
   fullSync?: boolean;
   models?: { pool?: string | null; privateFolders?: string[]; providers?: Provider[] | null };
   // Experiment id to on or off, saved under runner.json `experiments`.
@@ -118,7 +130,10 @@ export class SettingsService {
       bringIn: bringInSetting(this.cfg.home),
       spareWeek: spareWeekOn(this.cfg.home),
       quietInbox: quietInboxOn(this.cfg.home),
+      outsideHold: outsideHoldOn(this.cfg.home),
       prAutoFix: prAutoFixOn(this.cfg.home),
+      prAutoFixAlso: prAutoFixRepos(this.cfg.home).also,
+      prAutoFixNever: prAutoFixRepos(this.cfg.home).never,
       fullSync: peekRunnerJson(this.cfg.home).sync?.full === true,
       models: {
         pool: this.cfg.models.pool,
@@ -194,9 +209,14 @@ export class SettingsService {
     if (u.spareWeek !== undefined) json.spareWeek = u.spareWeek;
     // Read at each turn end (runner/inbox-guess.ts), so this takes effect at once.
     if (u.quietInbox !== undefined) json.quietInbox = u.quietInbox;
+    // Read as outside content reaches a thread (runner/outside.ts), so this
+    // takes effect at once; turning it off lifts the holds there are (main.ts).
+    if (u.outsideHold !== undefined) json.outsideHold = u.outsideHold;
     // Read as each PR is opened and at each look (runner/pr-watch.ts), so
     // this takes effect at once.
     if (u.prAutoFix !== undefined) json.prAutoFix = u.prAutoFix;
+    if (u.prAutoFixAlso !== undefined) json.prAutoFixAlso = u.prAutoFixAlso;
+    if (u.prAutoFixNever !== undefined) json.prAutoFixNever = u.prAutoFixNever;
     // Saved only: the mirror reads it when the runner starts. The once-only
     // offer's notes (taken out 16 Nov 2026) go with any answer.
     if (u.fullSync !== undefined) {
@@ -281,9 +301,19 @@ export function settingsMethods(s: SettingsService): Record<string, (p: Record<s
         if (typeof p.quietInbox !== 'boolean') throw bad('quietInbox must be a boolean');
         u.quietInbox = p.quietInbox;
       }
+      if (p.outsideHold !== undefined) {
+        if (typeof p.outsideHold !== 'boolean') throw bad('outsideHold must be a boolean');
+        u.outsideHold = p.outsideHold;
+      }
       if (p.prAutoFix !== undefined) {
         if (typeof p.prAutoFix !== 'boolean') throw bad('prAutoFix must be a boolean');
         u.prAutoFix = p.prAutoFix;
+      }
+      for (const key of ['prAutoFixAlso', 'prAutoFixNever'] as const) {
+        if (p[key] === undefined) continue;
+        const list = repoList(p[key]);
+        if (!list) throw bad(`${key} must be a list of up to 100 owners (acme), repos (acme/api) or *`);
+        u[key] = list;
       }
       if (p.fullSync !== undefined) {
         if (typeof p.fullSync !== 'boolean') throw bad('fullSync must be a boolean');
@@ -401,10 +431,44 @@ export function spareWeekOn(home: string): boolean {
   return peekRunnerJson(home).spareWeek !== false;
 }
 
+// Whether outside content holds a thread back (runner/outside.ts): on
+// unless runner.json says `outsideHold: false`.
+export function outsideHoldOn(home: string): boolean {
+  return peekRunnerJson(home).outsideHold !== false;
+}
+
 export function quietInboxOn(home: string): boolean {
   return peekRunnerJson(home).quietInbox === true;
 }
 
 export function prAutoFixOn(home: string): boolean {
   return peekRunnerJson(home).prAutoFix !== false;
+}
+
+// An owner (or owner/*), an owner/repo or "*", as GitHub names them
+// (github-pr.ts's NAME).
+const REPO_ENTRY = /^(?:\*|[A-Za-z0-9_.][A-Za-z0-9_.-]*(?:\/(?:\*|[A-Za-z0-9_.][A-Za-z0-9_.-]*))?)$/;
+
+// The entries of a list that are ones, trimmed and each once.
+const repoEntries = (raw: unknown[]): string[] => [...new Set(raw.filter((e): e is string => typeof e === 'string').map((e) => e.trim()).filter((e) => REPO_ENTRY.test(e)))];
+
+/** A prAutoFixAlso or prAutoFixNever list as settings.update takes it:
+ *  trimmed, without blanks or repeats. Undefined when any entry isn't one,
+ *  so a typo is said rather than dropped. */
+function repoList(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw) || raw.length > 100 || raw.some((e) => typeof e !== 'string')) return undefined;
+  const typed = (raw as string[]).map((e) => e.trim()).filter(Boolean);
+  const list = repoEntries(typed);
+  return list.length === new Set(typed).size ? list : undefined;
+}
+
+/** Where a PR a thread opens is watched by itself beyond the gh login's own
+ *  repos, and where it never is (pr-watch.ts, `autoAllowed`). From a
+ *  hand-edited runner.json each entry stands by itself: one that isn't a
+ *  repo is left out and the rest are kept, so a typo beside it can't empty
+ *  Never. */
+export function prAutoFixRepos(home: string): { also: string[]; never: string[] } {
+  const json = peekRunnerJson(home);
+  const read = (raw: unknown) => (Array.isArray(raw) ? repoEntries(raw) : []);
+  return { also: read(json.prAutoFixAlso), never: read(json.prAutoFixNever) };
 }

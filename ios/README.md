@@ -63,7 +63,8 @@ directly, so it works with the Mac asleep: whatever you send waits in
   "cryptexd"). "Unable to launch ... could not be unlocked" at the end is
   fine: it's installed, just not opened. That's his own phone only:
   uploading to App Store Connect still needs him to ask.
-- `scripts/make-icon.swift`: the icon, from the same mascot as the Mac's.
+- The app icon (`Assets.xcassets/AppIcon.appiconset/icon-1024.png`) is a copy of
+  `shared/icons/threadbear.png`, the one icon every app uses: change that and copy it here.
 
 ## The demo
 

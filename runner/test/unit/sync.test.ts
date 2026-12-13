@@ -4976,7 +4976,7 @@ test("a runner's message row goes with its wakeReason only from API 98", async (
   }
 });
 
-// Year-long token… from the Mac's Runners panel (year-token-maker.ts): only
+// Year-long token… from the Mac's Settings > Runners (year-token-maker.ts): only
 // a command the main Mac queued (from: "mac") reaches the maker; the phone's
 // can't, and the answer goes back as the call's result.
 // Use a reset for a login only this runner has (rpc.ts useResetElsewhere):

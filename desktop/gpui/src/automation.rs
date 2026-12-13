@@ -265,6 +265,12 @@ async fn run(
     if cmd["cmd"] == "swipe" {
         return crate::row_swipe::swipe_command(&weak, window, cmd, cx).await;
     }
+    // A smooth scroll at a point, as a trackpad's: `dy` points over `steps`
+    // a sixtieth of a second apart, for a clip that has to scroll down a
+    // page (`point`'s scrollY jumps there in one go).
+    if cmd["cmd"] == "wheel" {
+        return wheel_command(window, cmd, cx).await;
+    }
     if cmd["cmd"] == "row-drag" {
         return crate::row_swipe::row_drag_command(&weak, window, cmd, cx).await;
     }
@@ -595,8 +601,9 @@ fn step(
             Ok(json!("ok"))
         }
         "dialog-state" => Ok(json!({"open":window.has_active_dialog(cx)})),
-        "point" | "window" | "room" | "account-ids" | "streaming" | "debug-info"
-        | "runners-front" => crate::automation_compat::step(app, cmd, window, cx),
+        "point" | "window" | "room" | "account-ids" | "streaming" | "debug-info" => {
+            crate::automation_compat::step(app, cmd, window, cx)
+        }
         "size" => shell_step(app, cmd, window, cx),
         // Whether anything's on its way across the window (the panels
         // gliding, an archive flight), which the spec driver asks before
@@ -683,13 +690,7 @@ fn step(
         // `"close": true` closes it.
         "settings" => {
             if cmd["close"].as_bool() == Some(true) {
-                let open = app.update(cx, |t, _| t.settings_window.take());
-                if let Some((handle, _)) = open {
-                    crate::thread::set_looking(handle.window_id().as_u64(), false);
-                    handle
-                        .update(cx, |_, window, _| window.remove_window())
-                        .ok();
-                }
+                app.update(cx, |t, cx| t.close_settings(cx));
                 return Ok(json!("ok closed"));
             }
             let tab = match cmd["tab"].as_str() {
@@ -758,6 +759,17 @@ fn step(
             }
             Ok(json!(offers))
         }
+        // The Auto-fix menu of the PR tab on show: what it offers, and with
+        // `click`, one of its items chosen (pr_view.rs).
+        "pr-auto-fix" => {
+            let side = app.read(cx).side.clone();
+            let click = cmd["click"].as_str().map(str::to_owned);
+            let said = side.update(cx, |side, cx| {
+                side.auto_fix_command(click.as_deref(), window, cx)
+            })?;
+            window.render_frame(cx);
+            Ok(json!(said))
+        }
         // The keys beside the buttons as if ⌘ were held (key_hints.rs).
         "hints" => {
             let on = cmd["on"].as_bool().unwrap_or(true);
@@ -765,12 +777,13 @@ fn step(
             Ok(json!(format!("ok {}", crate::key_hints::showing())))
         }
         // The activity bar's panels, as the Swift app's commands of these names.
-        "runners" => crate::runners_panel::automation(app, cmd, window, cx),
+        "runners" => crate::runners_panel::automation(app, cmd, cx),
         "updates" => crate::updates_panel::automation(app, cmd, window, cx),
         "connectors" => crate::connectors_panel::automation(app, cmd, cx),
         "usage" => crate::usage::automation(app, cmd, cx),
         "move" => crate::move_sheet::automation(app, cmd, window, cx),
         "anything" => crate::open_anything::automation(app, cmd, window, cx),
+        "live-pages" => crate::live_pages_list::automation(app, cmd, window, cx),
         "terminal" => crate::terminal::automation(app, cmd, window, cx),
         // As the Swift app's: the window in front and key, for pictures on a
         // desktop of what only draws there (its Terminal's text).
@@ -1857,6 +1870,14 @@ fn shell_step(
                 "projects" => shell::SidebarMode::Projects,
                 "librarian" => shell::SidebarMode::Librarian,
                 "recipes" => shell::SidebarMode::Recipes,
+                // Through its command, as its rail button and ⌘6 go: nothing
+                // while the runner keeps no list.
+                "livepages" => {
+                    app.update(cx, |t, cx| {
+                        t.run_command(shell::Command::ShowLivePages, window, cx)
+                    });
+                    return Ok(json!("ok"));
+                }
                 "archive" => {
                     app.update(cx, |t, cx| {
                         t.run_command(shell::Command::ShowArchived, window, cx)
@@ -2249,6 +2270,48 @@ fn clicked(ok: &str, before: &[String], window: &mut Window, cx: &mut App) -> St
 
 /// `click-at`'s presses: the pointer moved there, then each press with its
 /// count, as a real double-click's second carries 2.
+/// `wheel`: {"cmd":"wheel","x":..,"y":..,"dy":-600,"steps":30}, negative
+/// `dy` to go down the page.
+async fn wheel_command(
+    window: AnyWindowHandle,
+    cmd: &Value,
+    cx: &mut AsyncApp,
+) -> Result<Value, String> {
+    let (Some(x), Some(y)) = (cmd["x"].as_f64(), cmd["y"].as_f64()) else {
+        return Err("needs x and y".into());
+    };
+    let dy = cmd["dy"].as_f64().ok_or("needs dy")?;
+    let steps = cmd["steps"].as_u64().unwrap_or(30).clamp(1, 600);
+    let at = point(px(x as f32), px(y as f32));
+    for n in 0..steps {
+        // Eased in and out, so it starts and stops as a finger's would.
+        let (a, b) = (n as f64 / steps as f64, (n + 1) as f64 / steps as f64);
+        let ease = |t: f64| 0.5 - 0.5 * (std::f64::consts::PI * t).cos();
+        let step = dy * (ease(b) - ease(a));
+        cx.update_window(window, |_, window, cx| {
+            crate::thread::scripted_input(|| {
+                if n == 0 {
+                    window.pointer_move(at, None, cx);
+                }
+                let event = ScrollEvent {
+                    position: at,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(step as f32))),
+                    modifiers: Modifiers::default(),
+                    touch_phase: TouchPhase::Moved,
+                    source: ScrollSource::Pointer,
+                };
+                window.dispatch_event(event.to_platform_input(), cx);
+                window.render_frame(cx);
+            });
+        })
+        .map_err(|e| e.to_string())?;
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(16))
+            .await;
+    }
+    Ok(json!(format!("wheel ok {dy}")))
+}
+
 fn click_at(
     window: &mut Window,
     at: Point<Pixels>,

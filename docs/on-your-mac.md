@@ -90,6 +90,15 @@ the link serves only the uploaded file in an opaque sandbox isolated from
 Threadbear's sign-in, with background requests, subresources and forms blocked.
 Removing the web copy deletes the row and its stored file.
 
+The Live pages list is this Mac's own record, `live-pages.json` in the runner's
+data folder: the path of each HTML page an agent showed in a reply or pinned,
+or that you opened in the side pane, the title the agent gave it, which threads
+it came up in and how many times you opened it. None of that is uploaded: the
+path, the threads and the count stay on this Mac. To show each page's link the
+owner runner reads the list of your web copies from your own deployment
+(`sync:artifactsList`: link, title, visibility, size and the hash of the path)
+when it starts and when the list is refreshed.
+
 ## What setup and install add
 
 Optional `runner.json` Pi profiles (`runner/src/pi-profiles.ts`) register runnable
@@ -177,14 +186,20 @@ output cannot renew image work. Rejected oversized output imports no images.
   your proxy, and stops if one does. Setup never deletes it, as from this
   Mac it can't prove your proxy is gone: delete it yourself once those
   addresses are gone for good, and setup stops asking.
-- **Apps:** `~/Applications/Threadbear GPUI.app` (the Mac app, which
+- **Apps:** `~/Applications/Threadbear.app` (the Mac app, which
   `./threadbear setup` builds and installs with
   `desktop/scripts/switch-from-swift.sh`) and
   `~/Applications/Threadbear Runner.app`, both built and signed on your Mac.
-  A Mac set up before 18 Nov 2026 may still have the old Swift app,
-  `~/Applications/Threadbear.app`, which stopped updating when its code
-  left the repo on 2 Dec 2026; `./threadbear setup` installs the GPUI app
-  beside it. The GPUI app keeps its window and panel layout in `desktop-settings.json` and
+  Until 11 Dec 2026 the Mac app was `Threadbear GPUI.app`: one installed
+  under that name renames itself to `Threadbear.app` as it next restarts
+  for an update or is opened (`take_plain_name` in
+  `desktop/core/src/app_update.rs`), taking what's staged beside it along.
+  A Mac set up before 18 Nov 2026 may still have the old Swift app, which
+  had that name and stopped updating when its code left the repo on 2 Dec
+  2026: the Mac app moves it to the Trash to take the name, unless it's
+  running, when it waits for a later restart. Beside the Swift app,
+  `./threadbear setup` installs the Mac app under its old name, and it
+  renames itself the same way. The GPUI app keeps its window and panel layout in `desktop-settings.json` and
   `gpui-prefs.json` in the data folder, what a click on a link in a reply
   does (its menu's Default) and the kinds of file you said always open in their app in `desktop-links.json` there, the side pane's
   folded headings in `desktop-highlights.json`, and how it shows files and
@@ -645,8 +660,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   changes as soon as it's made, and reads it and gives the token to that login's Claude Code as
   `CLAUDE_CODE_OAUTH_TOKEN`, and to nothing else. Delete the file to go back
   to the login's normal sign-in. For a login on another of your machines
-  (`runner/src/year-token-maker.ts`), only when you ask from the Runners
-  panel on your main Mac: that machine's runner runs `claude setup-token`
+  (`runner/src/year-token-maker.ts`), only when you ask from Settings >
+  Runners on your main Mac: that machine's runner runs `claude setup-token`
   itself, under a small Python helper (`python3`) in a pseudo-terminal, and
   sends back through your Convex backend only the claude.ai page to approve
   it on and whether it worked. The code you paste goes the other way and is
@@ -657,7 +672,7 @@ output cannot renew image work. Rejected oversized output imports no images.
   if you switch on Use this Mac's Claude logins for it (next).
 - **This Mac's Claude logins on another of your runners, if you switch it
   on** (`runner/src/login-share.ts`): Use this Mac's Claude logins on a
-  runner's card in the Runners panel, on your main Mac. Its runner then
+  runner's card in Settings > Runners, on your main Mac. Its runner then
   reads the year-long token and `.claude.json` profile of each Claude login
   here that has a token (not hidden ones, ones with a note like "Convex work
   only", or ones only in pools tied to folders), asks that runner through
@@ -682,7 +697,7 @@ output cannot renew image work. Rejected oversized output imports no images.
   runner checks so again.
 - **This Mac's screen, if you switch it on** (the `runnerScreens`
   experiment, off unless you turn it on; `runner/src/screen.ts`): the Screen
-  switch on a runner in the Runners panel (for another Mac, asked of its
+  switch on a runner in Settings > Runners (for another Mac, asked of its
   runner through your Convex backend, only with your main Mac's key, which
   that runner checks again) saves `screen: { on, port? }` in that Mac's
   `runner.json`, and its runner then, on an Apple silicon Mac only:
@@ -937,9 +952,10 @@ output cannot renew image work. Rejected oversized output imports no images.
   answering it waits and tries again later, with only check hosts set it
   builds nothing and says so, and with neither it builds in that cache
   folder here. The new app is put together and signed here as
-  `~/Applications/.Threadbear GPUI.app.next` and goes in when the app quits
-  or restarts, the old one kept as `.Threadbear GPUI.app.old` until the next
-  launch. The app restarts onto it by itself once nothing's typed and
+  `~/Applications/.Threadbear.app.next` and goes in when the app quits
+  or restarts, the old one kept as `.Threadbear.app.old` until the next
+  launch (both named after the app, so `.Threadbear GPUI.app.next` and
+  `.old` for one still under its old name). The app restarts onto it by itself once nothing's typed and
   nothing's open that a restart would close (a menu, a dialog, a drag, a
   Terminal shell running something, a web panel used in the last minute):
   straight away while you're in another app, and with the app in front
@@ -1101,7 +1117,11 @@ output cannot renew image work. Rejected oversized output imports no images.
   each time it prints a line. If you set `mailWatch.markCommand`, it runs that
   command after each batch (and for dropped CI/build emails) with a JSON list
   of outcomes on stdin, so your script can stamp status labels back in your
-  mailbox. The runner holds no mail
+  mailbox. Threads below Full access can't change the scripts those
+  commands name, or anything in a script's folder (unless other work shares
+  the folder: your home, the top of a git checkout, a `bin` folder, the folder threads
+  start in; then only the file), so keep them in a folder of their own and
+  name each by its full path. The runner holds no mail
   login and reads no mailbox itself. Automated CI/build run notifications
   (GitHub Actions and GitLab pipelines) are dropped before sorting; each other
   new email's sender, subject and first 1,500 characters go to the model, with
@@ -1114,6 +1134,13 @@ output cannot renew image work. Rejected oversized output imports no images.
   (the ids it has seen, the list's emails and the day's counts). A thread an
   email woke or was passed to is held to Auto, with sending tools asking you,
   until you next write in it (guide, "What an agent may do after an email").
+  Before running a command and as it reads the decisions, it fingerprints
+  (sha256) the files the commands name (a script's whole folder) and the
+  decisions files, and keeps those fingerprints, the decisions' text and
+  when a held change was first made in `runner/mail-pins.json` in the data
+  folder (`runner/src/mail-pins.ts`; docs/protocol/outside.md, "What the
+  watcher runs, pinned"). It only reads those files, apart from deleting a
+  Python compiled copy (`__pycache__`) there that it can't vouch for.
 - **Agent Archive, if you run it** (`runner/src/agent-archive.ts`, the
   experiment archive, off unless you turn it on): every ten minutes it
   writes `archive-sessions.json` in the data folder, saying which Claude
@@ -1183,7 +1210,9 @@ output cannot renew image work. Rejected oversized output imports no images.
   reply), every 2 minutes until each has some, once.
   When a project's notes pass 12,000 characters, the librarian sends them
   the same way to be rewritten shorter, and keeps the old notes in the
-  data folder's `project-notes/` (the last 5 for each project).
+  data folder's `project-notes/` (the last 5 for each project). An answer
+  that isn't the notes in their three sections is dropped, and the notes
+  stay as they were.
   With the `crossThreadSharing` experiment on, each librarian look also
   checks status-stratified recent sibling threads on Haiku (with an Opus
   second opinion on any proposed relay) to steer running threads, settle
@@ -1300,7 +1329,10 @@ output cannot renew image work. Rejected oversized output imports no images.
   copies login tokens or the Keychain. A Codex login that reads as out of
   room is asked for its limits every 10 minutes, by starting Codex's own
   `codex app-server` for a moment (`runner/src/limit-recheck.ts`); that
-  costs no tokens. A login with no reading at all (a Codex login
+  costs no tokens. Each login's CLI is asked which models it offers when
+  the runner starts and again every hour, so a model the lab adds shows up
+  in the picker (`runner/src/runner.ts`, `probeModels`; Codex's
+  `model/list`, no thread, no tokens). A login with no reading at all (a Codex login
   that hasn't run a turn here, or a Grok one) is asked once, a minute after
   the runner starts (hourly again if that fails). A Grok login is asked the
   same way (then every 10 minutes while it reads as out), by
@@ -1347,7 +1379,14 @@ output cannot renew image work. Rejected oversized output imports no images.
   when it has changed, reading only assistant steps' token counts, upstream
   provider/model IDs and estimated USD cost from `session_message` (or
   `message` on OpenCode 1), never credentials, tokens or prompt text
-  (`THREADBEAR_TOKEN_TALLY=off` turns it off). While an OpenCode thread has a
+  (`THREADBEAR_TOKEN_TALLY=off` turns it off). The same tally reads Grok's
+  `~/.grok/sessions/*/*/usage.json` (each ended turn's token counts and
+  time) and Antigravity's conversation files, `~/.gemini/antigravity-acp/conversations/*.db`
+  and `~/.gemini/antigravity-cli/conversations/*.db` (each model call's
+  token counts and time from `gen_metadata`), never prompts, answers or
+  sign-ins. It writes nothing there, except that reading an Antigravity
+  conversation with rows still in its write-ahead log can make SQLite's
+  `-shm` file beside it. While an OpenCode thread has a
   background sub-agent running, or when you open a sub-agent's transcript,
   `runner/src/adapters/acp/opencode-subagents.ts` also opens that same
   `opencode.db` read-only to check that child session's status (`session_v2`)
@@ -1437,7 +1476,7 @@ output cannot renew image work. Rejected oversized output imports no images.
 - Whether it has Full Disk Access, by opening macOS's permissions database
   (`~/Library/Application Support/com.apple.TCC/TCC.db`) and closing it
   again. It never reads it. Without the access macOS refuses, with no prompt.
-- Whether `Threadbear GPUI.app` or the old `Threadbear.app` is in
+- Whether `Threadbear.app` (or `Threadbear GPUI.app`, the Mac app's old name) is in
   `/Applications` or `~/Applications`, as a Mac with neither is probably one
   nobody sits at.
 - The GPUI app, the first time it opens on the data folder: the old Swift
@@ -1460,11 +1499,11 @@ output cannot renew image work. Rejected oversized output imports no images.
 |---|---|---|
 | A browser picture's URL | the site you drag from | When a picture dropped on the GPUI composer offers only an HTTP or HTTPS URL, the app downloads it directly without browser cookies, credentials or a proxy (30-second timeout, at most 25 MB). Only public internet addresses outside this Mac and its directly connected networks are used, including after DNS lookups and redirects. It is staged privately until the runner imports it. |
 | Your Convex deployment | yours | Thread titles and status, all message text (each message cut at 8,000 characters), one line per tool call, the line a thread writes when its login runs out and it moves to another or waits (your other machines, your phone and your signed-in website are given those, never a shared page), projects, schedules, your logins' emails and usage, whether you're at the Mac, whether this machine is low on memory or disk, and the pictures you paste into a message, up to 10 MB each, so your own website and your other Macs can show them. Those go up as they are, in your deployment's file storage: unlike text, nothing can scrub a secret out of a picture, so a screenshot of something sensitive goes too. `"sync": { "pastedPictures": false }` in `runner.json` keeps them on this Mac. While someone has the website's Runners view open, this machine's CPU, memory and disk use, its processor model, operating system and time since it started, every 10 seconds; with nobody looking, none of that is sent. Photos and videos you send from the phone (compressed to MP4 on the phone; clips over 10 MB split into up to twelve 9 MB chunks, capped at 108 MB per video), and pictures you send from the Mac app to a thread on another of your Macs, deleted once that Mac has fetched them. When the app shows a thread from another of your Macs, this runner downloads the pictures pasted into its messages from the deployment's file storage (25 MB at most each) and hands them to the app; it keeps them in memory and writes none of them to disk. Pictures and videos agents put in their replies or pin, at most 10 MB each, for the phone to show. When you open a design review on the phone, its options' stills (shrunk to fit 10 MB if need be, the copy kept beside the review's own pictures), their videos, sounds and single HTML files up to 10 MB each (HTML is stored as plain bytes and runs only in the native sealed view), the agent's marks, and its words, choices and notes; a review you never open there stays on the Mac. Marks you draw on the phone come down with a small cut-out of the picture each, kept beside the review. Other images only for threads you share by link. Other tool output and files stay on the Mac, unless you move a thread to another of your machines: then the whole thread, sealed so only that machine can open it, goes through for as long as the move takes. Text has known secrets taken out first: see below. |
-| Convex (the Convex panel) | yours | Only for a thread in a Convex project, when its Convex panel opens: the runner's Convex CLI asks api.convex.dev for the project's deployments and a deploy key, the runner asks the deployment whether a kept key still works (`/api/check_admin_key`), and the panel loads Convex's embedded dashboard (dashboard-embedded.convex.dev) with that key. Sign in to Convex goes to auth.convex.dev. (`runner/src/convex-keys.ts`) |
+| Convex (the Convex panel) | yours | Only for a thread in a Convex project, when its Convex panel opens: the runner's Convex CLI asks api.convex.dev for the project's deployments and a deploy key, the runner asks the deployment whether a kept key still works (`/api/check_admin_key`), and the panel loads Convex's embedded dashboard (dashboard-embedded.convex.dev) with that key. Sign in to Convex goes to auth.convex.dev. For a project on a local deployment (`CONVEX_DEPLOYMENT=local:...`, the one `convex dev` runs on this Mac) nothing is made on Convex: the runner reads the admin key the Convex CLI keeps in the project's `.convex/local/default/config.json`, asks `http://127.0.0.1:<port>` (the port in the project's env file) for `/instance_name` and `/api/check_admin_key`, and the app lets that one dashboard page talk to this Mac's own address (Chromium's loopback permission, given to no other page). (`runner/src/convex-keys.ts`, `desktop/web/src/panel_rules.rs`) |
 | Your other Macs, over ssh | yours | Only when you run `tb runner add <name> --ssh <host>` or `tb runner check --ssh <host>` on your first Mac: it reads that Mac's Threadbear `runner.json`, writes its id and the deployment's address there if it hasn't them, writes its new key into that Mac's `secrets/convex-key`, and looks whether that Mac has a deploy key, Convex panel keys or a Convex login (names only, never a key), through your own ssh setup with agent and port forwarding off (`runner/src/runner-keys.ts`). `tb runner audit` asks this Mac's runner for its threads' last seqs and your deployment for what the main key made. `tb runner rotate-owner` sets env vars on your deployment with your deploy key, and, if you give it a Convex team access token for that run (`CONVEX_TEAM_TOKEN`, never kept), asks api.convex.dev for the deployment's deploy keys (their names and dates) before it rotates. |
 | Your update build hosts, over ssh | yours | Only from the installed GPUI app, when `runner.json` has `updateBuildHosts` and main's `desktop/` has changed: a copy of your main's files to build it from, rsynced to `~/.cache/threadbear-check/gpui` on the first one that's a Mac and answers, and the two built binaries copied back (`desktop/scripts/stage-update.sh`) |
 | threadbear.mikecann.app | Mike (the What's new page) | Only in a fork, while one of Mike's releases is waiting: at each release check (every 6 hours) the runner reads `/changelog.json` (about 20 KB, 15-second timeout, nothing sent with it), and the GPUI app then downloads the pictures of the cards its Updates panel shows (at most 4 MB each, public addresses only), once each while it runs. Nothing from it is run or merged. |
-| GitHub | Mike's repo | Release tags fetched every 6 hours (15 minutes after a failed look); the fork at setup; from `tb land`, through your `gh`, a marked workflow's recent runs on main; after a thread pushes, runs `gh workflow run` or `gh run rerun`, or passes `waitForRuns` to `end_turn`, through your `gh`, the workflow runs it set off while any are queued or running (`runner/src/ci-runs.ts`); when you open a PR link or view Highlights' Pull requests in the desktop app, through your `gh`, that PR, its diff, its checks, its repo's merge settings, and the status/state of PRs a thread links to; every minute while any PR's auto-fix wand is on, which it is from the start for a PR a thread opens unless Settings > Code review > Pull requests is off (`"prAutoFix": false`) (`runner/src/pr-watch.ts`, state in `pr-watch.json`, optional rules in `~/.threadbear/pr-auto-fix.md`), a GraphQL look at watched PRs, 40 to a call; a check-up comment on Mike's check-ups Discussion, through your `gh`, only after you say Send on its card (`runner/src/checkup.ts`); and only when you press its button, a merge, close, reopen, review or the comment you typed (`runner/src/github-pr.ts`). A runner that publishes releases (`releases.publish`) also pushes a settled main and each release tag to your origin, reads that commit's Actions runs from api.github.com (no token), and starts each new release's Mac build through your `gh` (`runner/src/upstream.ts`) |
+| GitHub | Mike's repo | Release tags fetched every 6 hours (15 minutes after a failed look); the fork at setup; from `tb land`, through your `gh`, a marked workflow's recent runs on main; after a thread pushes, runs `gh workflow run` or `gh run rerun`, or passes `waitForRuns` to `end_turn`, through your `gh`, the workflow runs it set off while any are queued or running (`runner/src/ci-runs.ts`); when you open a PR link or view Highlights' Pull requests in the desktop app, through your `gh`, that PR, its diff, its checks, its repo's merge settings, and the status/state of PRs a thread links to; while any PR's auto-fix wand is on, which it is from the start for a PR a thread opens in a repo of the login `gh` is signed in as (or one `prAutoFixAlso` names and `prAutoFixNever` doesn't) unless Settings > Code review > Pull requests is off (`"prAutoFix": false`) (`runner/src/pr-watch.ts`, state in `pr-watch.json`, optional rules in `~/.threadbear/pr-auto-fix.md`), a GraphQL look at the watched PRs that are due one, 40 to a call: each a minute apart in its first quiet hour, then every 5 minutes for a day, 15 for a week and hourly after, and a PR watched by itself is dropped after 30 quiet days; a check-up comment on Mike's check-ups Discussion, through your `gh`, only after you say Send on its card (`runner/src/checkup.ts`); and only when you press its button, a merge, close, reopen, review or the comment you typed (`runner/src/github-pr.ts`). A runner that publishes releases (`releases.publish`) also pushes a settled main and each release tag to your origin, reads that commit's Actions runs from api.github.com (no token), and starts each new release's Mac build through your `gh` (`runner/src/upstream.ts`) |
 | github.com/mikecann/threadbear releases | Mike | Only with the `runnerScreens` experiment on and a Mac's Screen switched on (`runner/src/screen.ts`): that Mac downloads the pinned Voxl tarball (`voxl/<version>` release, which GitHub redirects to its own file storage) once per Voxl version, and checks its SHA-256 before using it |
 | index.crates.io | crates.io (Rust's package registry) | With the daily CEF check above, the installed Mac runner reads `/3/c/cef`, the list of published releases of cef-rs (CEF's Rust bindings), so the warning can say whether a newer CEF can be moved to yet. It sends nothing else and keeps only the newest version in `<home>/runner/web-runtime-check.json`. |
 | cef-builds.spotifycdn.com | Spotify (CEF's official builds) | The installed Mac runner, only while a web runtime is installed, reads `/index.json` once a day, a minute after starting if due, to warn when this release's CEF pin is over 14 days behind stable (or checks fail for 3 days). Dev runners/tests do not poll; `THREADBEAR_CLI_UPDATES=off` disables it too. It sends no user content and stores the check in `<home>/runner/web-runtime-check.json`. From the GPUI app, only when you press Install web runtime: one download of the pinned build (141 MB), which nothing is sent with. Threadbear will publish its own signed copy later. Chromium itself then goes online only for the pages the GPUI app's web panels show; its own background requests are off (`--disable-background-networking`), and an agent's html and diagrams reach nothing (`desktop/web/src/mac/sealed.rs`). |
@@ -1665,12 +1704,13 @@ retries at the next hourly release check. This file contains tag names only.
 Threadbear stores your added local plugin folders and trust
 digests in `<home>/agent-plugins.json`, keeps per-plugin writable `PLUGIN_DATA`
 folders under `<home>/agent-plugins-data/<id>/`, keeps a read-only copy of each
-trusted plugin folder (what its MCP servers start from) under
-`<home>/agent-plugins-snapshots/<digest>/`, removed when it's trusted again or
-removed, and records the exact skill
-symlinks it creates in `<home>/agent-plugins-links.json`. Enabled plugins link
-their `skills/<name>` folders into existing `~/.claude/skills`, `~/.codex/skills`
-and `~/.config/opencode/skills` folders (never overwriting user-owned skills)
+trusted plugin folder (what its MCP servers start from and its skills are
+linked to) under `<home>/agent-plugins-snapshots/<digest>/`, removed when it's
+trusted again or removed, and records the exact skill
+symlinks it creates in `<home>/agent-plugins-links.json`. Enabled, trusted plugins link
+the snapshot's `skills/<name>` folders into existing `~/.claude/skills`, `~/.codex/skills`
+and `~/.config/opencode/skills` folders (never overwriting user-owned skills),
+re-checked as each session starts
 and pass trusted `mcp.json` servers into new threads. Turning a plugin off or
 removing it removes its Threadbear-managed skill symlinks and stops injecting
 its MCP servers.
@@ -1682,7 +1722,12 @@ target. Probes run with an isolated home and minimal environment. Ask/Auto Claud
 shells on macOS and Linux require an OS sandbox that cannot read or write the runner
 secrets directory. If it can't run (a Linux machine without working bubblewrap and
 socat), sessions still start but restricted shell calls are refused with the reason;
-Full access remains available. On Windows, Claude's sandbox isn't available yet, so
+Full access remains available. The same sandbox keeps them from writing the
+rest of the data folder, where a link straight in the data folder leads, and
+the email watcher's scripts. A `runner.json` that's a link is replaced by a plain
+copy of the file it points at the first time the runner reads it, so settings
+are only ever read from the data folder.
+On Windows, Claude's sandbox isn't available yet, so
 Ask/Auto shells there keep only the command-text secrets guard (Mike's choice,
 1 Dec 2026) until it is.
 

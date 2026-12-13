@@ -95,8 +95,10 @@ scripts/install-app.sh                      # builds here, about 10 minutes
 scripts/install-app.sh --build-on <host>    # builds on another Mac and copies it
 ```
 
-That puts `Threadbear GPUI.app` in `~/Applications`, using the runner
-already there.
+That puts `Threadbear.app` in `~/Applications`, using the runner
+already there. It was `Threadbear GPUI.app` until 11 Dec 2026: an app still
+installed under that name is updated there, and renames itself as it next
+restarts for an update (`take_plain_name` in `core/src/app_update.rs`).
 
 The installed app then follows main
 (`gpui/src/app_update.rs`, built on a check host), so after landing a change an

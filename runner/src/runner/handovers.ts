@@ -377,6 +377,14 @@ export const handoversPart = {
     if (movingFreezes(rec.moving)) st.rt.moving = { ...rec.moving! };
     this.threads.set(rec.id, st);
     this.promoteLegacyReview(st);
+    // Held on the old runner, with holds switched off here (runner/outside.ts).
+    if (rec.outside) {
+      try {
+        this.dropOutsideHold(st);
+      } catch (e) {
+        this.log.warn('kept a hold the setting would drop', { threadId: rec.id, error: String(e) });
+      }
+    }
     // A thread that was busy on the old runner comes across here, not at
     // start, so it learns its "You: ..." line here too.
     // As at start, one record that trips recovery costs that thread its

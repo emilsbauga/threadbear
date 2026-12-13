@@ -76,6 +76,9 @@ struct ConvexState {
     key: Option<Key>,
     /// The deployment a key is being asked for.
     fetching: Option<String>,
+    /// How many times a key has been asked for: only the latest answer
+    /// counts (a Reload while the one before is still on its way).
+    asked: u64,
     /// Why there's no key: the runner's words and its error code.
     failure: Option<(String, i64)>,
     sign_in: Option<Login>,
@@ -677,7 +680,17 @@ pub(crate) fn reload_requested(thread: &ThreadSummary, panel_id: &str, cx: &mut 
     };
     let Some(panels) = panels(cx) else { return };
     let key = match &panel.convex {
-        Some(configured) => format!("convex:{}", panels.read(cx).selected(configured)),
+        Some(configured) => {
+            let selected = panels.read(cx).selected(configured);
+            let key = convex_page_key(configured, &selected);
+            // A local deployment's is asked for again, as its bar's Reload
+            // does: it may have been stopped, or started since.
+            if shows_local(configured, &selected) {
+                panels.update(cx, |p, cx| p.renew(&selected, &key, cx));
+                return;
+            }
+            key
+        }
         None => match panel.url.clone().filter(|u| !u.trim().is_empty()) {
             Some(url) => url,
             None => return,
@@ -688,6 +701,26 @@ pub(crate) fn reload_requested(thread: &ThreadSummary, panel_id: &str, cx: &mut 
         if let Some(page) = panels.read(cx).page(&key).cloned() {
             page.reload();
         }
+    }
+}
+
+/// Whether the deployment a panel shows is a local one, on this Mac: its key
+/// is the Convex CLI's own, so there's none to make. Only ever the panel's
+/// configured one: the others the runner lists are the project's cloud ones.
+fn shows_local(configured: &Deployment, selected: &str) -> bool {
+    configured.deployment == selected && convex::is_local(&configured.deployment_url)
+}
+
+/// What a Convex dashboard's page is kept under: its deployment's name, and
+/// for a local one its address too. Two checkouts of one project have local
+/// deployments of the same name, each on a port of its own with a key of its
+/// own, and a page keeps the key and address it was made with (Gemini
+/// review, 11 Dec 2026).
+fn convex_page_key(configured: &Deployment, selected: &str) -> String {
+    if shows_local(configured, selected) {
+        format!("convex:{selected}@{}", configured.deployment_url)
+    } else {
+        format!("convex:{selected}")
     }
 }
 
@@ -1159,31 +1192,42 @@ pub(crate) fn bar_buttons(app: &Threadbear, panel_id: &str, cx: &mut App) -> Opt
     let mut row = h_flex().flex_none().items_center().pr(px(4.));
     if let Some(configured) = &panel.convex {
         let selected = panels.read(cx).selected(configured);
-        let key = page_key(format!("convex:{selected}"), pinned);
+        let kept_as = convex_page_key(configured, &selected);
+        let key = page_key(kept_as.clone(), pinned);
         let page = panels.read(cx).page(&key).cloned();
         // A key and a reload only mean something with the dashboard here.
         let here = web_runtime::runtime(cx).is_some_and(|r| r.read(cx).engine == Engine::Running);
+        // A local deployment's key is the Convex CLI's own: none to make.
+        // Its Reload asks the runner again instead, which looks at whether
+        // it's running and reads its key afresh.
+        let local = shows_local(configured, &selected);
         if here {
             let (renew, reload) = (panels, page.clone());
             let deployment = selected.clone();
-            row = row.child(bar_button(
-                "web-bar-key",
-                "key",
-                format!("Make a new deploy key for {selected}, if the old one was revoked"),
-                false,
-                p,
-                move |cx| {
-                    renew.update(cx, |p, cx| p.renew(&deployment, cx));
-                },
-            ));
+            if !local {
+                let (renew, deployment, kept_as) =
+                    (renew.clone(), deployment.clone(), kept_as.clone());
+                row = row.child(bar_button(
+                    "web-bar-key",
+                    "key",
+                    format!("Make a new deploy key for {selected}, if the old one was revoked"),
+                    false,
+                    p,
+                    move |cx| {
+                        renew.update(cx, |p, cx| p.renew(&deployment, &kept_as, cx));
+                    },
+                ));
+            }
             row = row.child(bar_button(
                 "web-bar-reload",
                 "arrow.clockwise",
                 "Reload panel".into(),
                 page.as_ref().is_some_and(|pg| pg.loading()),
                 p,
-                move |_| {
-                    if let Some(page) = &reload {
+                move |cx| {
+                    if local {
+                        renew.update(cx, |p, cx| p.renew(&deployment, &kept_as, cx));
+                    } else if let Some(page) = &reload {
                         page.reload();
                     }
                 },
@@ -1345,6 +1389,22 @@ impl WebPanels {
         keys: bool,
         cx: &mut Context<Self>,
     ) {
+        // The project's env file changed under an open panel (another
+        // deployment, or a local one back on another port): what's held is
+        // the old one's, and so is its page, with its key and address in it.
+        if let Some(old) = self
+            .convex
+            .get(state_key)
+            .filter(|s| s.configured != *configured)
+            .map(|s| s.configured.clone())
+        {
+            self.convex.remove(state_key);
+            for of in [&old, configured] {
+                let key = convex_page_key(of, &of.deployment);
+                self.forget(&pinned_key(&key));
+                self.forget(&key);
+            }
+        }
         if !self.convex.contains_key(state_key) {
             self.convex.insert(
                 state_key.to_owned(),
@@ -1379,12 +1439,19 @@ impl WebPanels {
         state.loading_choices = true;
         let params =
             json!({ "threadId": state.thread, "panelId": state.panel, "refresh": refresh });
+        let asked_for = state.configured.clone();
         let state_key = state_key.to_owned();
         cx.spawn(async move |this, cx| {
             let answer = crate::call(client, "panels.convexDeployments", params).await;
             this.update(cx, |p, cx| {
                 let selected = p.convex.get(&state_key).map(|s| p.selected(&s.configured));
-                let Some(state) = p.convex.get_mut(&state_key) else {
+                // The panel's deployment changed while this was on its way
+                // (ensure_convex): it's the old one's answer.
+                let Some(state) = p
+                    .convex
+                    .get_mut(&state_key)
+                    .filter(|s| s.configured == asked_for)
+                else {
                     return;
                 };
                 match answer
@@ -1434,13 +1501,21 @@ impl WebPanels {
         }
         state.failure = None;
         state.fetching = Some(target.clone());
+        state.asked += 1;
+        let asked = state.asked;
         let params = json!({ "threadId": state.thread, "panelId": state.panel, "deployment": target, "renew": renew });
         let state_key = state_key.to_owned();
         cx.spawn(async move |this, cx| {
             let answer = crate::call(client, "panels.convexKey", params).await;
             this.update(cx, |p, cx| {
                 let now = p.convex.get(&state_key).map(|s| p.selected(&s.configured));
-                let Some(state) = p.convex.get_mut(&state_key) else {
+                // As load_choices: not an answer for a deployment the panel
+                // has since moved off, or the same one at its old address.
+                let Some(state) = p
+                    .convex
+                    .get_mut(&state_key)
+                    .filter(|s| s.configured == configured && s.asked == asked)
+                else {
                     return;
                 };
                 // A newer choice was made while this was on its way.
@@ -1471,15 +1546,20 @@ impl WebPanels {
         cx.notify();
     }
 
-    /// New deploy key: drops the page with the old key and asks for a fresh one.
-    fn renew(&mut self, deployment: &str, cx: &mut Context<Self>) {
-        self.forget(&format!("convex:{deployment}"));
-        self.forget(&pinned_key(&format!("convex:{deployment}")));
+    /// New deploy key (or a local deployment's Reload): drops the page kept
+    /// as `kept_as`, with the old key in it, and asks the runner again for
+    /// every panel showing that page.
+    fn renew(&mut self, deployment: &str, kept_as: &str, cx: &mut Context<Self>) {
+        self.forget(&pinned_key(kept_as));
+        self.forget(kept_as);
         self.renewing.insert(deployment.to_owned());
         let states: Vec<String> = self
             .convex
             .iter()
-            .filter(|(_, s)| self.selected(&s.configured) == deployment)
+            .filter(|(_, s)| {
+                self.selected(&s.configured) == deployment
+                    && convex_page_key(&s.configured, deployment) == kept_as
+            })
             .map(|(k, _)| k.clone())
             .collect();
         for key in states {
@@ -1850,10 +1930,15 @@ fn convex_body(
         let origin = convex::origin_of(&url);
         let script = move || PanelKind::Convex {
             credentials_script: convex::credentials_script(&key, &origin),
+            local: convex::is_local(&key.deployment_url),
         };
+        let kept_as = panels.read(cx).convex.get(state_key).map_or_else(
+            || format!("convex:{selected}"),
+            |s| convex_page_key(&s.configured, selected),
+        );
         return slot(
             panels,
-            &page_key(format!("convex:{selected}"), pinned),
+            &page_key(kept_as, pinned),
             &url,
             script,
             parent,
@@ -2044,6 +2129,7 @@ fn page_dump(key: &str, kept: Option<&Kept>, frame: u64) -> Value {
                 "title": k.page.title(),
                 "loading": k.page.loading(),
                 "loads": k.page.loads(),
+                "reachesThisMac": k.page.reaches_this_mac(),
                 "canGoBack": k.page.can_go_back(),
                 "hidden": k.page.hidden(),
                 "muted": k.page.muted(),
@@ -2120,7 +2206,7 @@ pub(crate) fn fill_pane_dump(
     let mut buttons: Vec<String> = Vec::new();
     if let Some(configured) = &panel.convex {
         let selected = p.selected(configured);
-        page_key = format!("convex:{selected}");
+        page_key = convex_page_key(configured, &selected);
         let state = p.convex.get(&format!("{}/{}", thread.id, panel.id));
         let choices = state.map(|s| s.choices.clone()).unwrap_or_default();
         let shows = match (blocked.as_ref(), state) {
@@ -2156,9 +2242,11 @@ pub(crate) fn fill_pane_dump(
             }),
         );
         if ready {
-            buttons.push(format!(
-                "Make a new deploy key for {selected}, if the old one was revoked"
-            ));
+            if !shows_local(configured, &selected) {
+                buttons.push(format!(
+                    "Make a new deploy key for {selected}, if the old one was revoked"
+                ));
+            }
             buttons.push("Reload panel".into());
         }
         if convex::browser_url(&selected).is_some() {

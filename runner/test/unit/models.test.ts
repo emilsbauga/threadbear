@@ -254,6 +254,24 @@ test("settings: prAutoFix is on until turned off, and saved as runner.json's prA
   assert.throws(() => s.methods['settings.update']({ prAutoFix: 'no' }), (e: RpcError) => e.code === ErrorCode.badParams);
 });
 
+test('settings: the repos PRs are fixed in by themselves are two lists of owners, repos or *', () => {
+  const s = settingsSetup();
+  assert.deepEqual([s.svc.get().prAutoFixAlso, s.svc.get().prAutoFixNever], [[], []]);
+  const r = s.methods['settings.update']({ prAutoFixAlso: [' acme ', 'acme', '', 'me/tools', '*'], prAutoFixNever: ['acme/secret'] }) as { settings: { prAutoFixAlso: string[]; prAutoFixNever: string[] } };
+  assert.deepEqual(r.settings.prAutoFixAlso, ['acme', 'me/tools', '*']);
+  assert.deepEqual(r.settings.prAutoFixNever, ['acme/secret']);
+  const saved = JSON.parse(fs.readFileSync(path.join(s.home, 'runner.json'), 'utf8'));
+  assert.deepEqual([saved.prAutoFixAlso, saved.prAutoFixNever], [['acme', 'me/tools', '*'], ['acme/secret']]);
+  for (const bad of [{ prAutoFixAlso: 'acme' }, { prAutoFixAlso: ['a/b/c'] }, { prAutoFixNever: ['-x'] }, { prAutoFixNever: [3] }, { prAutoFixAlso: ['https://github.com/acme'] }]) {
+    assert.throws(() => s.methods['settings.update'](bad), (e: RpcError) => e.code === ErrorCode.badParams, JSON.stringify(bad));
+  }
+  assert.deepEqual((s.methods['settings.update']({ prAutoFixNever: ['acme/*'] }) as { settings: { prAutoFixNever: string[] } }).settings.prAutoFixNever, ['acme/*']);
+  // A hand-edited list that isn't one counts as empty, not as everywhere,
+  // and a typo in one keeps the entries beside it.
+  fs.writeFileSync(path.join(s.home, 'runner.json'), JSON.stringify({ prAutoFixAlso: 'everything', prAutoFixNever: ['acme/secret', 'other/**', 7, ' work '] }));
+  assert.deepEqual([s.svc.get().prAutoFixAlso, s.svc.get().prAutoFixNever], [[], ['acme/secret', 'work']]);
+});
+
 test("settings: quietInbox is off until turned on, and saved as runner.json's quietInbox", () => {
   const s = settingsSetup();
   assert.equal(s.svc.get().quietInbox, false);

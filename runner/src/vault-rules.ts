@@ -45,6 +45,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
+import { mailPins } from './mail-pins.ts';
 import type { Logger } from './log.ts';
 import { MAX_MEMORY_FILE } from './memory-sync.ts';
 import { MAX_RULES_BODY, ruleTopicBlocks, type MemoryVault, type VaultBriefOpts } from './memory-vault.ts';
@@ -1009,6 +1010,8 @@ export class VaultRules {
     if (!same(seen, look(entry))) return;
     if (keep && !keep()) return;
     atomicWriteFileSync(dest, want, mode);
+    // The email watcher may read it as standing decisions: its own write.
+    mailPins()?.vouch(dest, want);
     this.record(rel, body, sha256(want), realOr(dest));
     pass.wrote.push(entry);
   }
@@ -1018,17 +1021,23 @@ export class VaultRules {
     if (!this.parentsReal(entry)) return;
     const prev = this.state.written[rel]!;
     const seen = look(entry);
+    // Where it really is, for the email watcher, which may read it as
+    // standing decisions: the removal is the vault's own (mail-pins.ts).
+    const real = realOr(entry);
     if (seen.state !== 'missing' && seen.link) {
       fs.unlinkSync(entry);
+      mailPins()?.vouch(real, null);
       pass.removed.push(entry);
     } else if (seen.state === 'text' || seen.state === 'big') {
       if (seen.state === 'text' && seen.hash !== prev.hash && !this.propose(rel, entry, seen.text, '', pass)) return;
       if (!same(seen, look(entry))) return;
       if (seen.state === 'big' && !this.keep(rel, entry, { file: seen.real }, pass, `was over ${MAX_MEMORY_FILE} bytes`)) return;
       fs.rmSync(entry, { force: true });
+      mailPins()?.vouch(real, null);
       pass.removed.push(entry);
     } else if (seen.state === 'odd') {
       if (!this.keep(rel, entry, { file: entry }, pass, 'was not a text file it could read')) return;
+      mailPins()?.vouch(real, null);
       pass.removed.push(entry);
     }
     this.forget(() => {

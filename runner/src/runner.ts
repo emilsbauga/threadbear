@@ -11,6 +11,7 @@ import { HELD_EXTRA } from './schedule-check.ts';
 import type { ReinstallStatus } from './reinstall.ts';
 import { RELEASE } from './release.ts';
 import { Exposure } from './patch-exposure.ts';
+import { mailPins } from './mail-pins.ts';
 import type { StartSessionOptions, UserInput } from './adapters/types.ts';
 import { INSTRUCTIONS_CLEARED, INSTRUCTIONS_REWOUND } from './instructions.ts';
 import { reachable, type Reachable } from './net-probe.ts';
@@ -74,7 +75,7 @@ import type {
   ToolApprovalAnswer,
   TurnResult,
 } from './adapters/types.ts';
-import { MODEL_LIST_RETRY_MS, MODEL_LIST_TIMEOUT_MS, SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from './adapters/types.ts';
+import { MODEL_LIST_REFRESH_MS, MODEL_LIST_RETRY_MS, MODEL_LIST_TIMEOUT_MS, SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from './adapters/types.ts';
 import type { UseResetOutcome } from './adapters/types.ts';
 import type { EventLog, HeldMail, ThreadRecord, ThreadStore, QueuedSend, SubagentRecord } from './store.ts';
 import { cutOut } from './store.ts';
@@ -173,7 +174,7 @@ import { isInside, withThreadId } from './patches.ts';
 import { highlightsPart, type HighlightsPart } from './runner/highlights.ts';
 import { ciRunsPart, type CiRunsPart, type CiShell } from './runner/ci-runs.ts';
 import { prWatchPart, type PrWatchPart } from './runner/pr-watch.ts';
-import type { PrWatchState } from './pr-watch.ts';
+import type { Looked, PrWatchState } from './pr-watch.ts';
 import type { Gh } from './land-gate.ts';
 import { titlesPart, type TitlesPart } from './runner/titles.ts';
 import { commandsPart, type CommandsPart } from './runner/commands.ts';
@@ -228,6 +229,7 @@ export type Notification =
   | { method: 'artifacts.dataChanged'; params: { path: string } }
   | { method: 'artifacts.accessRequests'; params: { requests: import('./sync.ts').ArtifactAccessRequest[] } }
   | { method: 'artifacts.visibilityChanged'; params: { slug: string; visibility: 'public' | 'private' } }
+  | { method: 'artifacts.updated'; params: { pages: import('./live-pages-store.ts').LivePage[] } }
   | { method: 'recipes.updated'; params: Record<string, never> }
   | { method: 'memoryVault.updated'; params: Record<string, never> }
   | { method: 'plugins.updated'; params: import('./agent-plugins.ts').PluginsListResponse }
@@ -291,6 +293,8 @@ export type UsageSink = {
   record(accountId: string, reading: UsageReading): void;
   // When a live timed block expires, if still active (UsageStore.blockedUntil).
   blockedUntil?(accountId: string): number | undefined;
+  // Whether that block is a Claude spend limit's (UsageStore.spendLimitHeld).
+  spendLimitHeld?(accountId: string): boolean;
   // Fired when what it knows changes enough to tell clients (UsageStore's
   // onChange). The runner then sends accounts.updated through its throttle.
   onChange?(fn: (accountIds: string[]) => void): () => void;
@@ -1023,6 +1027,9 @@ export class Runner {
   // The schedule checks this runner runs by itself, and where (main.ts sets
   // it from the Scheduler), for writeRunsAsCode.
   scheduleChecks?: () => { command: string; cwd: string }[] & { unknown?: boolean };
+  // Every added agent plugin's folder (main.ts sets it from AgentPluginsStore),
+  // for writeRunsAsCode: its skills and MCP servers are code (Daybreak 249).
+  pluginFolders?: () => string[];
   // The release this runner runs (none from a source checkout), for
   // threads hibernating until a new one (snoozedUntil "release"). Tests set it.
   release: string | undefined = RELEASE.release;
@@ -1044,6 +1051,12 @@ export class Runner {
   prWatchTimer?: TimerHandle;
   prWatchBusy?: boolean;
   prWatchGh?: Gh;
+  // When each watched PR was last looked at (pr-watch.ts, `due`), and the
+  // login gh is signed in as, once a look has said: whose repos are "mine".
+  prWatchLooked?: Looked;
+  prWatchMe?: string;
+  prWatchAsks?: number;
+  prWatchAsking?: Set<string>;
   // Runs `gh` and `git` for GitHub Actions runs (runner/ci-runs.ts); tests
   // set a fake.
   ciShell?: CiShell;
@@ -1141,6 +1154,8 @@ export class Runner {
   // when a list that couldn't be read is tried again (rescanAccounts).
   private probedWith = new Map<string, string | undefined>();
   private probeRetryAt = new Map<string, number>();
+  // When each login's model list was last asked for (MODEL_LIST_REFRESH_MS).
+  private probedAt = new Map<string, number>();
   private modelProbes = new Map<string, Promise<void>>();
   rescanTimer?: TimerHandle;
   landRecheckAt = 0;
@@ -1192,6 +1207,7 @@ export class Runner {
   reachable: Reachable;
   lastNetworkDisruptionAt?: number;
   checkClockJump?: () => void;
+  onPinnedPage?: (threadId: string, page: { path: string; title?: string }) => void;
   appRestartAsked?: (threadId: string) => void;
   awaitingAppRestart?: (threadId: string) => boolean;
   appRestartWant?: (threadId: string) => { commit?: string; short?: string } | undefined;
@@ -1438,6 +1454,7 @@ export class Runner {
     const models = adapter?.models?.bind(adapter);
     if (this.stopping || !models) return Promise.resolve();
     this.probedWith.set(account.id, adapter?.binaryKey?.());
+    this.probedAt.set(account.id, this.clock.now());
     this.probeRetryAt.delete(account.id);
 
     const probe = Promise.resolve().then(async () => {
@@ -1651,7 +1668,7 @@ export class Runner {
   }
 
   // accounts.yearToken (docs/protocol.md): Year-long token… for one of this
-  // runner's Claude logins, asked from a Mac's Runners panel.
+  // runner's Claude logins, asked from a Mac's Settings > Runners.
   async yearToken(accountId: string, p: YearTokenParams): Promise<YearTokenAnswer> {
     if (!this.tokenMaker) throw new RpcError(ErrorCode.methodNotFound, "This runner can't make tokens.");
     const account = this.safeAccounts().find((a) => a.id === accountId);
@@ -1672,11 +1689,13 @@ export class Runner {
     const list = listed ?? [];
     if (listed) this.renewTokens(listed);
     // New logins, ones whose list couldn't be read once it's time to try
-    // again, and ones whose install changed (an `agy` signed in where a
-    // .par ran, which offers other models) are read.
+    // again, ones whose install changed (an `agy` signed in where a
+    // .par ran, which offers other models) and ones read over an hour ago
+    // (a model added on the lab's side) are read.
     const now = this.clock.now();
     const moved = (a: Account) => this.probedWith.has(a.id) && this.adapters[a.provider]?.binaryKey?.() !== this.probedWith.get(a.id);
-    const fresh = new Set(list.filter((a) => (!this.probed.has(a.id) && !((this.probeRetryAt.get(a.id) ?? 0) > now)) || moved(a)).map((a) => a.id));
+    const stale = (a: Account) => this.probed.has(a.id) && !this.modelProbes.has(a.id) && now - (this.probedAt.get(a.id) ?? now) >= MODEL_LIST_REFRESH_MS;
+    const fresh = new Set(list.filter((a) => (!this.probed.has(a.id) && !((this.probeRetryAt.get(a.id) ?? 0) > now)) || moved(a) || stale(a)).map((a) => a.id));
     if (fresh.size) void this.probeModels((a) => fresh.has(a.id), true);
     if (accountsKey(list) !== this.accountsShown) this.accountsChanged();
   }
@@ -3497,7 +3516,8 @@ export class Runner {
     rt.ranWith = undefined;
     if (msg.byOwner) rt.turn.byOwner = true;
     if (msg.outside) rt.turn.outside = msg.outside;
-    if (msg.outside || rec.outside) rt.turn.hadOutside = msg.outside ?? rec.outside!.source;
+    // Holds switched off: nothing this turn passes on is held (runner/outside.ts).
+    if ((msg.outside || rec.outside) && this.outsideHoldOn()) rt.turn.hadOutside = msg.outside ?? rec.outside!.source;
     rt.turn.skipIdleCompaction = /^\/(compact|clear)(?:\s|$)/i.test(msg.text.trimStart());
     rt.turn.inputs = new Map([[msg.turnId, messageSeq]]);
     if (!isCarryOn(msg)) rt.turn.newWork = true;
@@ -4000,7 +4020,9 @@ export class Runner {
     // and this CLI is the fresh one anything asked for: a release asked of
     // the last one doesn't carry over to it (thread 8a971407).
     this.cli(st, { kind: 'begin', resume });
-    if (rec.permissionMode !== 'full' && !rt.restrictedWindow) {
+    // As held: a thread an email holds back runs below Full whatever he
+    // picked (Gemini's review of the email watcher's pins, 11 Dec 2026).
+    if (this.modeOf(rec) !== 'full' && !rt.restrictedWindow) {
       rt.restrictedWindow = this.restrictedExposure.begin();
     }
     const gen = rt.generation;
@@ -4162,6 +4184,10 @@ export class Runner {
             }
           }
         }
+        // A Full access call that names the email watcher's scripts or
+        // decisions is when a change there is its (mail-pins.ts).
+        if (ev.type === 'tool.call' && this.modeOf(rec) === 'full' && !rt.restrictedWindow) mailPins()?.fullCall(`${rec.id}:${ev.itemId}`, ev.input, ev.kind);
+        else if (ev.type === 'tool.result') mailPins()?.fullResult(`${rec.id}:${ev.itemId}`);
         const part = rt.turn?.part ? { part: rt.turn.part } : {};
         if (ev.type === 'assistant.text' && rt.turn?.part) ev = { ...ev, part: rt.turn.part };
         this.emit(st, ev, rt.turn?.turnId);
@@ -4239,8 +4265,10 @@ export class Runner {
         // usage switched on, a limit lifted early): back. Nothing rechecks
         // it, so nothing else would lift an end markRanDry took, which can be
         // a reset days off. Not Grok's: its CLI can read room while billing
-        // refuses (a 402), so its block holds until its own end.
-        if (dry && provider === 'claude' && o.blocked === false) {
+        // refuses (a 402), so its block holds until its own end. Nor a
+        // spend limit's: the reading is of the plan's windows, which that
+        // cap isn't one of, so another session's "allowed" says nothing.
+        if (dry && provider === 'claude' && o.blocked === false && !this.usage?.spendLimitHeld?.(id)) {
           this.ranDry.delete(id);
           this.dryRoom.delete(id);
           this.dryEmail?.delete(id);
@@ -5713,7 +5741,7 @@ export class Runner {
     noted?: boolean;
     // Why, for that line, when the caller knows and hasn't said it.
     why?: string;
-  }, internal?: { thenPark?: PlaceEvent[] }): { thread: ThreadSummary; parked?: boolean } {
+  }, internal?: { thenPark?: PlaceEvent[]; liftNote?: string }): { thread: ThreadSummary; parked?: boolean } {
     const st = this.mustGet(params.threadId);
     this.checkControlCeiling(params.threadId, params.controlCeiling);
     const { rec, rt } = st;
@@ -5933,7 +5961,7 @@ export class Runner {
       // Emit the lift note before mutating in-memory state so a failed log
       // append leaves `rec.outside` and `rec.permissionMode` intact.
       if (liftsOutside) {
-        this.emit(st, { type: 'system.note', text: OUTSIDE_LIFTED_BY_MODE, outside: true }, rt.turn?.turnId);
+        this.emit(st, { type: 'system.note', text: internal?.liftNote ?? OUTSIDE_LIFTED_BY_MODE, outside: true }, rt.turn?.turnId);
         delete rec.outside;
       }
       // What approving a plan goes back to.

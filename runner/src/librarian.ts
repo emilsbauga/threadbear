@@ -187,6 +187,9 @@ const ICON_TRIES = 5;
 const NOTES_SOON_MS = 60_000;
 // Old notes kept on disk per project, the newest first.
 const NOTES_KEPT = 5;
+// Notes past NOTES_LONG that come back shorter than this have lost most of
+// what they held, or aren't notes at all.
+const NOTES_LEAST = 1_000;
 // Threads with no search words yet (keywords.ts: from before they existed,
 // or never looked at) get them in batches of KEYWORD_BATCH, one model call
 // each, one batch every KEYWORD_SWEEP_MS, newest first. Mike's 714 threads
@@ -2059,10 +2062,12 @@ export class Librarian {
 
   // One project: the best picture in its folders, copied again when it's
   // a different file or the file has changed; with none, a symbol from the
-  // small model. Never one Mike or an agent chose.
+  // small model. Never another in place of one Mike or an agent chose, but
+  // their picture is copied again when its file changes.
   private async keepIcon(projectId: string): Promise<void> {
     const rec = this.projects.record(projectId);
-    if (!rec || (rec.icon && rec.icon.by !== 'librarian')) return;
+    if (!rec) return;
+    if (rec.icon && rec.icon.by !== 'librarian') return this.followChosenIcon(rec);
     // The best picture that can be copied here, trying the next when one
     // can't (no converter for it, or it can't be made small).
     const found = rec.folders.length ? (await findIcons(rec.folders, [rec.title])).slice(0, ICON_TRIES) : [];
@@ -2103,6 +2108,25 @@ export class Librarian {
       // Its picture's folder went and there's no symbol yet: the app's letter.
       this.projects.chooseIcon(rec.id, {}, 'librarian').catch(() => {});
     }
+  }
+
+  // A chosen picture whose file has changed since: copied again, so a
+  // repo's new icon shows without being chosen again. One whose file has
+  // gone keeps its last copy.
+  private async followChosenIcon(rec: ProjectRecord): Promise<void> {
+    const from = rec.icon?.from;
+    if (!rec.icon?.image || !from) return;
+    const hash = await fileHash(from);
+    if (!hash || (hash === rec.icon.hash && (await storedIconOk(rec.icon.image)))) return;
+    let image: ImageRef;
+    try {
+      image = await storeIcon(from, this.projects.iconDir, rec.id, hash);
+    } catch (e) {
+      this.log.warn('librarian could not copy a chosen icon again', { projectId: rec.id, from, error: String(e) });
+      return;
+    }
+    if (this.stopped) return;
+    if (this.projects.refreshChosenIcon(rec.id, from, { image, hash })) this.log.info('librarian followed a chosen icon', { projectId: rec.id, from });
   }
 
   // A symbol for a project with no picture, from SYMBOLS. Not while paused,
@@ -2469,9 +2493,10 @@ export class Librarian {
     // them, and the change that came with it brings it back here.
     if (this.projects.record(rec.id)?.notes !== before) return;
     const after = tidiedNotes(res.value);
-    if (after.length < 200 || after.length > Math.min(NOTES_LONG, before.length * 0.8)) {
+    const why = notTheNotes(before, after);
+    if (why) {
       this.notesTried.set(rec.id, before);
-      this.log.info('librarian could not shorten notes', { projectId: rec.id, before: before.length, after: after.length });
+      this.log.info('librarian could not shorten notes', { projectId: rec.id, before: before.length, after: after.length, why });
       return;
     }
     const kept = this.keepOldNotes(rec.id, before);
@@ -2846,6 +2871,28 @@ function tidiedNotes(text: string): string {
     .trim()
     .replace(/^```(?:markdown|md)?\n([\s\S]*?)\n```$/, '$1')
     .trim();
+}
+
+const NOTES_SECTIONS = ['decisions', 'facts and gotchas', 'open'];
+
+// Why a tidy's answer can't replace the notes, or nothing when it can. It
+// has to be what NOTES_SYSTEM asks for and nothing else: the three
+// sections, starting with one, a list under them, shorter than the notes
+// but not next to nothing. On 11 Dec 2026 the answer was an apology ("I
+// can't reproduce that response, so I'm not sending a rewritten version of
+// the notes..."), and the only check then was its length: its 493
+// characters replaced a project's 12,397 characters of notes. Anything
+// that isn't plainly the notes leaves them as they are.
+function notTheNotes(before: string, after: string): string | undefined {
+  if (after.length < NOTES_LEAST) return 'too short';
+  if (after.length > Math.min(NOTES_LONG, before.length * 0.8)) return 'no shorter';
+  const lines = after.split('\n').map((l) => l.trim()).filter(Boolean);
+  const section = (l: string) => (/^##\s/.test(l) ? l.slice(2).trim().toLowerCase() : undefined);
+  const found = new Set(lines.map(section));
+  if (!NOTES_SECTIONS.includes(section(lines[0]) ?? '') || !NOTES_SECTIONS.every((s) => found.has(s))) return 'not its three sections';
+  const under = lines.filter((l) => section(l) === undefined);
+  if (under.filter((l) => /^[-*+]\s/.test(l)).length <= under.length / 2) return 'not a list';
+  return undefined;
 }
 
 function attached(images?: number): string {

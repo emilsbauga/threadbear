@@ -463,7 +463,19 @@ type UsageStats = {
   (`~/.local/share/opencode/opencode.db` by default, opened read-only;
   assistant steps' tokens, provider, model and estimated USD cost from
   `session_message` on OpenCode 2 or `message` on 1, never credentials or
-  prompt text). The runner reads only what's new since its last
+  prompt text), Grok's `<configDir>/sessions/*/*/usage.json` (each ended
+  turn's counts and `endedAt`, once; its input less what it read from and
+  wrote to the cache), and Antigravity's conversation files in
+  `<gemini home>/antigravity-acp/conversations` and
+  `antigravity-cli/conversations` (SQLite, one `gen_metadata` row per model
+  call: its time and its input, output and cache-read counts, from a
+  protobuf with no published schema, so a row that doesn't add up as
+  Antigravity 1.4's do is left out; `runner/src/token-tally-acp.ts`). A
+  conversation file is opened as one nobody is changing, which creates
+  nothing beside it, unless rows are still in its write-ahead log; then it
+  is opened read-only the ordinary way, which makes SQLite's `-shm` file
+  if the agent left none. Cursor's tokens aren't counted: it keeps nothing
+  readable. The runner reads only what's new since its last
   look, once a minute, and keeps the hourly totals and where it got to in
   each file in `<data dir>/token-tally.json`, so a restart doesn't read
   everything again. The first read goes back 91 days and takes a while
@@ -606,7 +618,7 @@ thread to another login when the one it's on runs out of room.
   a known value to the secret scrubbing, and the file a secrets file.
 - **Year-long tokens on another runner.** The Usage panel's Terminal
   helper only reaches this Mac's logins. For another runner's (bruce,
-  Tinker Desk, a Windows PC), the Runners panel's details for that runner
+  Tinker Desk, a Windows PC), Settings > Runners' details for that runner
   list its Claude logins with Year-long token… (`accounts.yearToken`
   with its `runnerId`). That runner runs `claude setup-token` for the
   login itself, under a small Python helper in a pseudo-terminal 1000
@@ -630,7 +642,7 @@ thread to another login when the one it's on runs out of room.
   key can't start one. Needs `python3` and a Mac or Linux runner.
 - **This Mac's logins on another runner** (backend API 105,
   `runner/src/login-share.ts`). A token works on any machine, so rather
-  than signing in to each login on each runner, the Runners panel's
+  than signing in to each login on each runner, Settings > Runners'
   details for another runner have a switch, Use this Mac's Claude logins
   (`runners.shareLogins`). Only the main Mac's runner (the owner key)
   does this; the switches are kept in its data folder's

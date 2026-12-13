@@ -291,6 +291,8 @@ struct StartedBy {
 
 /// The line under the title of a thread Mike didn't start: a symbol for who
 /// started it, then its place, who and why in the tooltip (`ThreadByline`).
+/// Open Anything puts the same symbol where a thread's icon goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Byline {
     pub symbol: String,
     pub tip: String,
@@ -325,6 +327,9 @@ pub fn byline(t: &ThreadSummary) -> Option<Byline> {
         "librarian" => from.map_or("Started by the librarian".to_string(), |f| {
             format!("Started by the librarian, from: {f}")
         }),
+        // A schedule's thread from before they carried a label has none.
+        "schedule" if started.label.is_empty() => "Started by a schedule".to_string(),
+        _ if started.label.is_empty() => "Started by a tool".to_string(),
         _ => format!("Started by {}", started.label),
     };
     let tip = match started.why.filter(|w| !w.is_empty()) {
@@ -2143,6 +2148,11 @@ mod tests {
         assert_eq!(line.symbol, "clock");
         assert_eq!(line.tip, "Started by Schedule (every morning)");
         assert!(byline(&loose).is_none());
+        // One from before a starter carried its name still reads whole.
+        let unnamed = thread(json!({ "startedBy": { "kind": "schedule" } }));
+        assert_eq!(byline(&unnamed).unwrap().tip, "Started by a schedule");
+        let tool = thread(json!({ "startedBy": { "kind": "tool" } }));
+        assert_eq!(byline(&tool).unwrap().tip, "Started by a tool");
     }
 
     #[test]

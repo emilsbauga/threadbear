@@ -172,6 +172,33 @@ pub fn reset_words<Tz: TimeZone>(at: i64, now: i64, zone: &Tz) -> String {
     }
 }
 
+/// Rough reset time without a clock when a day is enough: "now", "3:40 pm"
+/// today, "tomorrow", "Thu", "12 Nov".
+pub fn reset_day<Tz: TimeZone>(date: &DateTime<Tz>, now: &DateTime<Tz>) -> String {
+    if date <= now {
+        return "now".to_owned();
+    }
+    if date.date_naive() == now.date_naive() {
+        return clock(date);
+    }
+    let days = (date.date_naive() - now.date_naive()).num_days();
+    if days < 7 {
+        return day_name(date, now);
+    }
+    format!("{} {}", date.day(), MONTHS[date.month0() as usize])
+}
+
+/// `reset_day` for millisecond timestamps: "now", "3:40 pm", "tomorrow", "Thu", "12 Nov".
+pub fn reset_day_words<Tz: TimeZone>(at: i64, now: i64, zone: &Tz) -> String {
+    match (
+        zone.timestamp_millis_opt(at).single(),
+        zone.timestamp_millis_opt(now).single(),
+    ) {
+        (Some(at), Some(now)) => reset_day(&at, &now),
+        _ => String::new(),
+    }
+}
+
 /// `AccountUsageText.tooltip`: "mike@example.com: 5-hour 89% left, weekly
 /// 78% left, resets Thu 1 pm."
 pub fn room_tooltip<Tz: TimeZone>(account: &Account, now: &DateTime<Tz>) -> String {
@@ -922,15 +949,31 @@ impl Remembered {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoomCard {
     pub id: String,
+    /// Provider id ("claude", "codex", "grok", "opencode", "antigravity", ...).
+    pub provider: String,
     pub label: String,
     pub note: Option<String>,
     /// The roomLine, or "Nothing known yet".
     pub line: String,
     pub tooltip: String,
     pub selected: bool,
-    /// How much of the bar is filled, 0 to 1; none with nothing known.
+    /// How much of the tighter bar is filled, 0 to 1; none with nothing known.
     pub fraction: Option<f64>,
+    /// 5-hour remaining fraction (0 to 1), when the login reports a 5-hour window.
+    pub five_hour: Option<f64>,
+    /// Weekly remaining fraction (0 to 1), when the login reports a weekly window;
+    /// 0 when blocked/signed-out/plan-ended, None when room is unknown.
+    pub weekly: Option<f64>,
     pub look: RoomLook,
+}
+
+/// A pool's logins grouped together under the new-thread composer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PoolRoomGroup {
+    pub id: String,
+    pub title: String,
+    pub active: bool,
+    pub cards: Vec<RoomCard>,
 }
 
 /// The bar's colour (AccountRoomCard.fill): grey with room, orange under a
@@ -1132,6 +1175,70 @@ impl Draft<'_> {
         }
     }
 
+    fn build_room_card<Tz: TimeZone>(
+        &self,
+        account: &Account,
+        selected_id: &str,
+        in_pool: bool,
+        now: &DateTime<Tz>,
+    ) -> RoomCard {
+        let usage = usage_of(account);
+        let tight = usage.as_ref().and_then(tightest);
+        let blocked =
+            account.signed_out || account.plan_ended || usage.as_ref().is_some_and(|u| u.blocked);
+        let look = match tight {
+            _ if blocked => RoomLook::Blocked,
+            Some(t) if t.remaining_percent < 1. => RoomLook::Blocked,
+            Some(t) if t.remaining_percent < CHIP_WARNING => RoomLook::Low,
+            _ => RoomLook::Ample,
+        };
+        let five_hour = usage
+            .as_ref()
+            .and_then(|u| u.windows.iter().find(|w| w.kind == "five_hour"))
+            .map(|w| {
+                if account.signed_out || account.plan_ended {
+                    0.
+                } else {
+                    (w.remaining_percent / 100.).clamp(0., 1.)
+                }
+            });
+        let weekly = if account.signed_out || account.plan_ended {
+            Some(0.)
+        } else if let Some(u) = usage.as_ref() {
+            let week = u
+                .windows
+                .iter()
+                .find(|w| w.kind == "weekly")
+                .or_else(|| tightest(u));
+            if u.blocked {
+                Some(0.)
+            } else {
+                week.map(|w| (w.remaining_percent / 100.).clamp(0., 1.))
+            }
+        } else {
+            None
+        };
+        RoomCard {
+            id: account.id.clone(),
+            provider: account.provider_id().to_owned(),
+            label: account_label(&account.id, &self.logins.accounts),
+            note: account.note.clone().filter(|n| !n.is_empty()),
+            line: if account.plan_ended {
+                "Plan ended".to_owned()
+            } else if account.signed_out {
+                "Signed out".to_owned()
+            } else {
+                room_line(usage.as_ref()).unwrap_or_else(|| "Nothing known yet".to_owned())
+            },
+            tooltip: room_tooltip(account, now),
+            selected: !in_pool && account.id == selected_id,
+            fraction: tight.map(|t| (t.remaining_percent / 100.).clamp(0., 1.)),
+            five_hour,
+            weekly,
+            look,
+        }
+    }
+
     /// The login cards under the note (NewThreadNote's grid): the pool's
     /// logins, or every one when the draft isn't in a pool; empty unless
     /// there's more than one and any has usage to compare.
@@ -1147,38 +1254,61 @@ impl Draft<'_> {
         }
         cards
             .iter()
-            .map(|account| {
-                let usage = usage_of(account);
-                let tight = usage.as_ref().and_then(tightest);
-                let look = match tight {
-                    _ if account.signed_out || account.plan_ended => RoomLook::Blocked,
-                    Some(t)
-                        if usage.as_ref().is_some_and(|u| u.blocked)
-                            || t.remaining_percent < 1. =>
-                    {
-                        RoomLook::Blocked
-                    }
-                    Some(t) if t.remaining_percent < CHIP_WARNING => RoomLook::Low,
-                    _ => RoomLook::Ample,
-                };
-                RoomCard {
-                    id: account.id.clone(),
-                    label: account_label(&account.id, &self.logins.accounts),
-                    note: account.note.clone().filter(|n| !n.is_empty()),
-                    line: if account.plan_ended {
-                        "Plan ended".to_owned()
-                    } else if account.signed_out {
-                        "Signed out".to_owned()
-                    } else {
-                        room_line(usage.as_ref()).unwrap_or_else(|| "Nothing known yet".to_owned())
-                    },
-                    tooltip: room_tooltip(account, now),
-                    selected: pool.is_none() && account.id == selected,
-                    fraction: tight.map(|t| (t.remaining_percent / 100.).clamp(0., 1.)),
-                    look,
-                }
-            })
+            .map(|account| self.build_room_card(account, &selected, pool.is_some(), now))
             .collect()
+    }
+
+    /// Every pool's logins grouped for the compact strip under the composer:
+    /// the active pool first, then the rest, or one unlabelled group when
+    /// pools aren't configured. Empty unless there's more than one login and
+    /// at least one reports usage.
+    pub fn pool_room_groups<Tz: TimeZone>(&self, now: &DateTime<Tz>) -> Vec<PoolRoomGroup> {
+        let all = by_provider(&self.logins.accounts);
+        if all.len() <= 1 || !all.iter().any(|a| a.usage.is_some()) {
+            return Vec::new();
+        }
+        let active_pool = self.pool();
+        let selected = self.account_id();
+        if self.logins.pools.is_empty() {
+            let cards = all
+                .into_iter()
+                .map(|a| self.build_room_card(a, &selected, false, now))
+                .collect();
+            return vec![PoolRoomGroup {
+                id: String::new(),
+                title: String::new(),
+                active: true,
+                cards,
+            }];
+        }
+        let mut ordered: Vec<&Pool> = Vec::with_capacity(self.logins.pools.len());
+        if let Some(active) = active_pool {
+            ordered.push(active);
+        }
+        for p in &self.logins.pools {
+            if active_pool.is_none_or(|a| a.id != p.id) {
+                ordered.push(p);
+            }
+        }
+        let mut groups = Vec::new();
+        for p in ordered {
+            let is_active = active_pool.is_some_and(|a| a.id == p.id);
+            let cards: Vec<RoomCard> = all
+                .iter()
+                .copied()
+                .filter(|a| p.account_ids.contains(&a.id))
+                .map(|a| self.build_room_card(a, &selected, active_pool.is_some(), now))
+                .collect();
+            if !cards.is_empty() {
+                groups.push(PoolRoomGroup {
+                    id: p.id.clone(),
+                    title: p.title.clone(),
+                    active: is_active,
+                    cards,
+                });
+            }
+        }
+        groups
     }
 
     /// `threads.create`'s params for this draft (AppModel.newThreadRequest):
@@ -1545,10 +1675,18 @@ mod tests {
         );
         assert_eq!(cards[1].look, RoomLook::Low);
         assert_eq!(cards[0].fraction, Some(0.52));
+        assert_eq!(cards[0].provider, "claude");
+        assert_eq!(cards[0].five_hour, Some(0.52));
+        assert_eq!(cards[0].weekly, Some(0.67));
         assert_eq!(
             cards[0].tooltip,
             "alex@home.example: 5-hour 52% left, Weekly 67% left, resets 6 pm."
         );
+        let groups = draft(&l, &picks, &mem).pool_room_groups(&now);
+        assert_eq!(groups.len(), 2);
+        assert!(groups[0].active);
+        assert_eq!(groups[0].cards.len(), 2);
+        assert!(!groups[1].active);
     }
 
     #[test]
@@ -1948,6 +2086,23 @@ mod tests {
         );
         assert_eq!(
             reset_time(&tz.with_ymd_and_hms(2026, 11, 20, 13, 0, 0).unwrap(), &now),
+            "20 Nov"
+        );
+        assert_eq!(reset_day(&now, &now), "now");
+        assert_eq!(
+            reset_day(&tz.with_ymd_and_hms(2026, 11, 9, 13, 40, 0).unwrap(), &now),
+            "1:40 pm"
+        );
+        assert_eq!(
+            reset_day(&tz.with_ymd_and_hms(2026, 11, 10, 13, 0, 0).unwrap(), &now),
+            "tomorrow"
+        );
+        assert_eq!(
+            reset_day(&tz.with_ymd_and_hms(2026, 11, 12, 13, 0, 0).unwrap(), &now),
+            "Thu"
+        );
+        assert_eq!(
+            reset_day(&tz.with_ymd_and_hms(2026, 11, 20, 13, 0, 0).unwrap(), &now),
             "20 Nov"
         );
     }

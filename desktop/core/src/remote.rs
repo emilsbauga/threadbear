@@ -133,7 +133,7 @@ pub struct RemoteThreads {
     pub runners: Vec<RemoteRunner>,
     pub threads: Vec<ThreadSummary>,
     /// Mike's runner order (backend API 58), every runner's id: what the
-    /// phone and the Runners panel list them in. None from a backend without one.
+    /// phone and Settings > Runners list them in. None from a backend without one.
     pub order: Option<Vec<String>>,
     /// The virtual runners (API 94, the virtualRunners experiment): Runs
     /// on's entries after the machines. Empty from an older runner.
@@ -427,7 +427,7 @@ pub struct RunnerInfo {
     pub online: bool,
     pub is_self: bool,
     pub last_seen_ms: Option<i64>,
-    /// What its last heartbeat said, for the Runners panel (runners.rs).
+    /// What its last heartbeat said, for Settings > Runners (runners.rs).
     /// None from a runner before they were passed on (5 Nov).
     pub version: Option<String>,
     pub release: Option<String>,
@@ -435,7 +435,7 @@ pub struct RunnerInfo {
     /// An old release finishing its threads in a handover.
     pub draining: bool,
     /// Its screen's web address, from the answering runner's runner.json
-    /// (experiment runnerScreens): the Runners panel's screen icon opens it.
+    /// (experiment runnerScreens): Settings > Runners' screen icon opens it.
     pub screen_url: Option<String>,
     /// Its shared screen as its runner last said (experiment runnerScreens):
     /// only from a runner with the experiment on, about a Mac that can have

@@ -1592,6 +1592,13 @@ impl SidePane {
                     id: thread_id.to_owned(),
                 },
             ),
+            MenuItem::action(
+                "Open in New Tab",
+                "plus.square.on.square",
+                MenuAction::OpenThreadInTab {
+                    id: thread_id.to_owned(),
+                },
+            ),
         ];
         self.open_menu(items, position, window, cx);
     }

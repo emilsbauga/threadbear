@@ -911,13 +911,14 @@ if [ "$RUNNER_ONLY" = 0 ]; then
   else
     skip "site build" "nothing the site reads changed"
   fi
-  # The GPUI specs (features/) line up with their step files, and every
-  # scenario has a features.md id tag of its own: the Desktop workflow's
-  # first step. On 13 Nov a spec tagged on its Feature line only passed
-  # tb land, then failed that workflow on all three systems and held up
-  # every desktop landing after it. Plain node, no packages, under a second.
+  if needed '^features/|^docs/gpui-port/features\.md$|^desktop/scripts/own-folder\.ts$' \
+    && [ ! -d "$ROOT/features/node_modules" ]; then
+    step "features packages" "$ROOT/features" npm ci --no-audit --no-fund
+  fi
+  # The Desktop workflow checks the GPUI specs' tags and step definitions
+  # before it builds the app. Run the same check before landing changes.
   if needed '^features/|^docs/gpui-port/features\.md$'; then
-    step "feature pairing" "$ROOT/features" node verify-pairing.mjs
+    step "feature pairing" "$ROOT/features" npm run check
   else
     skip "feature pairing" "no spec, step file or features.md changed"
   fi
@@ -925,9 +926,6 @@ if [ "$RUNNER_ONLY" = 0 ]; then
   # error in one showed up only when the Desktop workflow ran that spec
   # (features/tsconfig.json). A few seconds.
   if needed '^features/|^desktop/scripts/own-folder\.ts$'; then
-    if [ ! -d "$ROOT/features/node_modules" ]; then
-      step "features packages" "$ROOT/features" npm ci --no-audit --no-fund
-    fi
     step "features typecheck" "$ROOT/features" npm run typecheck
   else
     skip "features typecheck" "nothing under features/ changed"

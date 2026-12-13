@@ -176,9 +176,20 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   // The mock's PR as a draft, until Ready for review opens it.
   if (pickle.tags.some((t) => t.name === '@draft-pr')) process.env.TB_MOCK_PR_DRAFT = '1';
   else delete process.env.TB_MOCK_PR_DRAFT;
+  // The mock's PR among the thread's Highlights, as one it linked to is.
+  if (pickle.tags.some((t) => t.name === '@pr-row')) process.env.TB_MOCK_PR_ROW = '1';
+  else delete process.env.TB_MOCK_PR_ROW;
+  // The new-thread page can read spend before the Usage panel opens. Seed the
+  // demo OpenCode login before the app starts so that first read includes it.
+  if (pickle.tags.some((t) => t.name === '@opencode-spend')) process.env.TB_MOCK_OPENCODE_SPEND = '1';
+  else delete process.env.TB_MOCK_OPENCODE_SPEND;
   // The Recipes view: seeds the mock's sample recipes and demo runs.
   if (pickle.tags.some((t) => t.name === '@recipes')) process.env.TB_MOCK_RECIPES = '1';
   else delete process.env.TB_MOCK_RECIPES;
+  // The Live pages list: the livePagesList experiment on, with the mock's
+  // made-up pages. Off otherwise, as it is for anyone not trying it.
+  if (pickle.tags.some((t) => t.name === '@live-pages')) process.env.TB_MOCK_PAGES_LIST = '1';
+  else delete process.env.TB_MOCK_PAGES_LIST;
   // The projectTasks experiment, on in the mock unless @project-tasks-off (or
   // @coordinators without @projects.tasks, since coordinator specs test the
   // legacy coordinator task board that projectTasks replaces).

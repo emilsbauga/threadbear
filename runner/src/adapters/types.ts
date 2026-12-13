@@ -398,6 +398,9 @@ export const MODEL_LIST_TIMEOUT_MS = 25_000;
 // After a model list that couldn't be read, how long before it's tried
 // again (Runner.rescanAccounts).
 export const MODEL_LIST_RETRY_MS = 5 * 60_000;
+// How old a login's model list gets before it's read again: a lab adds a
+// model on its server (GPT-6.3 Astra) with no CLI update to set off a read.
+export const MODEL_LIST_REFRESH_MS = 60 * 60_000;
 
 type SkillChoice = { name: string; title?: string; description: string; path: string; scope: string };
 export type SkillList = { skills: SkillChoice[]; errors: string[] };

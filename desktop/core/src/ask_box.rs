@@ -185,6 +185,9 @@ pub struct Asking {
     /// The trimmed words `state` is for.
     text: String,
     state: State,
+    /// The words changed and the box's own matches for them aren't in yet:
+    /// the group still shows what it did, but nothing in it is for them.
+    held: bool,
 }
 
 impl Asking {
@@ -212,17 +215,27 @@ impl Asking {
         matches!(self.state, State::Pausing | State::Looking { .. })
     }
 
-    /// The words changed: the wait is over and the group goes, until the
-    /// box's own matches for the new words are in (`matched`).
+    /// The words changed: the wait is over, and an answer on its way is for
+    /// the words before. The group stays as it reads until the box's own
+    /// matches for the new words are in (`matched`), as the box's own rows
+    /// do: taken away meanwhile, it blinked on every letter of a sentence.
     pub fn typed(&mut self) {
         self.text.clear();
-        self.state = State::Quiet;
+        self.held = true;
+    }
+
+    /// Whether the group is still the words' before (`typed`), and
+    /// `matched` has to say what these need before a key is acted on.
+    pub fn held(&self) -> bool {
+        self.held
     }
 
     /// The runner has it off (`Answer::Off`, or it doesn't know the method).
     pub fn turn_off(&mut self) {
         self.off = true;
-        self.typed();
+        self.text.clear();
+        self.state = State::Quiet;
+        self.held = false;
     }
 
     /// The box's own matches for `text` are in. Asked or answered already
@@ -233,7 +246,9 @@ impl Asking {
         if self.off {
             return Start::Nothing;
         }
-        let same = text == self.text;
+        // Held, the state is the words' before, whatever these are.
+        let same = !self.held && text == self.text;
+        self.held = false;
         if same && !matches!(self.state, State::Quiet | State::Offer) {
             return Start::Nothing;
         }
@@ -253,7 +268,7 @@ impl Asking {
     /// The pause after `text` is over: true when it's still what's wanted,
     /// and the question goes now.
     pub fn paused(&mut self, text: &str) -> bool {
-        if self.state != State::Pausing || text.trim() != self.text {
+        if self.held || self.state != State::Pausing || text.trim() != self.text {
             return false;
         }
         self.state = State::Looking { armed: false };
@@ -265,6 +280,8 @@ impl Asking {
     pub fn tab(&mut self) -> Option<Start> {
         match self.state {
             State::Quiet => None,
+            // The row is the words' before: nothing to ask with yet.
+            _ if self.held => Some(Start::Nothing),
             State::Offer | State::Pausing => {
                 self.state = State::Looking { armed: false };
                 Some(Start::Ask)
@@ -282,6 +299,7 @@ impl Asking {
             return None;
         }
         Some(match self.state {
+            _ if self.held => Start::Nothing,
             State::Offer => {
                 self.state = State::Looking { armed: false };
                 Start::Ask
@@ -309,7 +327,7 @@ impl Asking {
         let State::Looking { armed } = self.state else {
             return Arrived::Stale;
         };
-        if text.trim() != self.text {
+        if self.held || text.trim() != self.text {
             return Arrived::Stale;
         }
         match answer {
@@ -372,12 +390,15 @@ fn ask_row(title: &str, detail: &str) -> Item {
         named: 0,
         brief: None,
         maybe: false,
+        byline: None,
     }
 }
 
 /// A hit as the box lists it: the thread's own entry (its title, and on the
 /// right what a thread always has there) with the librarian's line under
-/// it. None for a thread the app doesn't have, which is left out.
+/// it. One something else started keeps that symbol (`Item::byline`), as
+/// the heading says whose rows these are. None for a thread the app doesn't
+/// have, which is left out.
 fn found_item(hit: &Hit, catalog: &Catalog) -> Option<Item> {
     let item = catalog.find(&thread_key(&hit.thread_id))?;
     Some(Item {
@@ -818,9 +839,8 @@ mod tests {
         let mut a = Asking::new(true);
         a.matched(SENTENCE, &[]);
         a.paused(SENTENCE);
-        // Typing clears the group at once.
+        // Typing drops the question, though its row stays up meanwhile.
         a.typed();
-        assert_eq!(a.group(&c), None);
         let sure = || Ok(Answer::Hits(vec![hit("up", true, None)]));
         assert_eq!(a.answered(SENTENCE, sure(), &c), Arrived::Stale);
         // The rules run again for the new words.
@@ -851,6 +871,78 @@ mod tests {
         // And once answered, the same words matched again keep the answer.
         assert_eq!(a.matched(&longer, &[]), Start::Nothing);
         assert!(matches!(a.state(), State::Found(_)));
+    }
+
+    /// Mike's recording: every letter of a sentence took the Looking row
+    /// away for a frame, and the box said "Nothing by that name" under it.
+    #[test]
+    fn typing_keeps_the_group_until_the_new_words_are_matched() {
+        let c = catalog();
+        let mut a = Asking::new(true);
+        a.matched(SENTENCE, &[]);
+        let looking = a.group(&c);
+        assert_eq!(looking.as_ref().unwrap().items[0].title, LOOKING);
+        // A letter: the row is still there, and still reads Looking.
+        a.typed();
+        assert!(a.held());
+        assert_eq!(a.group(&c), looking);
+        assert!(a.looking());
+        // It isn't for these words, though: the pause before is over, and
+        // Tab and Return on it wait for the matches.
+        assert!(!a.paused(SENTENCE));
+        assert_eq!(a.tab(), Some(Start::Nothing));
+        assert_eq!(
+            a.enter(a.group(&c).unwrap().items.first()),
+            Some(Start::Nothing)
+        );
+        assert_eq!(a.state(), &State::Pausing);
+        // The matches for the new words start the pause again.
+        let longer = format!("{SENTENCE} please");
+        assert_eq!(a.matched(&longer, &[]), Start::Pause);
+        assert!(!a.held());
+        assert_eq!(a.group(&c), looking);
+
+        // An answer stays up the same way, until the new words say
+        // what they need: here a name, so it goes.
+        a.paused(&longer);
+        a.answered(&longer, Ok(Answer::Hits(vec![hit("up", true, None)])), &c);
+        let found = a.group(&c);
+        a.typed();
+        assert_eq!(a.group(&c), found);
+        assert_eq!(a.matched("usage", &c.groups("usage", &[])), Start::Nothing);
+        assert_eq!(a.group(&c), None);
+
+        // A letter typed and taken out again leaves the same words: the
+        // question was dropped with the letter, so it's asked again.
+        let mut a = Asking::new(true);
+        a.matched(SENTENCE, &[]);
+        a.paused(SENTENCE);
+        a.typed();
+        a.typed();
+        assert_eq!(a.matched(SENTENCE, &[]), Start::Pause);
+        assert_eq!(a.state(), &State::Pausing);
+    }
+
+    #[test]
+    fn a_found_thread_something_else_started_keeps_that_mark() {
+        let mine = thread("up", "Upload SF office takes to Bruce", 3);
+        let mut daily = thread("liz", "Databased: new footage from Liz", 60);
+        daily.started_by = Some(json!({ "kind": "schedule", "label": "Schedule" }));
+        let c = Catalog::new([&mine, &daily], &[], pages(), &[], &Utc::now());
+        let mut a = Asking::new(true);
+        a.matched(SENTENCE, &[]);
+        a.paused(SENTENCE);
+        let hits = vec![hit("up", true, None), hit("liz", false, None)];
+        a.answered(SENTENCE, Ok(Answer::Hits(hits)), &c);
+        let group = a.group(&c).unwrap();
+        // His own keeps the librarian's sparkle; the schedule's has its clock.
+        assert_eq!(group.items[0].byline, None);
+        assert_eq!(group.items[0].symbol, "sparkle");
+        let by = group.items[1].byline.as_ref().unwrap();
+        assert_eq!(
+            (by.symbol.as_str(), by.tip.as_str()),
+            ("clock", "Started by Schedule")
+        );
     }
 
     #[test]

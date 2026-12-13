@@ -11,7 +11,7 @@
 // tests can pin one.
 use crate::inbox::parse_ms;
 use crate::logins::{provider_title, Account, Pool};
-use crate::new_thread::{clock, day_name, login_name, percent, pool_providers};
+use crate::new_thread::{clock, day_name, login_name, percent, pool_providers, reset_day_words};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Timelike, Weekday};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -952,8 +952,11 @@ pub struct Verdict {
     pub tone: Tone,
 }
 
-/// `LimitPace.verdict`: used up, runs out early, will go unused, on track, or
-/// when it resets.
+/// `LimitPace.verdict`: used up, runs out early, unused, on track, or when it
+/// resets. Option B of Mike's 11 Dec 2026 review: crisp one-liners for
+/// forecasts ("Runs out 5 days early", "About 99% unused, resets Wed", "On
+/// track, lasts till Sat"); exact clocks stay on "Used up, back …" and on
+/// hover.
 pub fn verdict<Tz: TimeZone>(
     window: &Window,
     pace: Option<&Pace>,
@@ -973,13 +976,15 @@ pub fn verdict<Tz: TimeZone>(
     // Old numbers can't say how fast it's going now.
     if let (Some(pace), false) = (pace, stale) {
         if let Some(runs_out) = pace.runs_out_at {
-            let mut text = format!("Runs out {}", reset_words(runs_out, now, zone));
-            if let Some(resets_at) = window.resets_at {
-                text.push_str(&format!(
-                    ", {} before it resets",
-                    gap((resets_at - runs_out) as f64 / 1000.)
-                ));
-            }
+            let text = match window.resets_at {
+                Some(resets_at) => {
+                    format!(
+                        "Runs out {} early",
+                        gap((resets_at - runs_out) as f64 / 1000.)
+                    )
+                }
+                None => format!("Runs out {}", reset_day_words(runs_out, now, zone)),
+            };
             return Some(Verdict {
                 text,
                 tone: Tone::Short,
@@ -987,17 +992,20 @@ pub fn verdict<Tz: TimeZone>(
         }
         // Only the week: a 5-hour window nearly always has room left over,
         // so saying so would be on every row and mean nothing.
-        if let (true, Some(left), Some(reset)) =
-            (window.kind == "weekly", pace.left_at_reset, &reset)
-        {
+        if let (true, Some(left), Some(resets_at)) = (
+            window.kind == "weekly",
+            pace.left_at_reset,
+            window.resets_at,
+        ) {
+            let day = reset_day_words(resets_at, now, zone);
             if left >= SPARE_WORTH_SAYING {
                 return Some(Verdict {
-                    text: format!("About {} will go unused, resets {reset}", percent(left)),
+                    text: format!("About {} unused, resets {day}", percent(left)),
                     tone: Tone::Spare,
                 });
             }
             return Some(Verdict {
-                text: format!("On track, lasts till {reset}"),
+                text: format!("On track, lasts till {day}"),
                 tone: Tone::Fine,
             });
         }
@@ -2289,6 +2297,9 @@ pub struct LoginRow {
     /// The one line under its name: "Used up, back 8 am" in red rather than
     /// "Limit reached" over it (Mike, 17 Nov), else the week's verdict.
     pub headline: Option<Verdict>,
+    /// The tooltip for `headline`: the exact pace and clock times from the
+    /// meter that produced it.
+    pub headline_tip: Option<String>,
     /// The 5-hour window, as a chip at the card's foot.
     pub five_hour: Option<Chip>,
     /// No reading: why, in place of "Nothing known yet".
@@ -2763,24 +2774,31 @@ pub fn unknown_reason(provider: &str, provider_name: &str) -> Unknown {
     Unknown { text, tip }
 }
 
-/// The card's one line: signed out or ended first, then the most pressing
-/// main window's verdict (used up, runs out early), then a block with no
-/// reset to name, then the week's verdict (or the only window's).
-fn headline(status: Option<LoginStatus>, meters: &[Meter]) -> Option<Verdict> {
+/// The card's one line and the meter tooltip behind it: signed out or ended
+/// first, then the most pressing main window's verdict (used up, runs out
+/// early), then a block with no reset to name, then the week's verdict (or the
+/// only window's).
+fn headline(status: Option<LoginStatus>, meters: &[Meter]) -> (Option<Verdict>, Option<String>) {
     match status {
         Some(LoginStatus::PlanEnded) => {
-            return Some(Verdict {
-                text: LoginStatus::PlanEnded.words().to_owned(),
-                tone: Tone::Fine,
-            })
+            return (
+                Some(Verdict {
+                    text: LoginStatus::PlanEnded.words().to_owned(),
+                    tone: Tone::Fine,
+                }),
+                None,
+            );
         }
         Some(LoginStatus::SignedOut) => {
-            return Some(Verdict {
-                text: LoginStatus::SignedOut.words().to_owned(),
-                tone: Tone::Out,
-            })
+            return (
+                Some(Verdict {
+                    text: LoginStatus::SignedOut.words().to_owned(),
+                    tone: Tone::Out,
+                }),
+                None,
+            );
         }
-        Some(LoginStatus::NothingKnown) => return None,
+        Some(LoginStatus::NothingKnown) => return (None, None),
         _ => {}
     }
     let main: Vec<&Meter> = meters
@@ -2788,24 +2806,26 @@ fn headline(status: Option<LoginStatus>, meters: &[Meter]) -> Option<Verdict> {
         .filter(|m| m.kind == "five_hour" || m.kind == "weekly")
         .collect();
     for tone in [Tone::Out, Tone::Short] {
-        if let Some(v) = main
+        if let Some(m) = main
             .iter()
-            .filter_map(|m| m.verdict.as_ref())
-            .find(|v| v.tone == tone)
+            .find(|m| m.verdict.as_ref().is_some_and(|v| v.tone == tone))
         {
-            return Some(v.clone());
+            return (m.verdict.clone(), Some(m.tip.clone()));
         }
     }
     if status == Some(LoginStatus::LimitReached) {
-        return Some(Verdict {
-            text: LoginStatus::LimitReached.words().to_owned(),
-            tone: Tone::Out,
-        });
+        return (
+            Some(Verdict {
+                text: LoginStatus::LimitReached.words().to_owned(),
+                tone: Tone::Out,
+            }),
+            None,
+        );
     }
-    main.iter()
-        .find(|m| m.kind == "weekly")
-        .or(main.first())
-        .and_then(|m| m.verdict.clone())
+    match main.iter().find(|m| m.kind == "weekly").or(main.first()) {
+        Some(m) => (m.verdict.clone(), m.verdict.as_ref().map(|_| m.tip.clone())),
+        None => (None, None),
+    }
 }
 
 fn ring(meters: &[Meter]) -> Option<f64> {
@@ -2877,7 +2897,7 @@ pub const SIGN_IN_WARN_MS: i64 = 3 * DAY;
 pub const YEAR_MS: i64 = 365 * DAY;
 
 /// "Year-long token until 17 Nov 2027" for a login on one, None otherwise:
-/// its Usage row and, for another runner's, the Runners panel.
+/// its Usage row and, for another runner's, Settings > Runners.
 pub fn year_token_words<Tz: TimeZone>(account: &Account, zone: &Tz) -> Option<String> {
     account
         .year_token
@@ -3130,6 +3150,7 @@ fn login_row<Tz: TimeZone>(
         Some(q) => q.name.clone(),
         None => account.name(),
     };
+    let (headline, headline_tip) = headline(status, &meters);
     let row = LoginRow {
         id: account.id.clone(),
         part: quota.map(|q| q.name.clone()),
@@ -3159,7 +3180,8 @@ fn login_row<Tz: TimeZone>(
         year_token: year_token_words(account, zone),
         provider: account.provider.clone(),
         ring: ring(&meters),
-        headline: headline(status, &meters),
+        headline,
+        headline_tip,
         five_hour: five_hour_chip(&meters),
         unknown: (status == Some(LoginStatus::NothingKnown) && spend.is_none())
             .then(|| unknown_reason(&account.provider, provider_name)),
@@ -4319,8 +4341,19 @@ mod tests {
         let v = verdict(&w, Pace::of(&w, &[], now).as_ref(), false, now, &zone()).unwrap();
         assert_eq!(
             (v.tone, v.text.as_str()),
-            (Tone::Short, "Runs out Sat 12 am, 2 days before it resets")
+            (Tone::Short, "Runs out 2 days early")
         );
+
+        // Without a reset timestamp, fall back to the run-out day without minutes.
+        let no_reset = window("weekly", "Weekly", 30., None);
+        let pace = Pace {
+            rate: 20.,
+            runs_out_at: Some(now + 36 * HOUR),
+            left_at_reset: None,
+            weekends: None,
+        };
+        let v = verdict(&no_reset, Some(&pace), false, now, &zone()).unwrap();
+        assert_eq!((v.tone, v.text.as_str()), (Tone::Short, "Runs out Sat"));
     }
 
     #[test]
@@ -4330,7 +4363,7 @@ mod tests {
         let v = verdict(&w, Pace::of(&w, &[], now).as_ref(), false, now, &zone()).unwrap();
         assert_eq!(
             (v.tone, v.text.as_str()),
-            (Tone::Spare, "About 30% will go unused, resets Tue 12 pm")
+            (Tone::Spare, "About 30% unused, resets Tue")
         );
     }
 
@@ -4342,7 +4375,7 @@ mod tests {
         let v = verdict(&w, Pace::of(&w, &[], now).as_ref(), false, now, &zone()).unwrap();
         assert_eq!(
             (v.tone, v.text.as_str()),
-            (Tone::Fine, "On track, lasts till Sat 12 pm")
+            (Tone::Fine, "On track, lasts till Sat")
         );
     }
 
@@ -5082,7 +5115,7 @@ mod tests {
             now,
         );
         row.headline = Some(Verdict {
-            text: "About 46% will go unused, resets Mon 11:07 am".into(),
+            text: "About 46% unused, resets Mon".into(),
             tone: Tone::Spare,
         });
         assert!(can_find_work(&row));
@@ -5113,7 +5146,7 @@ mod tests {
         );
         assert!(fine.unknown.is_none());
         // At its limit on the 5-hour: one red line saying when it's back, not
-        // "Limit reached" over "Used up".
+        // "Limit reached" over "Used up", with the 5-hour window's tooltip.
         let out = row_for(login("c2", "claude", Some(0.), 50., true, Some(back)), now);
         assert_eq!(
             out.headline,
@@ -5122,6 +5155,15 @@ mod tests {
                 tone: Tone::Out
             })
         );
+        assert_eq!(
+            out.headline_tip.as_deref(),
+            Some(out.meters[0].tip.as_str()),
+            "headline tip comes from the 5-hour meter that produced the verdict"
+        );
+        assert!(out
+            .headline_tip
+            .as_deref()
+            .is_some_and(|t| t.starts_with("0% left, resets 3:40 pm")));
         assert_eq!(out.ring, Some(50.), "the ring stays the week's");
         assert_eq!(out.five_hour.as_ref().map(|c| c.tone), Some(Tone::Out));
         // Blocked with nothing saying when it's back.
@@ -5133,6 +5175,7 @@ mod tests {
                 tone: Tone::Out
             })
         );
+        assert_eq!(blocked.headline_tip, None);
         // A week used up rings red at 0.
         let mut week_out = login("c4", "codex", None, 0., true, None);
         week_out.usage = Some(
@@ -5454,7 +5497,7 @@ mod tests {
         let meter = Meter::new(&w, &last_week, None, false, now, &z);
         assert_eq!(
             meter.verdict.as_ref().map(|v| v.text.as_str()),
-            Some("Runs out Sun 12 pm, 1 day before it resets")
+            Some("Runs out 1 day early")
         );
         assert_eq!(
             meter.tip,

@@ -25,3 +25,16 @@ Feature: Looking at a picture in the transcript
     Then the viewer shows picture 1 of 2 "progress-after.png"
     When I press Escape in the viewer
     Then the viewer is closed
+
+  # The viewer was drawn by the side pane, so it only came up with a thread
+  # open: a thumbnail clicked in a new thread's box opened it out of sight
+  # (Mike, 11 Dec). The click's answer alone didn't show that.
+  @composer.chiphover
+  Scenario: A picture in a new thread's box opens where it can be seen
+    When I start a new thread
+    And I paste the picture into the composer
+    And the composer holds 1 picture
+    Then clicking the thumbnail of picture 1 opens picture 1 of 1
+    And the picture viewer is on screen
+    When I press Escape in the viewer
+    Then the viewer is closed

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { call, load, memoryBackend } from '../helpers/convex-memory.ts';
 import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
 import { nullLogger } from '../../src/log.ts';
-import { ARTIFACT_ACCESS_REQUESTS_API_VERSION, BACKEND_API_VERSION, ConvexSync } from '../../src/sync.ts';
+import { ARTIFACT_ACCESS_REQUESTS_API_VERSION, ARTIFACT_LIST_API_VERSION, BACKEND_API_VERSION, ConvexSync } from '../../src/sync.ts';
 import type { Notification } from '../../src/runner.ts';
 import { MAX_ARTIFACT_BYTES, slugFromUrl } from '../../../convex/artifactPage.ts';
 
@@ -406,4 +406,79 @@ test('ConvexSync watches artifact access requests on owner key >= API 129 and pu
   );
 
   await cs.stop();
+});
+
+test('artifactsList gives the owner every page for the Live pages list, and never the page itself', async () => {
+  const b = await setup();
+  const mine = await call(b.ctx, sync.manageArtifact, {
+    key: OWNER,
+    source: SOURCE,
+    change: { action: 'sync', title: 'Phone sizes', storageId: b.file('html-v1', 2048), digest: DIGEST_A },
+  });
+  // A row from before visibility and sources: inline HTML, public, made by the CLI.
+  await b.ctx.db.insert('artifacts', { slug: 'c'.repeat(32), title: 'Old report', html: '<p>old</p>' });
+  const rows = await call(b.ctx, sync.artifactsList, { key: OWNER });
+  assert.equal(rows.length, 2);
+  const row = rows.find((r: { title: string }) => r.title === 'Phone sizes');
+  assert.equal(row.url, mine.url);
+  assert.equal(row.visibility, 'private');
+  assert.equal(row.hasTables, false);
+  assert.equal(row.source, SOURCE);
+  assert.equal(row.bytes, 2048);
+  assert.equal(typeof row.updatedAt, 'number');
+  assert.deepEqual(
+    rows.find((r: { title: string }) => r.title === 'Old report'),
+    { url: `https://site.example/a/${'c'.repeat(32)}`, title: 'Old report', visibility: 'public', hasTables: false },
+  );
+  assert.ok(!JSON.stringify(rows).includes('<p>old</p>'));
+  await assert.rejects(call(b.ctx, sync.artifactsList, { key: 'someone-else' }));
+});
+
+test('ConvexSync lists hosted pages only from an owner backend of API 137, with links at the site the user opens', async () => {
+  const make = (apiVersion: number, key = OWNER) => {
+    const h = makeHarness();
+    const asked: string[] = [];
+    const cs = new ConvexSync({
+      config: { enabled: true, url: 'https://test.convex.cloud', runnerId: 'mac1', name: 'Mac' },
+      key,
+      version: '0.1.0',
+      startedAt: '2026-12-11T00:00:00Z',
+      home: tmpDir('artifact-list-sync'),
+      runner: {
+        onNotification: (fn) => h.runner.onNotification(fn),
+        list: (inc) => h.runner.list(inc),
+        get: (id) => h.runner.get(id),
+        events: (id, o) => h.runner.events(id, o),
+      },
+      clock: h.clock,
+      log: nullLogger,
+      publish: () => {},
+      post: async (_kind, fn) => {
+        asked.push(fn);
+        if (fn === 'sync:heartbeat') return { apiVersion };
+        if (fn === 'sync:artifactsList') return [{ url: `https://test.convex.site/a/${'a'.repeat(32)}`, title: 'RSVP', visibility: 'public', hasTables: true, source: SOURCE }];
+        return null;
+      },
+    });
+    return { cs, asked };
+  };
+  const now = make(BACKEND_API_VERSION);
+  // Before the backend has answered there is nothing to go by.
+  assert.equal(await now.cs.artifactsList(), undefined);
+  now.cs.start();
+  await tick();
+  await tick();
+  const rows = await now.cs.artifactsList();
+  assert.equal(rows?.length, 1);
+  assert.equal(rows?.[0].source, SOURCE);
+  assert.match(rows?.[0].url ?? '', /\/a\/a{32}$/);
+  now.cs.stop();
+
+  const old = make(ARTIFACT_LIST_API_VERSION - 1);
+  old.cs.start();
+  await tick();
+  await tick();
+  assert.equal(await old.cs.artifactsList(), undefined);
+  assert.ok(!old.asked.includes('sync:artifactsList'));
+  old.cs.stop();
 });

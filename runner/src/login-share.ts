@@ -3,7 +3,7 @@
 // logins someone signed in to on that machine, and on 26 Nov 2026 Bruce
 // stalled on its one login while the M5 had others with room. A year-long
 // token (year-token.ts) works on any machine, so the main Mac can hand its
-// tokens to a runner Mike switches on in the Runners panel.
+// tokens to a runner Mike switches on in Settings > Runners.
 //
 // Convex carries them, but only ever sealed: the receiving runner answers a
 // `logins.sealKey` call with the public half of its secrets key (secrets.ts),
@@ -556,7 +556,7 @@ export type SharerDeps = {
 };
 
 /**
- * The Runners panel's switches and their sends. One send per runner at a
+ * Settings > Runners' switches and their sends. One send per runner at a
  * time; asked for meanwhile, one more goes after it.
  */
 export class LoginSharer {

@@ -33,9 +33,9 @@ Feature: The keys, shown while ⌘ is held
 
   @nav.hints
   Scenario: A key changed in shortcuts.json shows as it's changed
-    When shortcuts.json gives "newThread" the key "cmd+t"
+    When shortcuts.json gives "newThread" the key "cmd+u"
     And I hold ⌘
-    Then the keys show beside the buttons: "New thread ⌘T"
+    Then the keys show beside the buttons: "New thread ⌘U"
 
   # The Swift app's scripted keys go straight to the menu bar
   # (`performKeyEquivalent`), past the event watch that puts the keys away,

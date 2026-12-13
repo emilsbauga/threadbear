@@ -1425,6 +1425,21 @@ test('/review with a folder move still to send is a turn, which carries the move
   await h.session.end();
 });
 
+// Daybreak 249: reading the runner's MCP servers is also what unlinks the
+// skills of an agent plugin changed since it was trusted, so it comes before
+// the app-server (which reads ~/.codex/skills) starts.
+test("the runner's MCP servers are read before the app-server starts", async () => {
+  const f = await fake();
+  const before = f.all.length;
+  const startedWhenRead: number[] = [];
+  const h = await open({ deps: { mcpServers: () => (startedWhenRead.push(f.all.length - before), {}) } });
+  assert.equal(startedWhenRead[0], 0, 'no app-server had started when they were first read');
+  await started(h);
+  // And again for the thread's config, once it has (a plugin turned off meanwhile isn't passed).
+  assert.deepEqual(startedWhenRead.slice(1), [1]);
+  await h.session.end();
+});
+
 // A Codex coordinator stays read-only: plugins and apps off for its process,
 // config.toml's servers off for its thread, Agent Archive kept, and it
 // refuses to start while any other server still offers tools.

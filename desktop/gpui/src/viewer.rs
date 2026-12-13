@@ -10,6 +10,7 @@
 use crate::a11y::A11yRole as _;
 use crate::highlights::{icon, SidePane};
 use crate::style;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -521,7 +522,9 @@ pub(crate) fn overlay<T: HostsViewer>(
     };
     let overlay = div()
         .id("picture-viewer")
+        .test_support()
         .a11y_role(Role::GenericContainer)
+        .aria_label("Picture viewer")
         .track_focus(&focus)
         .w(bounds.width)
         .h(bounds.height)

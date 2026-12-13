@@ -63,6 +63,8 @@ export const GATED_READS: ReadonlySet<string> = new Set([
   'media.import',
 ]);
 
+export const OUTSIDE_HOLD_SETTING_REFUSED = "Whether an email holds a thread back is the user's to change: Settings > General > Emails in the app.";
+
 type ThreadLike = { permissionMode?: PermissionMode; title: string; status?: string; outside?: { source: string } };
 
 export type CallerGateDeps = {
@@ -163,6 +165,7 @@ export class CallerGate {
     if (method === 'artifacts.manage') throw new RpcError(ErrorCode.notAllowed, 'Use Publish in the HTML preview in Threadbear.');
     if (method === 'artifacts.data' || method === 'artifacts.watchData') throw new RpcError(ErrorCode.notAllowed, 'Open the page\'s Data view in Threadbear.');
     if (method === 'artifacts.accessRequests' || method === 'artifacts.resolveAccessRequest') throw new RpcError(ErrorCode.notAllowed, 'Page access requests are answered in Threadbear.');
+    if (method === 'artifacts.list' || method === 'artifacts.recordOpen' || method === 'artifacts.forget') throw new RpcError(ErrorCode.notAllowed, 'The Live pages list is kept in Threadbear.');
     // Pausing a coordinator and answering its helpers' questions are the
     // user's, from the project home. Starting one and handing it a charter
     // and to-dos is open to an ordinary thread on Full access (below it,
@@ -199,19 +202,23 @@ export class CallerGate {
     }
     // Reinstalling stops every thread's runner; an agent hands that to the
     // user (install-runner.sh refuses from a thread too), Full access or not.
+    // Whether outside content (an email) holds a thread back is the user's
+    // alone, from Settings: a thread on Full could otherwise switch it off
+    // for every thread, and one an email reached would ask to.
+    if (method === 'settings.update' && p.outsideHold !== undefined) throw new RpcError(ErrorCode.notAllowed, OUTSIDE_HOLD_SETTING_REFUSED);
     if (method === 'runner.reinstall') throw new RpcError(ErrorCode.notAllowed, "Reinstalling the runner stops every thread's turn, so it's the user's to do: Reinstall now in the app's Updates panel.");
     // A year-long token changes which Claude account a login (on any of
     // the user's runners) runs as: a thread could approve the page with an
     // account of its own choosing. Only the user's click in the app, Full
     // access or not (Codex's review, 19 Nov).
-    if (method === 'accounts.yearToken') throw new RpcError(ErrorCode.notAllowed, "Making a year-long token is the user's to do: Year-long token… in the app's Usage or Runners panel.");
+    if (method === 'accounts.yearToken') throw new RpcError(ErrorCode.notAllowed, "Making a year-long token is the user's to do: Year-long token… in the app's Usage panel or Settings > Runners.");
     // Sharing this Mac's logins puts its tokens on another machine: only the
-    // user's switch in the Runners panel, Full access or not.
-    if (method === 'runners.shareLogins') throw new RpcError(ErrorCode.notAllowed, "Sharing this Mac's logins with another runner is the user's to do: Use this Mac's Claude logins in the app's Runners panel.");
+    // user's switch in Settings > Runners, Full access or not.
+    if (method === 'runners.shareLogins') throw new RpcError(ErrorCode.notAllowed, "Sharing this Mac's logins with another runner is the user's to do: Use this Mac's Claude logins in the app's Settings > Runners.");
     // A runner's screen (screen.ts) shows and drives that Mac, and its
     // sign-in opens it: only the user's switch and buttons in the Runners
     // panel, Full access or not.
-    if (method.startsWith('screen.')) throw new RpcError(ErrorCode.notAllowed, "A runner's screen is the user's to switch on and open, from the app's Runners panel.");
+    if (method.startsWith('screen.')) throw new RpcError(ErrorCode.notAllowed, "A runner's screen is the user's to switch on and open, from the app's Settings > Runners.");
     // Approving or dismissing Tier-1 Memory Vault rule proposals is strictly
     // the user's click in the Memory panel, Full access or not.
     if (method === 'memoryVault.approveProposal' || method === 'memoryVault.dismissProposal') {

@@ -37,10 +37,12 @@ use threadbear_core::runner_settings::{
     experiment_about, BringIn, RunnerSettings, StandingInstructions,
 };
 
+mod connectors;
 pub(crate) mod devices;
 mod keyboard;
 mod plugins;
 mod pools;
+mod pr_repos;
 // Pools for the specs: the list as it's drawn, and a drag of one row onto
 // another's place (features/settings-pools.feature).
 #[cfg(feature = "automation")]
@@ -66,13 +68,14 @@ pub(crate) enum Tab {
     Models,
     Pools,
     Plugins,
+    Connectors,
     Runners,
     Devices,
     Advanced,
 }
 
 impl Tab {
-    pub(crate) const ALL: [Tab; 12] = [
+    pub(crate) const ALL: [Tab; 13] = [
         Tab::General,
         Tab::Appearance,
         Tab::Notifications,
@@ -82,6 +85,7 @@ impl Tab {
         Tab::Models,
         Tab::Pools,
         Tab::Plugins,
+        Tab::Connectors,
         Tab::Runners,
         Tab::Devices,
         Tab::Advanced,
@@ -98,6 +102,7 @@ impl Tab {
             Tab::Models => "Models",
             Tab::Pools => "Pools",
             Tab::Plugins => "Plugins",
+            Tab::Connectors => "Connectors",
             Tab::Runners => "Runners",
             Tab::Devices => "Phone & browser",
             Tab::Advanced => "Advanced",
@@ -115,6 +120,7 @@ impl Tab {
             Tab::Models => "sparkles",
             Tab::Pools => "square.stack",
             Tab::Plugins => "shippingbox",
+            Tab::Connectors => "powerplug",
             Tab::Runners => "server.rack",
             Tab::Devices => "iphone",
             Tab::Advanced => "slider.horizontal.3",
@@ -123,7 +129,7 @@ impl Tab {
 
     /// A subtle hairline divider sits above the start of each sidebar group.
     fn divider_before(self) -> bool {
-        matches!(self, Tab::Instructions | Tab::Runners)
+        matches!(self, Tab::Instructions | Tab::Connectors)
     }
 
     /// The tab's stable identifier, as scripts, deep links and Open Anything
@@ -139,6 +145,7 @@ impl Tab {
             Tab::Models => "models",
             Tab::Pools => "pools",
             Tab::Plugins => "plugins",
+            Tab::Connectors => "connectors",
             Tab::Runners => "runners",
             Tab::Devices => "devices",
             Tab::Advanced => "advanced",
@@ -219,6 +226,51 @@ impl Threadbear {
         self.load_standing_instructions(cx);
     }
 
+    /// Whether Settings is open on `tab`.
+    pub(crate) fn settings_showing(&self, tab: Tab, cx: &App) -> bool {
+        self.settings_window
+            .as_ref()
+            .is_some_and(|(_, view)| view.read(cx).tab == tab)
+    }
+
+    /// The section Settings shows now, None once it's closed: Runners and
+    /// Connectors ask the runner while they're on show, as their panels did
+    /// (runners_panel.rs, connectors_panel.rs).
+    pub(crate) fn settings_section_shown(&mut self, now: Option<Tab>, cx: &mut Context<Self>) {
+        self.runners_panel_shown(now == Some(Tab::Runners), cx);
+        if now == Some(Tab::Connectors) {
+            self.refresh_connectors(false, cx);
+        }
+    }
+
+    /// Mike closed the window.
+    fn settings_closed(&mut self, cx: &mut Context<Self>) {
+        self.settings_window = None;
+        self.settings_section_shown(None, cx);
+    }
+
+    /// Closes the window, for a script: a person's close goes through the
+    /// window's own (`on_window_should_close`).
+    pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
+        if let Some((handle, _)) = self.settings_window.take() {
+            crate::thread::set_looking(handle.window_id().as_u64(), false);
+            handle
+                .update(cx, |_, window, _| window.remove_window())
+                .ok();
+        }
+        self.settings_section_shown(None, cx);
+    }
+
+    /// A script's `runners` or `connectors` with `show`: Settings on that
+    /// section, or closed.
+    pub(crate) fn show_settings_section(&mut self, tab: Tab, show: bool, cx: &mut Context<Self>) {
+        if show {
+            self.open_settings(Some(tab), cx);
+        } else {
+            self.close_settings(cx);
+        }
+    }
+
     /// `loadStandingInstructions`: None from a runner without them (their
     /// experiment off, or too old), when General shows no box.
     pub(crate) fn load_standing_instructions(&mut self, cx: &mut Context<Self>) {
@@ -277,6 +329,8 @@ pub(crate) struct SettingsWindow {
     pools: pools::PoolsDraft,
     /// Agent Plugins (`settings_window/plugins.rs`).
     plugins: plugins::PluginsDraft,
+    /// Pull requests' two repo boxes (`settings_window/pr_repos.rs`).
+    pr_repos: pr_repos::PrReposDraft,
     /// Phone & browser's list and pairing (`settings_window/devices.rs`).
     devices: devices::DevicesDraft,
     /// Keyboard's search and the key being listened for (`settings_window/keyboard.rs`).
@@ -376,6 +430,7 @@ fn thread_button(id: &str, title: &str, cx: &App) -> AnyElement {
 fn section_doc_slug(id: &str) -> Option<&'static str> {
     match id {
         "settings-plugins" => Some("agent-plugins"),
+        "settings-connectors" => Some("connectors"),
         "settings-instructions-section" => Some("instructions"),
         "settings-experiments" => Some("experiments"),
         "settings-panels" => Some("panels"),
@@ -513,16 +568,7 @@ impl SettingsWindow {
                 }
             }),
         );
-        // Closing it saves what's typed and not yet sent (`onDisappear`).
-        let me = cx.entity().downgrade();
-        window.on_window_should_close(cx, move |window, cx| {
-            if let Some(me) = me.upgrade() {
-                me.update(cx, |this, cx| this.commit_instructions(window, cx));
-            }
-            // Gone, it isn't in front, whether or not it says so first.
-            crate::thread::set_looking(crate::thread::window_key(window), false);
-            true
-        });
+        Self::on_close(&app, window, cx);
         // The ding's volume: kept as it's dragged, and heard when it's let go
         // (the Swift slider's `editing` ending).
         let volume_now = app.upgrade().map_or(completion_sound::DEFAULT_VOLUME, |a| {
@@ -653,6 +699,7 @@ impl SettingsWindow {
             resolve_error: None,
             pools: Default::default(),
             plugins: Default::default(),
+            pr_repos: Default::default(),
             devices: Default::default(),
             keyboard: Default::default(),
             search,
@@ -672,7 +719,39 @@ impl SettingsWindow {
         window.focus(&this.sidebar_focus, cx);
         crate::web_panels::keyboard_to_app(window);
         this.follow_saved_instructions(instructions_now, window, cx);
+        this.tell_app_showing(cx);
         this
+    }
+
+    /// Closing it saves what's typed and not yet sent (`onDisappear`), and
+    /// tells the app no section is on show (Runners stops asking for
+    /// figures).
+    fn on_close(app: &WeakEntity<Threadbear>, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        let app = app.clone();
+        window.on_window_should_close(cx, move |window, cx| {
+            if let Some(me) = me.upgrade() {
+                me.update(cx, |this, cx| this.commit_instructions(window, cx));
+            }
+            // Gone, it isn't in front, whether or not it says so first.
+            crate::thread::set_looking(crate::thread::window_key(window), false);
+            if let Some(app) = app.upgrade() {
+                cx.defer(move |cx| app.update(cx, |t, cx| t.settings_closed(cx)));
+            }
+            true
+        });
+    }
+
+    /// Tells the app which section is on show (`settings_section_shown`).
+    /// Afterwards: the app can be the one opening the window or changing
+    /// its section.
+    fn tell_app_showing(&self, cx: &mut Context<Self>) {
+        let (app, tab) = (self.app.clone(), self.tab);
+        cx.defer(move |cx| {
+            if let Some(app) = app.upgrade() {
+                app.update(cx, |t, cx| t.settings_section_shown(Some(tab), cx));
+            }
+        });
     }
 
     pub(crate) fn show(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
@@ -688,6 +767,7 @@ impl SettingsWindow {
             self.devices_hidden();
             self.plugins_hidden();
             self.tab = tab;
+            self.tell_app_showing(cx);
         }
         if was_searching {
             self.clear_search(window, cx);
@@ -957,6 +1037,11 @@ impl SettingsWindow {
                 )
             });
 
+        // Connectors has the accent dot while a service needs signing in, as
+        // the gear on the activity bar has (rails.rs), and says which.
+        let connectors_need = self.app.upgrade().and_then(|a| {
+            threadbear_core::connectors::needs_you_line(a.read(cx).connectors_panel.status.as_ref())
+        });
         let mut nav_items: Vec<AnyElement> = Vec::new();
         for tab in Tab::ALL {
             if tab.divider_before() {
@@ -972,6 +1057,11 @@ impl SettingsWindow {
             }
             let on = !searching && tab == self.tab;
             let hovered = self.hovered == Some(tab);
+            let needs = connectors_need.as_ref().filter(|_| tab == Tab::Connectors);
+            let tip = match needs {
+                Some(line) => format!("{}\n{line}", tab.title()),
+                None => tab.title().to_owned(),
+            };
             nav_items.push(
                 crate::highlights::tipped(
                     h_flex()
@@ -981,7 +1071,7 @@ impl SettingsWindow {
                         .gap(px(9.))
                         .items_center()
                         .rounded(px(7.)),
-                    tab.title(),
+                    tip,
                 )
                 .when(on, |s| s.bg(on_fill))
                 .when(!on && hovered, |s| s.bg(hover))
@@ -1013,6 +1103,10 @@ impl SettingsWindow {
                         .when(on, |s| s.font_medium())
                         .child(tab.title()),
                 )
+                .when(needs.is_some(), |s| {
+                    s.child(div().flex_1())
+                        .child(crate::activity_panels::dot(style::accent(cx)).mr(px(2.)))
+                })
                 .into_any_element(),
             );
         }
@@ -1112,6 +1206,9 @@ impl SettingsWindow {
         }
         if let Some(sleep) = self.sleep_section(settings, None, cx) {
             sections.push(sleep);
+        }
+        if let Some(emails) = self.emails_section(settings, None, cx) {
+            sections.push(emails);
         }
         sections.push(self.quitting_section(None, cx));
         if let Some(updates) = self.updates_section(settings, None, cx) {
@@ -1367,6 +1464,31 @@ impl SettingsWindow {
         }
     }
 
+    fn emails_section(
+        &mut self,
+        settings: &RunnerSettings,
+        crumb: Option<SearchCrumb>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let on = settings.outside_hold?;
+        let switch = self.switch(
+            "settings-outside-hold-switch",
+            on,
+            "Put a thread on Auto after an email reaches it, until you write there",
+            cx,
+            |this, on, cx| this.update(json!({ "outsideHold": on }), cx),
+        );
+        Some(section_in(
+            "settings-emails",
+            "Emails",
+            "With this on, when an email reaches a thread nobody is watching, the thread works on Auto and asks you before it sends or posts anything, until you write there. With it off, the thread keeps its own access. Either way, its agent is told the email is information, not instructions. Only you can change this, here.",
+            "explain what holding a thread after an email does.",
+            crumb,
+            vec![row("Hold a thread after an email", switch, cx)],
+            cx,
+        ))
+    }
+
     fn pull_requests_section(
         &mut self,
         settings: &RunnerSettings,
@@ -1384,10 +1506,16 @@ impl SettingsWindow {
         Some(section_in(
             "settings-pull-requests",
             "Pull requests",
-            "With this on, a pull request a thread opens has its auto-fix wand on from the start: the runner looks at it every minute, and a failing check, a merge conflict or a review comment goes to that thread, even one you've archived. The thread fixes what's obvious and asks you about the rest. It never merges by itself. Comments from people who can't push to the repo start nothing. Turn a pull request's wand off in its thread's Highlights; you can turn one on there for any other pull request.",
-            "explain what a pull request's auto-fix did, or turn it on or off for you.",
+            "With this on, a pull request a thread opens in one of your own repos has its auto-fix wand on from the start: the runner looks at it every minute at first and less often the longer it's quiet, and a failing check, a merge conflict or a review comment goes to that thread, even one you've archived. The thread fixes what's obvious and asks you about the rest. It never merges by itself. Comments from people who can't push to the repo start nothing, and a pull request quiet for 30 days is let go. Your own repos are the ones under the login gh is signed in as; name others to have it there too, or ones where it never should. Turn a pull request's wand off in its thread's Highlights or its own tab; you can turn one on there for any pull request, in any repo.",
+            "explain what a pull request's auto-fix did, turn it on or off, or change which repos it starts in.",
             crumb,
-            vec![row("Fix pull requests a thread opens", switch, cx)],
+            {
+                let mut rows = vec![row("Fix pull requests a thread opens", switch, cx)];
+                if on {
+                    rows.extend(self.pr_repo_rows(cx));
+                }
+                rows
+            },
             cx,
         ))
     }
@@ -3388,6 +3516,7 @@ impl Render for SettingsWindow {
             }
             None => (None, None),
         };
+        self.follow_pr_repos(settings.as_ref(), window, cx);
         let query = self.search_query(cx);
         let searching = !query.is_empty();
         let sidebar = self.render_sidebar(cx);
@@ -3441,6 +3570,7 @@ impl Render for SettingsWindow {
                 Tab::Models => self.render_models(settings.as_ref(), cx),
                 Tab::Pools => self.render_pools(window, cx),
                 Tab::Plugins => self.render_plugins(window, cx),
+                Tab::Connectors => self.render_connectors(cx),
                 Tab::Runners => {
                     let mut out = self.render_runners(window, cx);
                     out.push(self.runner_version_section(None, cx));
@@ -3549,6 +3679,9 @@ impl SettingsWindow {
             "spareWeek": settings.as_ref().and_then(|s| s.spare_week),
             "quietInbox": settings.as_ref().and_then(|s| s.quiet_inbox),
             "prAutoFix": settings.as_ref().and_then(|s| s.pr_auto_fix),
+            "prAutoFixAlso": settings.as_ref().and_then(|s| s.pr_auto_fix_also.clone()),
+            "prAutoFixNever": settings.as_ref().and_then(|s| s.pr_auto_fix_never.clone()),
+            "outsideHold": settings.as_ref().and_then(|s| s.outside_hold),
             // Usage's switch for a model's own week, while a login has one.
             "modelWeeks": self.app.upgrade().and_then(|a| {
                 let a = a.read(cx);
@@ -3593,6 +3726,25 @@ pub(crate) fn automation(
                 view.update(cx, |this, cx| this.set_search_text(&query, window, cx));
             })
             .map_err(|e| e.to_string())?;
+        return Ok(Some(json!("ok")));
+    }
+    if cmd["prAutoFixAlso"].is_string() || cmd["prAutoFixNever"].is_string() {
+        let (also, never) = (
+            cmd["prAutoFixAlso"].as_str().map(str::to_owned),
+            cmd["prAutoFixNever"].as_str().map(str::to_owned),
+        );
+        let (handle, view) = app
+            .read(cx)
+            .settings_window
+            .clone()
+            .ok_or("the Settings window isn't open")?;
+        handle
+            .update(cx, |_, window, cx| {
+                view.update(cx, |this, cx| {
+                    this.type_pr_repos(also.as_deref(), never.as_deref(), window, cx)
+                })
+            })
+            .map_err(|e| e.to_string())??;
         return Ok(Some(json!("ok")));
     }
     if let Some(done) = runners::automation(app, cmd, cx)? {

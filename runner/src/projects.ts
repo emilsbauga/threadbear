@@ -16,7 +16,7 @@ import crypto from 'node:crypto';
 import type { Clock } from './clock.ts';
 import type { Logger } from './log.ts';
 import type { Notification } from './runner.ts';
-import type { PermissionMode, Project, ProjectIcon, ProjectLink, ProjectMaker, ThreadProject, ThreadSummary } from './protocol.ts';
+import type { ImageRef, PermissionMode, Project, ProjectIcon, ProjectLink, ProjectMaker, ThreadProject, ThreadSummary } from './protocol.ts';
 import { ErrorCode, RpcError, isPermissionMode } from './protocol.ts';
 import { ceilingMode, lowerMode, raises } from './access.ts';
 import type { ThreadRecord } from './store.ts';
@@ -761,6 +761,15 @@ export class Projects {
     const rec = this.items.get(projectId);
     if (!rec || (rec.icon && rec.icon.by !== 'librarian')) return undefined;
     return this.putIcon(rec, { ...icon, by: 'librarian', updatedAt: this.iso() });
+  }
+
+  // Mike's or an agent's chosen picture, copied again from the same file
+  // after it changed (librarian.ts): still theirs, and only while it's
+  // still the one they chose from.
+  refreshChosenIcon(projectId: string, from: string, update: { image: ImageRef; hash: string }): Project | undefined {
+    const rec = this.items.get(projectId);
+    if (!rec?.icon || rec.icon.by === 'librarian' || rec.icon.from !== from) return undefined;
+    return this.putIcon(rec, { ...rec.icon, ...update, updatedAt: this.iso() });
   }
 
   // Mike's or an agent's choice: a picture file (copied in), an SF Symbol,

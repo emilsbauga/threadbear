@@ -22,7 +22,7 @@ import { CallerGate } from './rpc-gate.ts';
 import { MARK_NAMES, ownThreadMarks, threadOfSocket } from './peer.ts';
 import { threadKey as makeThreadKey } from './rpc-auth.ts';
 import { makePrivate } from './win-acl.ts';
-import { loadConfig, ensureHome, readToken, readRegistryKey, paths, recordListening, defaultHome, DEFAULT_CWD, RUNNER_VERSION, RunnerJsonError, peekRunnerJson, expandHome } from './config.ts';
+import { loadConfig, ownRunnerJson, disownRunnerJson, readRunnerJson, ensureHome, readToken, readRegistryKey, paths, recordListening, defaultHome, DEFAULT_CWD, RUNNER_VERSION, RunnerJsonError, peekRunnerJson, expandHome } from './config.ts';
 import { startHousekeeping } from './housekeeping.ts';
 import { BuildCacheCleaner } from './build-cache-cleanup.ts';
 import { startArchivedWorktreeSweep, startBorrowSweep } from './runner/worktrees.ts';
@@ -59,6 +59,7 @@ import { Reinstaller } from './reinstall.ts';
 import { MacScreen } from './mac-screen.ts';
 import { Projects, drainProjectMethods, projectMethods } from './projects.ts';
 import { ProjectTaskStore, drainTaskMethods, taskMethods, type TasksSource } from './project-tasks-store.ts';
+import { LivePagesStore, livePageMethods, wireLivePages, type HostedPage } from './live-pages-store.ts';
 import { Coordinators, coordinatorMethods } from './coordinators.ts';
 import { Librarian, librarianMethods } from './librarian.ts';
 import { ConnectorsMonitor, connectorsMethods } from './connectors.ts';
@@ -99,7 +100,8 @@ import { AppSeen } from './app-seen.ts';
 import { realClock } from './clock.ts';
 import { acquireLock } from './lock.ts';
 import { guardRunnerPaths, isDirectory, isRunnerSecret, removeTempFiles, removeTempFilesAsync } from './fsutil.ts';
-import { protectedRunnerPaths } from './secrets-guard.ts';
+import { mailScriptProtection, protectedRunnerPaths } from './secrets-guard.ts';
+import { MailPins, setMailPins } from './mail-pins.ts';
 import { useGitSnapshotHome } from './safe-git.ts';
 import { Models } from './models/index.ts';
 import { SettingsService, modelMethods, settingsMethods } from './settings.ts';
@@ -234,6 +236,14 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   process.on('exit', () => lock.release());
+  // A runner.json that's a link becomes a plain file from here on, as it's
+  // read (config.ts): this runner owns the folder now.
+  ownRunnerJson(cfg.home, () => log.info("runner.json was a link to a file outside the data folder, which threads below Full access could write; it's now a plain copy of that file here, and the file it pointed at is no longer read"));
+  try {
+    readRunnerJson(cfg.home);
+  } catch {
+    // broken since it was loaded: the checks below say so
+  }
   // When an agent below Full access could have written a patch folder with
   // nothing to stop it, kept across restarts (patch-exposure.ts).
   setExposure(new Exposure({ file: path.join(cfg.home, 'patch-exposure.json') }));
@@ -302,7 +312,7 @@ async function main(): Promise<void> {
 
   if (!fs.existsSync(cfg.claudePath)) log.warn('claude CLI not found', { path: cfg.claudePath });
   // A sync or gateway URL that would send keys in the clear (secure-url.ts):
-  // left unused, and said here as well as in tb status and the Connectors panel.
+  // left unused, and said here as well as in tb status and Settings > Connectors.
   if (cfg.sync.urlRefused) log.warn('sync URL refused, so sync is off', { reason: cfg.sync.urlRefused });
   if (cfg.connectorsRefused) log.warn('Connectors gateway URL refused, so it is off', { reason: cfg.connectorsRefused });
 
@@ -479,7 +489,9 @@ async function main(): Promise<void> {
     return s.state === 'ok' ? s.services : undefined;
   };
   // Agent Archive's own MCP server and trusted Agent Plugins (agent-plugins.ts),
-  // read at each session's start. Coordinators stay on Agent Archive only.
+  // read at each session's start. Coordinators stay on Agent Archive only, but
+  // get the same check, so a plugin changed since it was trusted has its
+  // skills unlinked before any harness starts (Daybreak 249).
   const agentPlugins = new AgentPluginsStore({
     dataDir: cfg.home,
     log,
@@ -492,7 +504,9 @@ async function main(): Promise<void> {
     const out: Record<string, RunnerMcpServer> = {};
     const archive = experimentOn(cfg.home, ARCHIVE_EXPERIMENT) ? archiveMcpServer() : undefined;
     if (archive) out[ARCHIVE_MCP_NAME] = { kind: 'stdio', ...archive };
-    if (!opts?.coordinator) {
+    if (opts?.coordinator) {
+      agentPlugins.checkSkills();
+    } else {
       for (const [name, server] of Object.entries(agentPlugins.mcpServers())) {
         if (!(name in out)) out[name] = server;
       }
@@ -590,6 +604,25 @@ async function main(): Promise<void> {
     publish: (n) => runner.publish(n),
     source: () => tasksSource(),
     projectExists: (id) => Boolean(projects.find(id)),
+  });
+  // The Live pages list (live-pages-store.ts): this Mac's record of the HTML
+  // pages it has shown or opened, with their web copies once sync is made.
+  let hostedPages: () => Promise<HostedPage[] | undefined> = () => Promise.resolve(undefined);
+  const livePagesOn = () => !box && experimentOn(cfg.home, 'livePagesList');
+  const livePages = new LivePagesStore({
+    file: path.join(cfg.home, 'live-pages.json'),
+    clock: realClock,
+    log,
+    thread: (id) => {
+      try {
+        const t = runner.peek(id);
+        return { title: t.title, projects: (t.projects ?? []).map((p) => ({ id: p.id, title: p.title })) };
+      } catch {
+        return undefined;
+      }
+    },
+    hosted: () => hostedPages(),
+    publish: (n) => runner.publish(n),
   });
   // What the task tools drive: the new runner's tasks once this one hands over.
   const taskControl = taskRouter(taskStore, () => primaryLink, { draining: () => draining });
@@ -695,6 +728,8 @@ async function main(): Promise<void> {
     // usage.json (docs/protocol/updates.md, "Handovers").
     usage: {
       record: (accountId, reading) => (draining ? runner.publish({ method: 'drain.usage', params: { accountId, reading } }) : usage.record(accountId, reading)),
+      blockedUntil: (accountId) => usage.blockedUntil(accountId),
+      spendLimitHeld: (accountId) => usage.spendLimitHeld(accountId),
       onChange: (fn) => usage.onChange(fn),
     },
     signIn,
@@ -721,6 +756,8 @@ async function main(): Promise<void> {
       runner.publish(n);
       // An experiment switched (virtualRunners' Runs on entries): the sidebar's watch catches up.
       if (n.method === 'settings.updated') sync.refreshIndex();
+      // Holds after an email switched off: the threads held now go free.
+      if (n.method === 'settings.updated') runner.dropOutsideHolds();
     },
     poolIds: () => runner.listPools().pools.map((p) => p.id),
   });
@@ -785,6 +822,9 @@ async function main(): Promise<void> {
     projectTaskLines: (projectId) => taskLines(taskStore.list({ projectId }), projects.find(projectId)?.title ?? projectId) });
   runner.coordinators = coordinators;
   runner.start({ skip: kept, deferBackground: true });
+  // Holds after an email switched off in runner.json while it was down:
+  // threads held from before go free.
+  runner.dropOutsideHolds();
   // App-restart watches with words from before ceilings: bound now.
   appRestarts.bindOldCeilings((id) => (runner.has(id) ? runner.authoritySaved(id).mode : undefined));
   // Threads handed over while it connected, now that start has run. As
@@ -833,7 +873,7 @@ async function main(): Promise<void> {
     return p;
   };
   // When this process started: the heartbeat sends it, and runners.list
-  // gives it for this runner too (the app's Runners panel says "up 3h").
+  // gives it for this runner too (the app's Settings > Runners says "up 3h").
   const startedAt = new Date().toISOString();
   // The kind of Mac this is, for its icon in lists (machine.ts).
   const runnerIcon = cfg.sync.icon ?? (await machineIcon(paths.run(cfg.home)));
@@ -886,6 +926,7 @@ async function main(): Promise<void> {
   // The list as it starts, so the first change to it re-sends the threads it moves.
   runner.recheckWaitStates();
   runner.scheduleChecks = () => scheduler.localChecks();
+  runner.pluginFolders = () => agentPlugins.sourceDirs();
   const ensureVaultImported = () =>
     memoryVault.importLegacyOnce({
       home: os.homedir(),
@@ -936,7 +977,7 @@ async function main(): Promise<void> {
   const macScreen = process.platform === 'darwin' && macScreenSetting !== 'off' && (macScreenSetting === 'on' || readRelease())
     ? new MacScreen({ host: runner, clock: realClock, log, machine: cfg.sync.name ?? defaultRunnerName(), stateFile: path.join(cfg.home, 'mac-screen.json') })
     : undefined;
-  // The Connectors gateway's /health, for the app's Connectors panel
+  // The Connectors gateway's /health, for the app's Settings > Connectors
   // (docs/protocol/panels.md, "Connectors"). Off when there's no gateway.
   const connectors = new ConnectorsMonitor({
     url: cfg.connectorsUrl,
@@ -1251,7 +1292,7 @@ async function main(): Promise<void> {
       movePreview: async (p) => {
         return runner.previewMove({ ...p, self: syncRunnerId });
       },
-      // The Mac's Runners panel's Year-long token… (year-token-maker.ts); a
+      // The Mac's Settings > Runners' Year-long token… (year-token-maker.ts); a
       // box's login is its cloud token, so not there.
       ...(box ? {} : { yearToken: (accountId: string, p: { code?: string; check?: boolean; cancel?: boolean }) => runner.yearToken(accountId, p) }),
       // The main Mac's Use a reset for a login here that it has no twin of.
@@ -1356,6 +1397,9 @@ async function main(): Promise<void> {
   runner.checkClockJump = () => {
     clockJumps.tick();
   };
+  // Pages an agent shows (a reply's ![title](page.html), a pinned .html)
+  // go on the Live pages list with their thread, opened or not.
+  wireLivePages(runner, livePages, livePagesOn);
   // Counts only, and off unless runner.json asks (src/secret-check.ts).
   const secretCheck = new SecretCheck({ home: cfg.home, enabled: cfg.secretCheck === true, log });
   if (secretCheck.on) {
@@ -1543,7 +1587,11 @@ async function main(): Promise<void> {
       log.warn('mailWatch migration failed', { error: String((e as Error)?.message ?? e) });
     }
   }
+  // What the watcher runs and acts on, as last vouched for (mail-pins.ts).
+  const pins = new MailPins({ home: cfg.home, restricted: runner.restrictedExposure, log });
+  setMailPins(pins);
   const mailWatch = new MailWatch({
+    pins,
     home: cfg.home,
     clock: realClock,
     log,
@@ -1750,6 +1798,7 @@ async function main(): Promise<void> {
     ...scheduleMethods(scheduler),
     ...projectMethods(projects),
     ...taskMethods(taskStore),
+    ...livePageMethods(livePages, livePagesOn),
     ...coordinatorMethods(coordinators),
     ...drainProjectMethods(projects),
     ...drainTaskMethods(taskStore),
@@ -1880,10 +1929,8 @@ async function main(): Promise<void> {
     const expectedUpdatedAt = typeof p.expectedUpdatedAt === 'number' && Number.isFinite(p.expectedUpdatedAt) ? p.expectedUpdatedAt : undefined;
     return sync.resolveArtifactAccessRequest(p.id, p.action, expectedUpdatedAt);
   };
-  methods['artifacts.manage'] = (p) => {
-    if (typeof p.path !== 'string' || !path.isAbsolute(p.path) || !/\.html?$/i.test(p.path) || p.path.length > 4096) {
-      throw new RpcError(ErrorCode.badParams, 'Choose a local HTML file.');
-    }
+  // A page's web copy, by its file: looked up, synced, shared or taken down.
+  const manageFile = (p: Record<string, unknown> & { path: string }): unknown => {
     const source = crypto.createHash('sha256').update(p.path).digest('hex');
     const title = Array.from(path.basename(p.path, path.extname(p.path))).slice(0, 60).join('').trim() || 'HTML page';
     const visibility = p.visibility === 'private' || p.visibility === 'public' ? p.visibility : undefined;
@@ -1917,6 +1964,29 @@ async function main(): Promise<void> {
     }
     throw new RpcError(ErrorCode.badParams, 'Choose a UTF-8 HTML file up to 10 MB.');
   };
+  // What a change to a page's web copy answered goes on the Live pages list too.
+  const listed = async (source: string, file: string | undefined, result: unknown): Promise<unknown> => {
+    const r = await result;
+    if (livePagesOn()) livePages.managed(source, { ...(file !== undefined ? { path: file } : {}), result: r });
+    return r;
+  };
+  methods['artifacts.manage'] = (p) => {
+    // A web copy whose file isn't on this Mac (a row of the Live pages list
+    // with no path) is named by the hash of that path: it can be looked up,
+    // shared, made private or taken down, never synced.
+    if (p.path === undefined && typeof p.source === 'string' && /^[0-9a-f]{64}$/.test(p.source)) {
+      const visibility = p.visibility === 'private' || p.visibility === 'public' ? p.visibility : undefined;
+      const expected = typeof p.expected === 'string' ? p.expected : undefined;
+      if (p.action === 'status') return sync.manageArtifact(p.source, { action: 'status' });
+      if (p.action === 'unpublish' && expected) return listed(p.source, undefined, sync.manageArtifact(p.source, { action: 'unpublish', expected }));
+      if (p.action === 'setVisibility' && visibility) return listed(p.source, undefined, sync.manageArtifact(p.source, { action: 'setVisibility', visibility, ...(expected ? { expected } : {}) }));
+      throw new RpcError(ErrorCode.badParams, 'Open the HTML file to change its web copy.');
+    }
+    if (typeof p.path !== 'string' || !path.isAbsolute(p.path) || !/\.html?$/i.test(p.path) || p.path.length > 4096) {
+      throw new RpcError(ErrorCode.badParams, 'Choose a local HTML file.');
+    }
+    return listed(crypto.createHash('sha256').update(p.path).digest('hex'), p.path, manageFile(p as Record<string, unknown> & { path: string }));
+  };
   // runner.status carries the CLI statuses too (protocol, "runner.status").
   const restartStatus = methods['runner.status'];
   methods['runner.status'] = (p) => {
@@ -1938,7 +2008,7 @@ async function main(): Promise<void> {
     if (tools) return tools.list();
     return dressRemote(sync.remoteThreads());
   };
-  // Every runner's machine figures, for the Mac app's Runners panel.
+  // Every runner's machine figures, for the Mac app's Settings > Runners.
   methods['runners.stats'] = async () => ({ stats: await sync.runnerStats() });
   // Mike's runner order (docs/protocol/runners.md, "Other runners' threads"): every
   // runner's id, this one's too. The answer comes back as remoteThreads.updated.
@@ -2034,7 +2104,7 @@ async function main(): Promise<void> {
     log,
   }));
   // Use this Mac's Claude logins on another runner (login-share.ts): the
-  // Runners panel's switches, the main Mac's key only.
+  // switches in Settings > Runners, the main Mac's key only.
   const loginSharer = new LoginSharer({
     file: path.join(cfg.home, 'login-share.json'),
     accounts: () => runner.safeAccounts(),
@@ -2541,6 +2611,7 @@ async function main(): Promise<void> {
   const handedOver = peers.status().length > 0;
   sync.start({ hold: handedOver });
   tasksSource = () => sync.tasksSource();
+  hostedPages = () => sync.artifactsList();
   taskStore.start();
   clockJumps.start();
   if (handedOver) {
@@ -2567,7 +2638,18 @@ async function main(): Promise<void> {
     macScreen?.start();
     connectors.start();
     if (!box) spareWeek.start();
-    if (!box && !copyOfReal) mailWatch.start();
+    if (!box && !copyOfReal) {
+      // Its scripts are kept from threads below Full access with their
+      // folders (secrets-guard.ts, mailScriptProtection); say what isn't:
+      // a script in a folder other work shares is protected only as a
+      // file, and a command no script was found in not at all.
+      const mail = mailScriptProtection(cfg.home);
+      if (mail.shared.length) log.info("email watch: a script shares its folder with other work, so threads below Full access are kept from the file itself but not from what it loads from beside it; give the watcher's scripts a folder of their own", { scripts: mail.shared });
+      const whole = mail.trees.filter((p) => isDirectory(p));
+      if (whole.length) log.info('email watch: threads below Full access can write nothing in the folders its scripts are in', { folders: whole });
+      if (mail.unknown.length) log.info("email watch: can't tell which script a command runs, so nothing keeps threads below Full access from changing it; name the script by its full path in runner.json's mailWatch", { commands: mail.unknown });
+      mailWatch.start();
+    }
     if (!box && !copyOfReal) agentArchive.start();
     if (!box && !copyOfReal) recipes.start();
     vaultRules?.start();
@@ -2811,6 +2893,7 @@ async function main(): Promise<void> {
       connectors.stop();
       projects.freeze();
       taskStore.freeze();
+      livePages.stop();
       webRuntimeUpdates.stop();
       updates.stop();
       extraUpdates.stop();
@@ -2891,6 +2974,8 @@ async function main(): Promise<void> {
       writeDrainInfo(cfg.home, { pid: process.pid, port: drainPort, version: RUNNER_VERSION, release: RELEASE.release, since: new Date().toISOString(), threads: runner.keeping() ?? [], auth: 'challenge' });
       drainFileWritten = true;
       await server.close().catch(() => {});
+      // The folder is the new runner's from here: no more replacing a linked runner.json (config.ts).
+      disownRunnerJson(cfg.home);
       lock.release();
       // The agent tools reach the new runner over the port from here.
       primaryLink = new PrimaryLink(cfg.host, cfg.port, token);

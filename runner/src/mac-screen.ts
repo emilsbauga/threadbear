@@ -233,8 +233,8 @@ const locked = session.CGSSessionScreenIsLocked === true;
 all.filter((w) => (${IS_DIALOG})(w, locked)).length;
 `;
 
-// The desktop app setup installs (Threadbear GPUI.app), or the old Swift one,
-// in any of these folders. install-runner.sh asks the same of the same two.
+// The desktop app setup installs (Threadbear.app, or Threadbear GPUI.app, its
+// name until 11 Dec 2026), or the old Swift one, in any of these folders. install-runner.sh asks the same of the same two.
 export function hasAppIn(dirs: string[]): boolean {
   return dirs.some((dir) => ['Threadbear GPUI.app', 'Threadbear.app'].some((app) => fs.existsSync(path.join(dir, app))));
 }

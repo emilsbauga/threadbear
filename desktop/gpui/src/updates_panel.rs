@@ -708,10 +708,13 @@ impl Threadbear {
             }))
             .child(line)
             .children(button.map(|b| h_flex().child(b)));
-        // Beside the icon, its foot level with the icon's, kept in the window.
+        // Beside the button, whatever its width (it has its name under it in
+        // a tall enough window), its foot level with the button's, kept in
+        // the window.
         div()
             .absolute()
-            .left(px(crate::rails::BUTTON + 8.))
+            .left_full()
+            .ml(px(8.))
             .bottom_0()
             .child(
                 deferred(

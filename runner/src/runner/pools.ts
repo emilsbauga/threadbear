@@ -465,7 +465,8 @@ export const poolsPart = {
         this.recordAntigravityGroupDry(own.id, agyGroupDry);
         this.armRoomTimer();
       } else {
-        const ownModelOnly = Boolean(own && model && loginOk(own) && exhaustedModelWindow(own, model, now));
+        // A spend limit is the whole login's, whatever a model window reads.
+        const ownModelOnly = Boolean(own && model && loginOk(own) && !isClaudeSpendLimit(own, limitMessage) && exhaustedModelWindow(own, model, now));
         if (own && !ownModelOnly) {
           this.markRanDry(own, limitMessage);
           this.armRoomTimer();
@@ -480,7 +481,7 @@ export const poolsPart = {
     const model = (st.rt.ranWith ? st.rt.ranWith.model : rec.model) ?? st.rt.sessionModel ?? was?.defaultModel;
     const agyGroupDry = was ? antigravityGroupLimit(was, model, now, limitMessage) : undefined;
     if (was && agyGroupDry) this.recordAntigravityGroupDry(was.id, agyGroupDry);
-    const modelLimit = agyGroupDry?.window ?? (rec.modelFallback && model && was && loginOk(was) ? exhaustedModelWindow(was, model, now) : undefined);
+    const modelLimit = agyGroupDry?.window ?? (rec.modelFallback && model && was && loginOk(was) && !isClaudeSpendLimit(was, limitMessage) ? exhaustedModelWindow(was, model, now) : undefined);
     if (was && !modelLimit) this.markRanDry(was, limitMessage);
     if (this.bucket(rec) !== 'inbox') return;
     // A message sent meanwhile goes next; the before-a-turn check moves it.

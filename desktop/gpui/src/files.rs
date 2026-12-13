@@ -64,6 +64,12 @@ const HIGHLIGHT_LIMIT: usize = 400_000;
 /// monospaced font (measured, 15 apart).
 pub(crate) const CODE_LINE: f32 = 15.;
 
+/// What the Live pages page's viewer is kept under (live_pages_list.rs): a
+/// file panel's state for the page picked there, drawn in the main panel
+/// rather than in a dock panel of its own, so it has no path bar to turn
+/// into a folder's and belongs to no thread.
+pub(crate) const HOSTED_PAGE: &str = "threadbear.livepages.page";
+
 /// Metadata for a file open in its own BearDock panel (`threadbear.file:<path>`).
 #[derive(Clone, Debug)]
 pub(crate) struct FilePanelMeta {
@@ -792,6 +798,52 @@ impl SidePane {
         cx.notify();
     }
 
+    /// The page the Live pages page shows (`HOSTED_PAGE`), and whether it's
+    /// sealed as a live page.
+    pub(crate) fn hosted_page(&self) -> Option<(&str, bool)> {
+        self.file_panels
+            .get(HOSTED_PAGE)
+            .map(|meta| (meta.path.as_str(), meta.live))
+    }
+
+    /// Puts `path` in the Live pages page's viewer, in place of the page it
+    /// had, or with None empties it. The page is read and drawn as any HTML
+    /// file panel's is (`show_local_page`, `render_file_panel`), bar and all.
+    pub(crate) fn show_hosted_page(
+        &mut self,
+        page: Option<(&str, String, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.hosted_page() == page.as_ref().map(|(path, _, live)| (*path, *live)) {
+            return;
+        }
+        if self.file_panels.contains_key(HOSTED_PAGE) || self.files.open.contains_key(HOSTED_PAGE) {
+            self.drop_file_panel(HOSTED_PAGE, cx);
+        }
+        let Some((path, title, live)) = page else {
+            return;
+        };
+        self.preview_opened += 1;
+        self.file_panels.insert(
+            HOSTED_PAGE.to_owned(),
+            FilePanelMeta {
+                path: path.to_owned(),
+                title,
+                thread_id: String::new(),
+                runner_id: None,
+                remote: false,
+                opened: self.preview_opened,
+                editing: false,
+                live,
+                lines: None,
+                back: vec![],
+            },
+        );
+        self.begin_file_panel(HOSTED_PAGE, cx);
+        cx.refresh_windows();
+        cx.notify();
+    }
+
     /// A local web page: checked by the gate, then scanned off the main
     /// thread for scripts and its digest so it loads sealed with its scripts
     /// on automatically whenever Chromium is sandboxed.
@@ -1312,12 +1364,15 @@ impl SidePane {
         page: &LocalPage,
         thread_id: &str,
         opened: u64,
+        hosted_title: Option<&str>,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         use crate::push_button::PushButton;
         let (url, visibility, error, copied, working, initial_sync) = match &page.publication {
-            Publication::Unavailable => return None,
+            Publication::Unavailable => {
+                return hosted_title.map(|title| hosted_page_header(title, None, None, p));
+            }
             Publication::Syncing { url, visibility } => {
                 (url.clone(), *visibility, None, false, true, url.is_none())
             }
@@ -1339,21 +1394,29 @@ impl SidePane {
             ),
         };
         if initial_sync {
+            let syncing = h_flex()
+                .flex_none()
+                .gap(px(6.))
+                .items_center()
+                .child(Spinner::new().color(p.secondary).with_size(px(11.)))
+                .child(
+                    div()
+                        .text_size(px(style::size::SMALL))
+                        .text_color(p.secondary)
+                        .child("Uploading web copy…"),
+                )
+                .into_any_element();
+            if let Some(title) = hosted_title {
+                return Some(hosted_page_header(title, Some(syncing), None, p));
+            }
             return Some(
                 h_flex()
                     .flex_none()
                     .w_full()
                     .px(px(10.))
                     .py(px(6.))
-                    .gap(px(6.))
                     .items_center()
-                    .child(Spinner::new().color(p.secondary).with_size(px(11.)))
-                    .child(
-                        div()
-                            .text_size(px(style::size::SMALL))
-                            .text_color(p.secondary)
-                            .child("Uploading web copy…"),
-                    )
+                    .child(syncing)
                     .into_any_element(),
             );
         }
@@ -1452,6 +1515,14 @@ impl SidePane {
                     }),
                 ),
             );
+        }
+        if let Some(title) = hosted_title {
+            return Some(hosted_page_header(
+                title,
+                Some(row.into_any_element()),
+                error,
+                p,
+            ));
         }
         Some(
             v_flex()
@@ -2603,7 +2674,8 @@ impl SidePane {
             FileBody::Page(page) => {
                 let page = page.clone();
                 let bar = page.cant_run().then(|| self.scripts_bar(p));
-                let publish = self.publish_bar(&page, &panel_key, open.opened, p, cx);
+                let hosted_title = (panel_id == HOSTED_PAGE).then_some(meta.title.as_str());
+                let publish = self.publish_bar(&page, &panel_key, open.opened, hosted_title, p, cx);
                 // Until the scan's back nothing's made, so a page with scripts
                 // loads once with them already on.
                 let body = if page.scan.is_none() {
@@ -2806,7 +2878,13 @@ impl SidePane {
             FileBody::Text { .. } => div().size_full().into_any_element(),
         };
         let find = self.render_find_bar(&panel_key, cx);
-        let path_bar = self.file_path_bar(&panel_key, path, meta.remote, p, window, cx);
+        // The Live pages page's viewer is no dock panel: a folder in its
+        // path bar would have nowhere to open.
+        let path_bar = if panel_id == HOSTED_PAGE {
+            None
+        } else {
+            self.file_path_bar(&panel_key, path, meta.remote, p, window, cx)
+        };
         let column = v_flex()
             .size_full()
             .when_some(cut, |s, c| s.child(c))
@@ -3182,7 +3260,7 @@ pub(crate) struct FilePanelView {
 }
 
 impl FilePanelView {
-    fn new(side: Entity<SidePane>, panel_id: String, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(side: Entity<SidePane>, panel_id: String, cx: &mut Context<Self>) -> Self {
         let watch = cx.observe(&side, |_, _, cx| cx.notify());
         FilePanelView {
             side,
@@ -3229,12 +3307,45 @@ pub(crate) fn is_iwork_package(path: &str) -> bool {
 
 impl Threadbear {
     /// Opens a file or folder path as a normal dock panel beside Highlights
-    /// (or `preferred_section` when opened from `Files`).
+    /// (or `preferred_section` when opened from `Files`), as the user opening
+    /// it from a thread: an HTML page not already open there is counted on
+    /// the Live pages list (live_pages_list.rs, `record_page_open`).
     #[expect(
         clippy::too_many_arguments,
         reason = "mirrors the open options (title, lines, live, preferred section, thread)"
     )]
     pub(crate) fn open_preview_panel(
+        &mut self,
+        path: &str,
+        title: Option<String>,
+        lines: Option<(usize, usize)>,
+        live: bool,
+        preferred_section: Option<&str>,
+        thread: &ThreadSummary,
+        cx: &mut Context<Self>,
+    ) {
+        // Not one open already (brought forward, or read again), nor another
+        // Mac's file.
+        let open_already = self
+            .dock
+            .read(cx)
+            .layout()
+            .contains(&core::file_panel(path));
+        if !open_already && !thread.is_remote() {
+            self.record_page_open(path, Some(&thread.id));
+        }
+        self.show_preview_panel(path, title, lines, live, preferred_section, thread, cx);
+    }
+
+    /// `open_preview_panel` without the count: a panel put back at launch, a
+    /// file an agent showed, and a page picked from the Live pages list or a
+    /// project's Live pages panel (browsing the list mustn't make a page
+    /// opened once look returned to).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the open options (title, lines, live, preferred section, thread)"
+    )]
+    pub(crate) fn show_preview_panel(
         &mut self,
         path: &str,
         title: Option<String>,
@@ -3550,7 +3661,7 @@ impl Threadbear {
                 self.open_folder_panel(&open.path, Some(open.title), None, &thread, cx);
                 restored_ids.push(core::folder_panel(&open.path));
             } else {
-                self.open_preview_panel(
+                self.show_preview_panel(
                     &open.path,
                     Some(open.title),
                     None,
@@ -4170,6 +4281,48 @@ pub(crate) fn preview_command(
         })
         .unwrap_or_else(|| "no preview".to_owned());
     Ok(json!(format!("ok {shown}")))
+}
+
+/// The top bar when an HTML page is shown in the Live pages page's main area
+/// (`HOSTED_PAGE`): its title on the left, the publish/data controls on the right.
+fn hosted_page_header(
+    title: &str,
+    controls: Option<AnyElement>,
+    error: Option<String>,
+    p: Palette,
+) -> AnyElement {
+    v_flex()
+        .flex_none()
+        .w_full()
+        .px(px(14.))
+        .py(px(8.))
+        .gap(px(4.))
+        .border_b_1()
+        .border_color(p.hairline)
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(style::size::CARD_TITLE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.fg)
+                        .child(title.to_owned()),
+                )
+                .children(controls),
+        )
+        .children(error.map(|message| {
+            div()
+                .text_size(px(style::size::SMALL))
+                .text_color(p.secondary)
+                .child(message)
+        }))
+        .into_any_element()
 }
 
 /// The Files panel has no preview stored: its section shows the thread's folder.

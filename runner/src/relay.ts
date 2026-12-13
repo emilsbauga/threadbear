@@ -2740,7 +2740,7 @@ export class Relay {
   }
 
   /**
-   * Runner screens (screen.ts): the Runners panel's Screen switch for
+   * Runner screens (screen.ts): Settings > Runners' Screen switch for
    * another runner, and its password sealed to this runner's key with
    * where the screen is. Both are `call`s the backend lets only the owner
    * key queue; the password never goes in the clear.

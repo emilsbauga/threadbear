@@ -1,26 +1,29 @@
-// The Runners panel, a port of the Swift app's RunnersPanel.swift: each
-// machine the threads run on, whether it's up and for how long, the build it
-// runs, and the threads running there, which open on a click; its CPU, memory
-// and disk behind its name. The cards drag into Mike's order, the one the
-// phone and Settings › Runners use. The words are threadbear_core::runners.
+// The runners' cards, as Settings › Runners shows them (settings_window/
+// runners.rs), from the Swift app's RunnersPanel.swift: each machine the
+// threads run on, whether it's up and for how long, the build it runs, and
+// the threads running there, which open on a click; its CPU, memory and disk
+// behind its name. The cards drag into Mike's order, the one the phone uses.
+// The words are threadbear_core::runners.
 //
-// `runners.list` is only asked at hello otherwise, so the panel asks again
-// every 30 s while it's on show: who's online goes stale in a few minutes.
+// They were a panel under the threads with a rack on the activity bar until
+// 11 Dec 2026, when Mike moved them into Settings as he rarely opened it.
+//
+// `runners.list` is only asked at hello otherwise, so the cards ask again
+// every 30 s while they're on show: who's online goes stale in a few minutes.
 // The figures (`runners.stats`) only while some runner's details are open and
 // the window can be seen: asking has every runner report every 10 s, a write
-// each in the backend, and the panel stays docked all day (the Convex I/O
-// work, 5 Nov).
+// each in the backend (the Convex I/O work, 5 Nov).
 use crate::a11y::A11yRole as _;
 use crate::activity_panels::{
-    about_button, button_row, dot, icon_button, panel_column, push_button, small_heading,
-    system_green, system_orange, text_button, text_line,
+    button_row, dot, icon_button, push_button, small_heading, system_green, system_orange,
+    text_button, text_line,
 };
 use crate::app::Threadbear;
 use crate::highlights::{tipped, tipped_as};
 use crate::mac_switch::MacSwitch;
 use crate::spinner::Spinner;
 use crate::tips::Tip as _;
-use crate::{call, icons, now_ms, shell, style};
+use crate::{call, icons, now_ms, style};
 use gpui_kit::base::{A11yDisabledExt as _, TestSupportExt as _};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
@@ -36,15 +39,13 @@ use threadbear_core::remote::{self, RunnerInfo};
 use threadbear_core::remote_tokens::{self as tokens, Step};
 use threadbear_core::runners::{self as rules, MachineStats, State};
 
-/// Past this many a runner's running threads are a count: the panel is a
+/// Past this many a runner's running threads are a count: the card is a
 /// glance, and the sidebar's Running section has them all.
 const SHOWN_THREADS: usize = 6;
 
-/// The Runners panel's state in the app (`Threadbear::runners_panel`).
+/// The runners' cards' state in the app (`Threadbear::runners_panel`).
 #[derive(Default)]
 pub(crate) struct RunnersPanelState {
-    /// The view the dock shows it in, made the first time it's drawn.
-    pub(crate) view: Option<Entity<crate::activity_panels::PanelView>>,
     /// `runners.stats`: each runner's latest figures, by its id.
     pub(crate) stats: HashMap<String, MachineStats>,
     /// The runner has answered `runners.stats` at least once.
@@ -57,7 +58,7 @@ pub(crate) struct RunnersPanelState {
     /// A drop still being saved (`pendingRunnerOrder`): the backend's own
     /// order doesn't replace it until it's the same, or a moment has passed.
     pending_order: Option<Vec<String>>,
-    /// The panel is on show, and its timer is going.
+    /// The cards are on show, and their timer is going.
     showing: bool,
     ticking: bool,
     /// The window it's drawn in, for whether it can be seen.
@@ -204,8 +205,9 @@ impl Threadbear {
         self.runners_panel.stats_asked = true;
     }
 
-    /// The panel came on show or went: while it's on show, the runners every
-    /// 30 s and the figures every 10 s (the Swift view's two `.task`s).
+    /// Settings › Runners came on show or went: while it's on show, the
+    /// runners every 30 s and the figures every 10 s (the Swift view's two
+    /// `.task`s).
     pub(crate) fn runners_panel_shown(&mut self, showing: bool, cx: &mut Context<Self>) {
         self.runners_panel.showing = showing;
         if !showing {
@@ -233,15 +235,20 @@ impl Threadbear {
                     .read_with(cx, |t, _| t.runners_panel.window)
                     .ok()
                     .flatten();
-                // Some window of the app can be seen: not minimised, covered,
-                // or the screen asleep. A scripted window often isn't, so the
+                // Its window can be seen: not minimised, covered, or the
+                // screen asleep. A scripted window often isn't, so the
                 // automation's `runners {"stats": true}` asks for itself.
-                let visible = window.is_some_and(|w| {
-                    cx.update_window(w, |_, window, _| window.is_visible())
-                        .unwrap_or(false)
-                });
+                // None once the window has gone, however it was closed, which
+                // stops the asking.
+                let visible = window
+                    .and_then(|w| cx.update_window(w, |_, window, _| window.is_visible()).ok());
                 let go = this
-                    .update(cx, |t, cx| t.runners_tick(tick, visible, cx))
+                    .update(cx, |t, cx| {
+                        if visible.is_none() {
+                            t.runners_panel.showing = false;
+                        }
+                        t.runners_tick(tick, visible == Some(true), cx)
+                    })
                     .unwrap_or(false);
                 if !go {
                     break;
@@ -428,6 +435,7 @@ impl Threadbear {
         cx.defer(move |cx| {
             window
                 .update(cx, |_, window, cx| {
+                    window.activate_window();
                     me.update(cx, |t, cx| {
                         t.reveal_thread(&id, cx);
                         t.open(id, window, cx);
@@ -529,7 +537,7 @@ impl Threadbear {
     /// The order can be changed once the backend has one and this Mac's own
     /// runner is known: without it a drop would save an order that leaves
     /// this Mac out (`canOrderRunners`).
-    fn can_order_runners(&self) -> bool {
+    pub(crate) fn can_order_runners(&self) -> bool {
         self.runners_panel.order.is_some()
             && !self.remote.machines().is_empty()
             && self.remote.all_runners.iter().any(|r| r.is_self)
@@ -634,50 +642,40 @@ impl Threadbear {
     }
 
     /// `RunnersPanel`: how many are up, then a card for each runner.
-    pub(crate) fn render_runners_panel(
+    /// Settings › Runners' group: how they all are with the refresh button,
+    /// then a card each, in Mike's order.
+    pub(crate) fn runner_cards(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> (AnyElement, AnyElement, Vec<AnyElement>) {
         self.runners_panel.window = Some(window.window_handle());
         let runners = self.ordered_runners();
         let open = self.runners_open();
         let running = self.running_threads();
         let movable = self.can_order_runners();
         let now = now_ms();
-        let header = h_flex()
-            .gap(px(6.))
-            .items_center()
-            .child(small_heading(rules::summary(&self.remote.all_runners), cx))
-            .child(div().flex_1())
-            .child(icon_button(
-                "runners-refresh",
-                "arrow.clockwise",
-                "Check the runners again now",
-                self.runners_panel.refreshing,
-                cx,
-                |t, _, cx| t.load_runners_list(true, cx),
-            ))
-            .child(about_button(
-                "runners-about",
-                rules::ABOUT.iter().map(|p| p.to_string()).collect(),
-                None,
-                cx,
-            ));
-        let mut children = vec![header.into_any_element()];
+        let summary = text_line(
+            rules::summary(&self.remote.all_runners),
+            13.,
+            style::secondary_text(cx),
+        )
+        .into_any_element();
+        let refresh = icon_button(
+            "runners-refresh",
+            "arrow.clockwise",
+            "Check the runners again now",
+            self.runners_panel.refreshing,
+            cx,
+            |t, _, cx| t.load_runners_list(true, cx),
+        );
+        let mut cards = Vec::new();
         for r in &runners {
             let on_it: Vec<ThreadSummary> =
                 rules::running(r, &running).into_iter().cloned().collect();
-            children.push(self.render_runner_card(
-                r,
-                &on_it,
-                open.contains(&r.id),
-                movable,
-                now,
-                cx,
-            ));
+            cards.push(self.render_runner_card(r, &on_it, open.contains(&r.id), movable, now, cx));
         }
-        panel_column("runners-panel", 14., children)
+        (summary, refresh, cards)
     }
 
     /// `RunnerCard`: its icon, then the name, star, build and a chevron, its
@@ -790,6 +788,8 @@ impl Threadbear {
             .child(column);
         let shell = div()
             .id(SharedString::from(format!("runner-card-{}", r.id)))
+            // Found by a script's drag (settings_window/runners.rs).
+            .test_support()
             .w_full()
             .rounded(px(8.));
         if !movable {
@@ -1113,9 +1113,9 @@ impl Threadbear {
                 .hover(move |s| s.bg(hover).text_color(fg)),
             tip,
         )
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.reveal_thread(&id, cx);
-            this.open(id.clone(), window, cx);
+        // In the main window, brought forward: the click is in Settings'.
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.open_started_thread(id.clone(), cx);
         }))
         .child(
             div().flex_none().size(px(11.)).child(
@@ -1479,7 +1479,7 @@ impl Threadbear {
 
     // For scripts and the specs.
 
-    /// What the panel says, a line each, in the Swift app's dump shape.
+    /// What the cards say, a line each, in the Swift app's dump shape.
     pub(crate) fn runners_dump(&self, cx: &App) -> Value {
         let open = self.runners_open();
         let running = self.running_threads();
@@ -1545,8 +1545,7 @@ impl Threadbear {
             }
         }
         json!({
-            "shown": self.activity_panel_showing(shell::RUNNERS, cx),
-            "docked": self.dock.read(cx).layout().contains(shell::RUNNERS),
+            "shown": self.settings_showing(crate::settings_window::Tab::Runners, cx),
             "lines": lines
         })
     }
@@ -1613,62 +1612,21 @@ fn gauge_row(g: rules::Gauge, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The automation's `runners` (the Swift app's): `show` opens or closes the
-/// panel, `open` a runner's details by its id or name; with neither, the
-/// icon's tooltip and each runner's line. `drag` with `onto` (names) is this
-/// app's own: a drag of one card onto another's place, through real pointer
-/// events and hit testing, as a person's goes.
+/// The automation's `runners` (the Swift app's): `show` opens Settings on
+/// Runners, or closes Settings; `open` a runner's details by its id or name;
+/// with neither, how they all are and each runner's line. A drag of one card
+/// onto another's place is the `settings` command's (settings_window/runners.rs).
 #[cfg(feature = "automation")]
 pub(crate) fn automation(
     app: &Entity<Threadbear>,
     cmd: &Value,
-    window: &mut Window,
     cx: &mut App,
 ) -> Result<Value, String> {
-    if let (Some(from), Some(onto)) = (cmd["drag"].as_str(), cmd["onto"].as_str()) {
-        use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
-        window.render_frame(cx);
-        // A card by its name and state, whose tip says what a click there does.
-        let center = |name: &str, window: &mut Window| -> Result<Point<Pixels>, String> {
-            let tips = [
-                format!("Show {name}'s CPU, memory and disk"),
-                format!("Hide {name}'s details"),
-            ];
-            let found = window
-                .elements()
-                .into_iter()
-                .filter(|e| e.visible() && e.label().is_some_and(|l| tips.contains(&l.to_string())))
-                .next_back();
-            found
-                .map(|e| e.visible_bounds().center())
-                .ok_or_else(|| format!("no card for {name} on screen"))
-        };
-        let (a, b) = (center(from, window)?, center(onto, window)?);
-        window.pointer_move(a, None, cx);
-        window.pointer_down(a, MouseButton::Left, cx);
-        for step in 1..=8 {
-            let t = step as f32 / 8.;
-            window.pointer_move(
-                point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t),
-                Some(MouseButton::Left),
-                cx,
-            );
-        }
-        window.pointer_up(b, MouseButton::Left, cx);
-        return Ok(json!("ok"));
-    }
     if let Some(show) = cmd["show"].as_bool() {
-        let shown = app.update(cx, |t, cx| {
-            if t.activity_panel_showing(shell::RUNNERS, cx) != show {
-                t.toggle_under_threads(shell::RUNNERS, cx);
-            }
-            t.activity_panel_showing(shell::RUNNERS, cx)
+        app.update(cx, |t, cx| {
+            t.show_settings_section(crate::settings_window::Tab::Runners, show, cx)
         });
-        return match (show, shown) {
-            (false, _) => Ok(json!("ok closed")),
-            (true, true) => Ok(json!("ok shown")),
-            (true, false) => Err("the panel didn't open".into()),
-        };
+        return Ok(json!(if show { "ok shown" } else { "ok closed" }));
     }
     if let Some(which) = cmd["open"].as_str() {
         let id = app

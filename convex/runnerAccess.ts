@@ -178,6 +178,7 @@ export const ACCESS: Record<string, Access> = {
   artifactDataWatch: 'owner',
   artifactAccessRequests: 'owner',
   artifactVisibilityOf: 'owner',
+  artifactsList: 'owner',
   resolveArtifactAccessRequest: 'owner',
   upsertThreads: 'own',
   setPresence: 'own',

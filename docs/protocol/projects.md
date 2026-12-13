@@ -272,7 +272,9 @@ a better one has turned up. A project with no picture gets an SF Symbol:
 one small-model call (feature `projects`, in the budget, not while paused,
 never for a private folder) choosing from a fixed list. One Mike or an
 agent chose (`projects.setIcon`, `update_project`'s `icon`) is never
-changed by the librarian.
+swapped for another by the librarian, but a chosen picture is copied
+again on the hourly look when its file changes (still theirs), and keeps
+its last copy if the file goes.
 
 **No fix threads.** From 30 Oct to 2 Nov 2026 a look could start a thread
 to fix a problem Mike mentioned with his tools. It was removed before going

@@ -699,7 +699,7 @@ export type Panel = {
   note?: string; // one line about it: the deployment name, the booted device
   badge?: number; // a count on its rail button, from the patch's badge function
   summary?: string; // a line or few for its card in Highlights, from the patch's summary function
-  convex?: { deployment: string; deploymentUrl: string; team?: string; project?: string }; // the Convex panel's cloud deployment, for panels.convexKey
+  convex?: { deployment: string; deploymentUrl: string; team?: string; project?: string }; // the Convex panel's deployment (cloud, or a local one at http://127.0.0.1:<port>), for panels.convexKey
   from?: string; // a panel button's: the folder whose patch it is (Reply buttons)
 };
 

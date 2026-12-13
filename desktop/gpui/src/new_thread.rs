@@ -8,7 +8,7 @@ use crate::app::Threadbear;
 use crate::composer::Composer;
 use crate::prefs::{self, Prefs};
 use crate::style::{self, size};
-use crate::{call, now_ms};
+use crate::{call, icons, now_ms};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
@@ -21,7 +21,10 @@ use serde_json::{json, Value};
 use threadbear_client::runner::RpcError;
 use threadbear_core::inbox::ThreadSummary;
 use threadbear_core::logins::RunnerLogins;
-use threadbear_core::new_thread::{self as draft_rules, Draft, NewThreadPicks, RoomCard, RoomLook};
+use threadbear_core::new_thread::{
+    self as draft_rules, Draft, NewThreadPicks, PoolRoomGroup, RoomCard,
+};
+use threadbear_core::new_thread_stats::NewThreadStatsPrefs;
 use threadbear_core::reducer::ImageRef;
 
 /// Everything about the new thread being written; the app holds one.
@@ -43,10 +46,12 @@ pub(crate) struct NewThreadState {
     /// `threads.create` while the box still has those settings.
     pub(crate) warm_asked: Option<Value>,
     pub(crate) warm: Option<(Value, String)>,
+    /// The collapsible bottom Floating Active Horizon (new_thread_stats.rs).
+    pub(crate) stats: crate::new_thread_stats::NewThreadStatsState,
 }
 
 impl NewThreadState {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(saved_stats: Option<NewThreadStatsPrefs>) -> Self {
         NewThreadState {
             composer: None,
             picks: NewThreadPicks::default(),
@@ -57,6 +62,7 @@ impl NewThreadState {
             focus_pending: false,
             warm_asked: None,
             warm: None,
+            stats: crate::new_thread_stats::NewThreadStatsState::new(saved_stats),
         }
     }
 
@@ -947,11 +953,11 @@ impl Threadbear {
             .as_deref()
             .map(|id| self.runner_name_of(id));
         let now = threadbear_core::sidebar::local_now();
-        let (note, note_tip, rooms) = self.with_draft(&logins, |d| {
+        let (note, note_tip, pool_groups) = self.with_draft(&logins, |d| {
             (
                 d.note(runner_name.as_deref(), logins_known),
                 d.note_tip(runner_name.as_deref()),
-                d.room_cards(&now),
+                d.pool_room_groups(&now),
             )
         });
         let project = self
@@ -988,19 +994,22 @@ impl Threadbear {
                 s.child(div().text_size(px(size::LABEL)).text_color(danger).child(e))
             })
             .child(note_text)
-            .when(!rooms.is_empty(), |s| {
-                s.child(self.render_room_cards(rooms, cx))
+            .when(!pool_groups.is_empty(), |s| {
+                s.child(self.render_pool_room_groups(pool_groups, cx))
             });
-        // The composer's place: the box's top at 40% of the pane, less half
-        // an empty box (ComposerPlacementMath.composerTop). The heading sits
-        // 18 pt above the box and the note 2 pt below the box's frame.
-        // Coming up: a quick fade from a few points below (open_motion.rs).
-        // The box takes typing from the first frame.
+        // The composer's place: the box's top at 40% of the pane (lifted slightly
+        // to 30% while the bottom stats horizon is open so pools keep clear).
         let (opacity, rise) = self
             .opening
             .page(cx.reduce_motion(), window)
             .unwrap_or((1., 0.));
         let box_marker = self.opening.box_marker();
+        let composer_top = if self.new_thread.stats.prefs.open {
+            0.30
+        } else {
+            0.40
+        };
+        let stats_horizon = self.render_new_thread_stats(cx);
         div()
             .relative()
             .size_full()
@@ -1010,7 +1019,7 @@ impl Threadbear {
                     .absolute()
                     .left_0()
                     .right_0()
-                    .top(relative(0.4))
+                    .top(relative(composer_top))
                     .mt(px(-56. + rise))
                     .opacity(opacity)
                     .child(
@@ -1031,6 +1040,7 @@ impl Threadbear {
                     )
                     .child(notes),
             )
+            .child(stats_horizon)
             .into_any_element()
     }
 
@@ -1125,50 +1135,108 @@ impl Threadbear {
         }
     }
 
-    /// The logins' cards (`NewThreadNote`'s grid), adaptive like its
-    /// LazyVGrid: 140 wide at least, 200 at most, filling the row.
-    fn render_room_cards(
+    /// Compact pool rows under the composer: each pool on its own line with
+    /// provider logos left of every login name and dual 5h / weekly micro-bars.
+    fn render_pool_room_groups(
         &mut self,
-        rooms: Vec<RoomCard>,
+        groups: Vec<PoolRoomGroup>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        div()
+        let show_labels = groups.iter().any(|g| !g.title.is_empty());
+        let accent = style::accent(cx);
+        let secondary = style::secondary_text(cx);
+        let faint = style::faint_text(cx);
+        v_flex()
             .w_full()
             .max_w(px(style::MAX_CONTENT_WIDTH))
             .px(px(24.))
-            .flex()
-            .flex_wrap()
             .gap(px(8.))
-            .children(
-                rooms
-                    .into_iter()
-                    .map(|room| self.render_room_card(room, cx)),
-            )
+            .children(groups.into_iter().map(|group| {
+                let active = group.active;
+                let title = group.title;
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(10.))
+                    .when(show_labels, |row| {
+                        row.child(
+                            h_flex()
+                                .w(px(58.))
+                                .flex_none()
+                                .items_center()
+                                .gap(px(5.))
+                                .when(active, |l| {
+                                    l.child(
+                                        div().flex_none().size(px(5.)).rounded_full().bg(accent),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .font_weight(if active {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(if active { secondary } else { faint })
+                                        .truncate()
+                                        .child(title),
+                                ),
+                        )
+                    })
+                    .child(
+                        div().flex_1().flex().flex_wrap().gap(px(7.)).children(
+                            group
+                                .cards
+                                .into_iter()
+                                .map(|room| self.render_room_card(room, cx)),
+                        ),
+                    )
+            }))
     }
 
-    /// `AccountRoomCard`: its name, a bar of the tighter window, and
-    /// "5h 89% · week 78% left". A click pins the draft to that login.
+    /// Compact login pill: provider logo left of name, dual 5-hour + weekly
+    /// micro-bars (calm neutral grey when empty, never red), rich hover tip.
+    /// A click pins the draft to that login.
     fn render_room_card(&mut self, room: RoomCard, cx: &mut Context<Self>) -> impl IntoElement {
         let id = room.id.clone();
         let tip = room.tooltip.clone();
-        let (selected, fraction, look) = (room.selected, room.fraction, room.look);
-        let fill = match look {
-            RoomLook::Blocked => style::failed(cx),
-            RoomLook::Low => style::needs_you(cx),
-            RoomLook::Ample => style::primary_opacity(cx, 0.4),
-        };
-        let line_color = if look == RoomLook::Blocked {
-            style::failed(cx)
+        let selected = room.selected;
+        let five_hour = room.five_hour;
+        let weekly = room.weekly;
+        let fully_empty = weekly.is_some_and(|w| w < 0.01) && five_hour.is_none_or(|f| f < 0.01);
+
+        let bar_track = style::primary_opacity(cx, 0.09);
+        let bar_5h_track = style::primary_opacity(cx, 0.07);
+        let bar_fill = style::primary_opacity(cx, 0.50);
+        let bar_5h_fill = style::primary_opacity(cx, 0.80);
+        let unknown_track = style::primary_opacity(cx, 0.06);
+
+        let icon_color = if fully_empty {
+            style::primary_opacity(cx, 0.30)
         } else {
-            style::secondary_text(cx)
+            style::primary_opacity(cx, 0.68)
+        };
+        let name_color = if fully_empty {
+            style::primary_opacity(cx, 0.42)
+        } else {
+            cx.theme().foreground.opacity(0.88)
         };
         let (hover, background, edge) = (
-            style::primary_opacity(cx, 0.05),
-            style::primary_opacity(cx, if selected { 0.07 } else { 0.025 }),
+            style::primary_opacity(cx, 0.065),
             if selected {
-                style::accent(cx).opacity(0.7)
+                style::accent(cx).opacity(0.11)
+            } else if fully_empty {
+                style::primary_opacity(cx, 0.018)
             } else {
-                style::primary_opacity(cx, 0.06)
+                style::primary_opacity(cx, 0.032)
+            },
+            if selected {
+                style::accent(cx).opacity(0.65)
+            } else if fully_empty {
+                style::primary_opacity(cx, 0.045)
+            } else {
+                style::primary_opacity(cx, 0.068)
             },
         );
         v_flex()
@@ -1181,13 +1249,12 @@ impl Threadbear {
                 Toggled::False
             })
             .aria_label(tip.clone())
-            .flex_1()
-            .flex_basis(px(140.))
-            .max_w(px(200.))
+            .min_w(px(96.))
+            .max_w(px(160.))
             .gap(px(5.))
-            .px(px(10.))
-            .py(px(8.))
-            .rounded(px(8.))
+            .px(px(9.))
+            .py(px(6.))
+            .rounded(px(9.))
             .bg(background)
             .when(!selected, |s| s.hover(move |s| s.bg(hover)))
             .border_1()
@@ -1203,52 +1270,69 @@ impl Threadbear {
             }))
             .child(
                 h_flex()
-                    .items_baseline()
-                    .gap(px(6.))
+                    .items_center()
+                    .gap(px(5.))
+                    .child(
+                        icons::provider_mark(&room.provider)
+                            .with_size(px(11.))
+                            .text_color(icon_color),
+                    )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(cx.theme().foreground)
+                            .text_color(name_color)
                             .truncate()
                             .child(room.label),
-                    )
-                    .when_some(room.note, |s, note| {
-                        s.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(style::tertiary_label(cx))
-                                .truncate()
-                                .child(note),
-                        )
-                    }),
+                    ),
             )
             .child(
-                div()
-                    .relative()
+                v_flex()
                     .w_full()
-                    .h(px(3.))
-                    .rounded_full()
-                    .bg(style::primary_opacity(cx, 0.08))
-                    .when_some(fraction, |s, fraction| {
-                        s.child(
+                    .gap(px(2.5))
+                    .when_some(five_hour, |bars, frac| {
+                        bars.child(
                             div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .bottom_0()
-                                .w(relative(fraction as f32))
+                                .relative()
+                                .w_full()
+                                .h(px(2.))
                                 .rounded_full()
-                                .bg(fill),
+                                .bg(bar_5h_track)
+                                .when(frac > 0.005, |t| {
+                                    t.child(
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .left_0()
+                                            .bottom_0()
+                                            .w(relative(frac as f32))
+                                            .rounded_full()
+                                            .bg(bar_5h_fill),
+                                    )
+                                }),
                         )
+                    })
+                    .child(match weekly {
+                        Some(frac) => div()
+                            .relative()
+                            .w_full()
+                            .h(px(3.))
+                            .rounded_full()
+                            .bg(bar_track)
+                            .when(frac > 0.005, |t| {
+                                t.child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .bottom_0()
+                                        .w(relative(frac as f32))
+                                        .rounded_full()
+                                        .bg(bar_fill),
+                                )
+                            }),
+                        None => div().w_full().h(px(3.)).rounded_full().bg(unknown_track),
                     }),
-            )
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(line_color)
-                    .truncate()
-                    .child(room.line),
             )
     }
 }

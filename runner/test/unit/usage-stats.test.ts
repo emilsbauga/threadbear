@@ -573,3 +573,119 @@ test('UsageHistory: does not stamp synthetic flat-line points for stale or unpol
   });
   assert.equal(history.rows(0)[0]?.samples.length, 2, 'fresh flat-line sample kept');
 });
+
+// A protobuf message: [field, whole number | nested message] pairs.
+function pb(fields: [number, number | Buffer][]): Buffer {
+  const varint = (n: number): number[] => {
+    const out: number[] = [];
+    while (n >= 128) {
+      out.push((n % 128) + 128);
+      n = Math.floor(n / 128);
+    }
+    out.push(n);
+    return out;
+  };
+  const parts: Buffer[] = [];
+  for (const [field, value] of fields) {
+    if (typeof value === 'number') parts.push(Buffer.from([...varint(field * 8), ...varint(value)]));
+    else parts.push(Buffer.from([...varint(field * 8 + 2), ...varint(value.length)]), value);
+  }
+  return Buffer.concat(parts);
+}
+
+// An Antigravity gen_metadata row, as token-tally-acp.ts reads it.
+function agyRow(at: string, u: { input: number; thinking: number; answer: number; read: number; output?: number } | null): Buffer {
+  const when = pb([[4, pb([[1, Math.floor(H(at) / 1000)], [2, 5]])], [10, pb([[1, 1372], [4, 256000]])]]);
+  const call: [number, number | Buffer][] = [[2, pb([[2, 4], [3, Buffer.from('a prompt, never read')]])], [3, 326], [9, when]];
+  if (u) call.push([17, pb([[2, pb([[2, u.input], [3, u.output ?? u.thinking + u.answer], [5, u.read], [9, u.thinking], [10, u.answer]])], [5, 3]])]);
+  return pb([[3, pb([[1, 326]])], [1, pb(call)], [10, 1]]);
+}
+
+test('tally: Grok counts each ended turn once from usage.json, with cached input as cache reads', async () => {
+  const home = tmpDir();
+  const dataDir = path.join(home, 'data');
+  fs.mkdirSync(dataDir);
+  const session = path.join(home, '.grok', 'sessions', '%2Ftmp%2Fwork', 's1');
+  fs.mkdirSync(session, { recursive: true });
+  // A session where no turn has ended has no usage.json.
+  fs.mkdirSync(path.join(home, '.grok', 'sessions', '%2Ftmp%2Fwork', 's2'));
+  const turn = (n: number, at: string, input: number, output: number, read: number) => ({ turnNumber: n, endedAt: at, inputTokens: input, outputTokens: output, cachedReadTokens: read, cacheCreationTokens: 0, reasoningTokens: 1, totalTokens: input + output });
+  const file = path.join(session, 'usage.json');
+  fs.writeFileSync(file, JSON.stringify({ sessionId: 's1', turns: [turn(1, '2026-10-29T09:10:00.5+00:00', 1000, 50, 900)] }));
+  const accounts: TallyAccount[] = [{ id: 'grok-main', provider: 'grok', configDir: path.join(home, '.grok') }];
+  const clock = new FakeClock(NOW);
+  const make = () => new TokenTally({ dataDir, clock, log: nullLogger, accounts: () => accounts });
+  const t = make();
+  await t.pass();
+  assert.deepEqual(hoursOf(t, 'grok-main'), [[H('2026-10-29T09:00:00Z'), 100, 50, 900, 0]]);
+  await t.pass();
+  assert.deepEqual(hoursOf(t, 'grok-main'), [[H('2026-10-29T09:00:00Z'), 100, 50, 900, 0]], 'an unchanged file is not counted again');
+  // Half written: nothing is counted or lost, and the next look reads it.
+  fs.writeFileSync(file, '{"turns": [');
+  await t.pass();
+  fs.writeFileSync(file, JSON.stringify({ sessionId: 's1', turns: [turn(1, '2026-10-29T09:10:00Z', 1000, 50, 900), turn(2, '2026-10-29T10:05:00Z', 300, 20, 0)] }));
+  await t.pass();
+  await t.flushed();
+  const want = [
+    [H('2026-10-29T09:00:00Z'), 100, 50, 900, 0],
+    [H('2026-10-29T10:00:00Z'), 300, 20, 0, 0],
+  ];
+  assert.deepEqual(hoursOf(t, 'grok-main'), want);
+  const t2 = make();
+  await t2.pass();
+  assert.deepEqual(hoursOf(t2, 'grok-main'), want, 'a restart counts nothing twice');
+});
+
+test('tally: Antigravity counts each model call once, waits for a call still running, skips what does not add up', async () => {
+  const home = tmpDir();
+  const dataDir = path.join(home, 'data');
+  fs.mkdirSync(dataDir);
+  const acp = path.join(home, '.gemini', 'antigravity-acp');
+  const cli = path.join(home, '.gemini', 'antigravity-cli', 'conversations');
+  fs.mkdirSync(path.join(acp, 'conversations'), { recursive: true });
+  fs.mkdirSync(cli, { recursive: true });
+  const open = (file: string): DatabaseSync => {
+    const db = new DatabaseSync(file);
+    db.exec('PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS gen_metadata (idx integer, data blob, size integer NOT NULL DEFAULT 0, PRIMARY KEY (idx));');
+    return db;
+  };
+  const put = (db: DatabaseSync, idx: number, row: Buffer) => db.prepare('INSERT OR REPLACE INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)').run(idx, row, row.length);
+  const a = path.join(acp, 'conversations', 'a.db');
+  const db = open(a);
+  put(db, 0, agyRow('2026-10-29T09:10:00Z', { input: 100, thinking: 30, answer: 20, read: 900 }));
+  // Output that isn't thinking plus answer: not the layout this knows.
+  put(db, 1, agyRow('2026-10-29T09:20:00Z', { input: 7, thinking: 1, answer: 1, read: 0, output: 99 }));
+  // The last call has no counts yet.
+  put(db, 2, agyRow('2026-10-29T09:30:00Z', null));
+  // `agy`'s own conversations count too; a file that isn't one is left alone.
+  const b = open(path.join(cli, 'b.db'));
+  put(b, 0, agyRow('2026-10-29T10:10:00Z', { input: 5, thinking: 0, answer: 2, read: 0 }));
+  b.close();
+  fs.writeFileSync(path.join(cli, 'junk.db'), 'not sqlite');
+  const accounts: TallyAccount[] = [{ id: 'antigravity-main', provider: 'antigravity', configDir: acp }];
+  const clock = new FakeClock(NOW);
+  const make = () => new TokenTally({ dataDir, clock, log: nullLogger, accounts: () => accounts });
+  const t = make();
+  await t.pass();
+  const first = [
+    [H('2026-10-29T09:00:00Z'), 100, 50, 900, 0],
+    [H('2026-10-29T10:00:00Z'), 5, 2, 0, 0],
+  ];
+  assert.deepEqual(hoursOf(t, 'antigravity-main'), first);
+  // b.db was closed with nothing in a write-ahead log: reading it left no file beside it.
+  assert.deepEqual(fs.readdirSync(cli).sort(), ['b.db', 'junk.db']);
+  // The running call ends, and another follows it.
+  put(db, 2, agyRow('2026-10-29T09:30:00Z', { input: 10, thinking: 2, answer: 3, read: 40 }));
+  put(db, 3, agyRow('2026-10-29T10:20:00Z', { input: 1, thinking: 0, answer: 1, read: 0 }));
+  await t.pass();
+  await t.flushed();
+  const want = [
+    [H('2026-10-29T09:00:00Z'), 110, 55, 940, 0],
+    [H('2026-10-29T10:00:00Z'), 6, 3, 0, 0],
+  ];
+  assert.deepEqual(hoursOf(t, 'antigravity-main'), want);
+  db.close();
+  const t2 = make();
+  await t2.pass();
+  assert.deepEqual(hoursOf(t2, 'antigravity-main'), want, 'a restart counts nothing twice');
+});

@@ -294,9 +294,14 @@ export class UsageStore {
       if (i >= 0) next.windows[i] = lw;
       else next.windows.push(lw);
     }
-    if (reading.blocked !== undefined) {
+    // A spend limit's hold still on (markRanDry's, for the same email). No
+    // reading ends it or cuts it short: they measure the plan's windows,
+    // which that cap isn't one of, so "allowed" from another session, or a
+    // window resetting sooner, says nothing about it. Its own end does.
+    const held = !switched && have?.spendLimit && have.blocked && have.blockedUntil !== undefined && have.blockedUntil > now ? have.blockedUntil : undefined;
+    if (reading.blocked !== undefined && !(held !== undefined && !reading.blocked)) {
       if (reading.spendLimit) next.spendLimit = true;
-      else if (!reading.blocked || !have?.blockedUntil || have.blockedUntil <= now) delete next.spendLimit;
+      else if (held === undefined) delete next.spendLimit;
       next.blocked = reading.blocked;
       delete next.blockedUntil;
       if (reading.blocked) {
@@ -305,6 +310,7 @@ export class UsageStore {
         const ends = decidingWindows(reading).filter((w) => w.remainingPercent < 1 && w.resetsAt).map((w) => Date.parse(w.resetsAt!));
         if (ends.length) next.blockedUntil = Math.max(...ends);
         else if (reading.blockedUntil !== undefined && Number.isFinite(reading.blockedUntil)) next.blockedUntil = reading.blockedUntil;
+        if (held !== undefined) next.blockedUntil = Math.max(held, next.blockedUntil ?? 0);
       } else delete next.blocked;
     }
     const identityChanged = Boolean(
@@ -369,6 +375,11 @@ export class UsageStore {
     const live = this.live.get(accountId);
     if (!live?.blocked || live.blockedUntil === undefined) return undefined;
     return live.blockedUntil > this.clock.now() ? live.blockedUntil : undefined;
+  }
+
+  // Whether the live block is a Claude spend limit's (markRanDry), still on.
+  spendLimitHeld(accountId: string): boolean {
+    return !!this.live.get(accountId)?.spendLimit && this.blockedUntil(accountId) !== undefined;
   }
 
   usageFor(account: KnownAccount): AccountUsage | undefined {
@@ -439,7 +450,10 @@ export class UsageStore {
     if (base && this.baseline && now - this.baseline.generatedAt > STALE_MS && !(live && now - live.at <= STALE_MS) && !(shared && now - shared.at <= STALE_MS)) usage.stale = true;
     if (blocked) usage.blocked = true;
     if (base?.notice) usage.notice = base.notice;
-    if (live?.spendLimit && live.blockedUntil && live.blockedUntil > now && blocked) {
+    // Another machine's block for the spend limit says so here too, or this
+    // one would name a window's reset the login isn't waiting on.
+    const sharedSpendLimit = sharedBlocked && !!shared?.usage.notice?.startsWith(SPEND_LIMIT_NOTICE);
+    if ((live?.spendLimit && live.blockedUntil && live.blockedUntil > now && blocked) || sharedSpendLimit) {
       usage.notice = [SPEND_LIMIT_NOTICE, usage.notice].filter(Boolean).join(' · ');
     }
     // The newest read of the login's resets, this runner's or another's

@@ -1829,7 +1829,7 @@ test('a backend cron with a check skips running the check while its previous thr
   s.stop();
 });
 
-test('runners.list gives each runner\'s version, start and whether it\'s updating, for the Runners panel', async () => {
+test('runners.list gives each runner\'s version, start and whether it\'s updating, for Settings > Runners', async () => {
   const h = makeHarness();
   const mini = { ...MINI, version: '0.4.0', release: 'r-abc', startedAt: '2026-11-05T01:00:00.000Z', draining: true };
   const b = fakeBackend(h.clock, [LAPTOP, mini]);

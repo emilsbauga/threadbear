@@ -155,11 +155,13 @@ When('the agent there finishes a long reply that asks for a decision', async fun
       completed: { needs: 'you', asks },
     },
   });
+  // The new turn's card, not the done card the thread opened with: that one is
+  // on screen and idle before the stream starts (11 Dec, red on Windows).
   await this.until(
     'the long decision turn finished',
     (now) =>
       now.selection?.status === 'idle' &&
-      now.transcript.rows.some((r) => r.kind === 'asks' && r.onScreen && (r.height ?? 0) > 40),
+      now.transcript.rows.some((r) => r.kind === 'asks' && r.turn === 'turn_stream' && r.onScreen && (r.height ?? 0) > 40),
     20_000,
   );
 });
@@ -214,7 +216,7 @@ When('the agent there finishes a long reply that is done with follow-ups', async
     'the long done turn finished',
     (now) =>
       now.selection?.status === 'idle' &&
-      now.transcript.rows.some((r) => r.kind === 'asks' && r.onScreen && (r.height ?? 0) > 40),
+      now.transcript.rows.some((r) => r.kind === 'asks' && r.turn === 'turn_stream' && r.onScreen && (r.height ?? 0) > 40),
     20_000,
   );
 });

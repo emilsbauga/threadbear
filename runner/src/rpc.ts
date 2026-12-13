@@ -589,9 +589,10 @@ export class RpcServer {
       if (!c.authed || c.identifying || c.dropped || c.ws.readyState !== WebSocket.OPEN) continue;
       if (n.method === 'thread.event' && !c.subs.has(n.params.threadId)) continue;
       if (n.method === 'drain.projectWait' && (!c.projectWaitReports || !c.subs.has(n.params.threadId))) continue;
-      // Which page's Data view is open, its rows, and visitor access requests:
-      // the app's and tb's business, not an agent's.
-      if ((n.method === 'artifacts.dataChanged' || n.method === 'artifacts.accessRequests' || n.method === 'artifacts.visibilityChanged') && c.owner !== true) continue;
+      // Which page's Data view is open, its rows, visitor access requests and
+      // the Live pages list (files from every thread): the app's and tb's
+      // business, not an agent's.
+      if ((n.method === 'artifacts.dataChanged' || n.method === 'artifacts.accessRequests' || n.method === 'artifacts.visibilityChanged' || n.method === 'artifacts.updated') && c.owner !== true) continue;
       this.write(c, c.projectWaitReports && withPending ? withPending : msg, transient);
     }
   }

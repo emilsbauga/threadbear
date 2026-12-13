@@ -188,10 +188,10 @@ export type Config = {
   // The silent on-device secret check (src/secret-check.ts): off unless asked.
   secretCheck?: boolean;
   // Mike's Connectors gateway's base URL (connectors.ts), for the app's
-  // Connectors panel. Unset means there's none to watch.
+  // Settings > Connectors. Unset means there's none to watch.
   connectorsUrl?: string;
   // Why a configured gateway URL isn't used (plain http off this Mac,
-  // secure-url.ts): the Connectors panel's off state and the log say it.
+  // secure-url.ts): Settings > Connectors' off state and the log say it.
   connectorsRefused?: string;
 };
 
@@ -267,10 +267,18 @@ export type RunnerJson = {
   // threads when you didn't need to read the reply (runner/inbox-guess.ts).
   // Off unless true.
   quietInbox?: boolean;
+  // outsideHold: false lets a thread an email reaches with nobody watching
+  // keep its own access: no Auto cap, no cards for sends (runner/outside.ts).
+  // On unless false. Mike's alone to change (rpc-gate.ts).
+  outsideHold?: boolean;
   // prAutoFix: false stops the runner watching a pull request a thread opens
   // as if its auto-fix wand had been clicked (runner/pr-watch.ts). On when
   // absent.
   prAutoFix?: boolean;
+  // Where that happens by itself beyond the gh login's own repos, and where
+  // it never does: owners ("acme"), repos ("acme/api") or "*".
+  prAutoFixAlso?: string[];
+  prAutoFixNever?: string[];
   // bringIn: how often a fork's runner starts a thread to bring in Mike's
   // releases (bring-in.ts): every so many days, 'important' or 'off'.
   // checkup: false stops that thread offering Mike a check-up (checkup.ts).
@@ -292,7 +300,7 @@ export type RunnerJson = {
   // Features still being tried out, each off unless it says (experiments.ts).
   experiments?: Record<string, boolean>;
   // Runner screens (experiment runnerScreens, runner-screens.ts): a web
-  // address for a runner's screen, by its name or id, for the Runners panel.
+  // address for a runner's screen, by its name or id, for Settings > Runners.
   screens?: Record<string, string>;
   // This Mac's own screen (experiment runnerScreens, screen.ts): the Runners
   // panel's Screen switch, and the port it's served on (6901 if left out).
@@ -394,6 +402,37 @@ function jsonProblem(text: string, error: unknown): string {
 // structuredClone of a deeply nested file overflowed the stack).
 const lastGoodRunnerJson = new Map<string, string>();
 
+// A runner.json that's a link (to a dotfiles folder, say) is read through
+// it, so the file it leads to is the settings, and nothing kept a thread
+// below Full access from writing that file: only the data folder is denied
+// (Codex's review of the email hold, 11 Dec 2026). The runner's own
+// process (main.ts calls ownRunnerJson) therefore puts a plain copy of
+// what it read in the link's place, as any write of runner.json already
+// did (the rename in writeRunnerJson replaces the link), and from then on
+// the settings are the file in the data folder. Only for the data folder
+// it owns, once it holds that folder's lock (a second runner that finds it
+// taken changes nothing); `tb` and tests leave a link alone. `told`: called
+// for each link replaced.
+const ownedHomes = new Map<string, () => void>();
+export function ownRunnerJson(home: string, told: () => void = () => {}): void {
+  ownedHomes.set(home, told);
+}
+export function disownRunnerJson(home: string): void {
+  ownedHomes.delete(home);
+}
+
+function replaceLink(home: string, file: string, text: string): void {
+  const told = ownedHomes.get(home);
+  if (!told) return;
+  try {
+    if (!fs.lstatSync(file).isSymbolicLink()) return;
+    atomicWriteFileSync(file, text);
+  } catch {
+    return; // can't be written here: it stays a link, read as before
+  }
+  told();
+}
+
 // runner.json, or {} when there's none yet. Throws RunnerJsonError when it's
 // there but broken, so a caller that writes it back can't wipe it.
 export function readRunnerJson(home: string): RunnerJson {
@@ -426,6 +465,7 @@ export function readRunnerJson(home: string): RunnerJson {
   }
   if (!json || typeof json !== 'object' || Array.isArray(json)) throw new RunnerJsonError(file, 'it holds JSON, but not an object in { }');
   lastGoodRunnerJson.set(home, text);
+  replaceLink(home, file, text);
   return json as RunnerJson;
 }
 
