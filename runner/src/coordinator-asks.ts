@@ -63,12 +63,13 @@ export function decisionCard(ask: Ask, taskId: string, options: { label: string;
   const notes = options.map((option) => option.does ?? '');
   const suggested = labels.indexOf(recommendation ?? '');
   const defer = 'Not now';
+  const deferNote = 'Close this decision without asking again.';
   const { suggested: _suggested, optionNotes: _notes, ...base } = ask;
   // A visual review is answered in its review window.
-  if (hasReview) return { ...base, taskId, options: [defer] };
+  if (hasReview) return { ...base, taskId, options: [defer], optionNotes: [deferNote] };
   return {
     ...base, taskId, options: [...labels, defer],
-    ...(notes.some(Boolean) ? { optionNotes: [...notes, ''] } : {}),
+    optionNotes: [...notes, deferNote],
     ...(suggested >= 0 ? { suggested } : {}),
   };
 }

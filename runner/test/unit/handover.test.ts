@@ -1200,6 +1200,9 @@ test("the phone's commands reach a thread a draining runner still has", async ()
   assert.deepEqual(sent[7][1], { threadId: busy.id, reviewId: 'review-id', revision: 2, draft: { pickedId: 'A', notes: {} } });
   assert.deepEqual(sent[0][1], { threadId: busy.id, text: 'from my phone', origin: 'phone' });
   assert.ok((sent[1][1].seq as number) >= Number.MAX_SAFE_INTEGER, 'seen up to whatever it has');
+  // The main Mac's tool note keeps why it woke the thread (reviews, 13 Dec 2026).
+  await host.send(busy.id, 'CI is red', [], { origin: 'runner', wakeReason: 'CI failed', ceiling: 'ask' });
+  assert.deepEqual(sent.pop()![1], { threadId: busy.id, text: 'CI is red', origin: 'runner', wakeReason: 'CI failed', ceiling: 'ask' });
   // The primary's own threads are done here.
   await host.update({ threadId: idle.id, title: 'Renamed' });
   assert.equal(b.runner.get(idle.id).title, 'Renamed');

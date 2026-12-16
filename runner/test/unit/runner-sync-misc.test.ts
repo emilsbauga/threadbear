@@ -50,6 +50,29 @@ describe('coordinator-sync', () => {
   });
 });
 
+test('Claude retry time travels through shared usage only on backends that accept it', async () => {
+  const { memoryBackend, call } = await import('../helpers/convex-memory.ts');
+  const sync = load('sync');
+  const b = memoryBackend();
+  const spendLimitUntil = new Date(Date.now() + 4 * 3600_000).toISOString();
+  const login: Account = {
+    id: 'claude-3', provider: 'claude', title: 'Alex', email: 'alex@example.net', configDir: '/tmp/three',
+    usage: { windows: [], readAt: new Date().toISOString(), source: 'live', blocked: true, spendLimitUntil },
+  };
+  const { spendLimitUntil: _until, ...legacy } = login.usage!;
+  assert.deepEqual(toAccountDoc(login, 138).usage, legacy);
+  const prev = process.env.RUNNER_KEY;
+  process.env.RUNNER_KEY = 'owner-key';
+  try {
+    await call(b.ctx, sync.upsertAccounts, { key: 'owner-key', runnerId: 'b2c3d4e5f6a7', removed: [], accounts: [toAccountDoc(login, BACKEND_API_VERSION)] });
+    const rows = await call(b.ctx, sync.sharedUsage, { key: 'owner-key', runnerId: 'm5aaaaaaaaaa' }) as { usage: Account['usage'] }[];
+    assert.equal(rows[0].usage?.spendLimitUntil, spendLimitUntil);
+  } finally {
+    if (prev === undefined) delete process.env.RUNNER_KEY;
+    else process.env.RUNNER_KEY = prev;
+  }
+});
+
 describe('reset-hint-remote', () => {
   // A login's usage resets and the hint to use one, across machines
   // (docs/protocol/settings.md, "Telling Mike about resets"): a subscription is

@@ -15,7 +15,11 @@ import { fileURLToPath } from 'node:url';
 import { linuxDf, GiB, setup, test } from '../helpers/check-remote-harness.ts';
 import { onlyFailed, onlyRan, parseCheckTimes, sameCheckHost } from '../../src/worktrees.ts';
 
-const ENV = { THREADBEAR_CHECK_POLL_SECS: '1', THREADBEAR_CHECK_MAX_SECS: '120' };
+// The cap is only a hang guard: nothing here waits in line, so a working run
+// ends long before it. A split run is two whole check-remote.sh runs at once
+// and takes 5 to 25 s on an idle Mac; at 120 s, forks at load ~386 with no
+// check host hit the cap mid-run and failed (Dec 2026).
+const ENV = { THREADBEAR_CHECK_POLL_SECS: '1', THREADBEAR_CHECK_MAX_SECS: '1800' };
 const LANDING = { ...ENV, THREADBEAR_CHECK_FIRST: '1' };
 const linux = { os: 'Linux', df: linuxDf(50 * GiB) };
 const LINUX_SAYS = 'ok    runner typecheck        1s\nok    runner unit tests     200s\n';
@@ -169,14 +173,14 @@ test('check.sh --part runs just the Linux steps or just the Mac ones, which toge
     copy('scripts/limit-step.mjs');
     copy('runner/test/helpers/failed-files-reporter.mjs');
     put('runner/package.json', JSON.stringify({ scripts: { typecheck: 'true' } }));
-    put('runner/node_modules/.keep', '');
+    put('runner/node_modules/.package-lock.json', '{}');
     put('runner/test/helpers/clean-env.ts', '');
     put('runner/test/unit/ok.test.ts', "import { test } from 'node:test';\ntest('ok', () => {});\n");
     put('package.json', JSON.stringify({ scripts: { 'convex:typecheck': 'true', 'web:typecheck': 'true', 'web:test': 'true', lint: 'true', 'lint:files': 'true', 'lint:mock-runner': 'true' } }));
-    put('node_modules/.keep', '');
+    put('node_modules/.package-lock.json', '{}');
     put('mock-runner/ok.mjs', '');
     put('scripts/unused-exports.mjs', '');
-    put('mock-runner/node_modules/.keep', '');
+    put('mock-runner/node_modules/.package-lock.json', '{}');
     put('desktop/.keep', '');
     put('ios/ThreadbearKit/.keep', '');
     put('bin/swift', '#!/bin/bash\n', 0o755);
@@ -190,7 +194,7 @@ test('check.sh --part runs just the Linux steps or just the Mac ones, which toge
       };
       for (const k of Object.keys(env)) if (/^THREAD(BEAR|BARE)_(CHECK_|HOME$)/.test(k) && k !== 'THREADBEAR_CHECK_CHANGED_FILE') delete env[k];
       delete env.NODE_TEST_CONTEXT;
-      const r = spawnSync('bash', [path.join(root, 'check.sh'), '--quick', '--local', ...flags], { env, encoding: 'utf8', timeout: 120_000 });
+      const r = spawnSync('bash', [path.join(root, 'check.sh'), '--quick', '--local', ...flags], { env, encoding: 'utf8', timeout: 600_000 });
       const out = (r.stdout ?? '') + (r.stderr ?? '');
       return { status: r.status, out, steps: parseCheckTimes(out).steps.map((x) => x.name) };
     };

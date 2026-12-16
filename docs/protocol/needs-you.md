@@ -41,7 +41,21 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   agent wants back ("done"). `where?` (the app, site, file or person) is
   no longer in the tool's schema, as the paragraph says it, but the
   runner still takes it from sessions that kept the old tool,
-  `options` up to six likely answers and `suggested` the index of the
+  `options` up to six likely answers, each `{ label, does }`. Both forms
+  require a nonblank label and a description of what picking it does.
+  Missing descriptions fail every call, including retries from a session
+  with a stale schema. A rejected call missing descriptions cannot become
+  the fallback card if the model stops there. The same check covers choices
+  a coordinator inherits from a saved question. The coordinator adds a
+  description to its own “Not now” answer.
+  For ordinary threads the runner checks each direct approval question
+  ("Merge PR #407?", "Should I send it?") on every call. It asks the agent
+  to supply at least two answers on that question, even if it links to a PR
+  or another question already has answers. A refused card with missing
+  choices cannot become the fallback. Free-form questions and steps can
+  omit options. A comparison can carry the choices in its review window.
+  Coordinators check their own choices, including answers from saved tasks.
+  `suggested` is the index of the
   agent's own pick (dropped unless it points at an option). `links` (up
   to three) are where to go to do it or judge it, `{ title, url }`: a web
   page (`http(s)://`), a file or folder on Mike's Mac (`file://`, an
@@ -70,7 +84,7 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   1,507 real turns 70% of whys repeated a message that showed, and in
   38% of turns with bullets the agent's own words never arrived. With
   one reply, `end_turn` comes first and the reply after it: `{ headline?,
-  needs?, asks?: { question, options?: { label, does? }[], suggested?,
+  needs?, asks?: { question, options?: { label, does }[], suggested?,
   links? }[], next?, archive? }`, then the agent's message, which is the
   turn's reply. A message with no tool call after it is never narration,
   and models write their answer there anyway; in 32 eval sessions none
@@ -101,13 +115,13 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   (`owedReplyAfterCompact`). The app shows the final
   text as the turn's reply whatever else the turn wrote. An ask's
   `question` is its `action` (no why), and its answers' labels are
-  `options`, their `does` notes `optionNotes` in the same order ("" for
-  none); the card draws an ask with notes as rows, a circle, the label,
+  `options`, their `does` descriptions become `optionNotes` in the same order.
+  The card draws answers as rows, a circle, the label,
   a star and "Recommended" on the suggested one and the note under it, in a box. The
   notes go up with the thread's row too (backend API 64), so a Mac
   reading another runner's thread through the relay draws the same rows;
-  an older backend gets the asks without them, and the card falls back to
-  plain buttons. The
+  an older backend gets the asks without them. Older cards still show
+  the same rows, omitting only unavailable descriptions. The
   preview is `headline`, else the reply's first line. A reply that ends
   in a "What I need from you" section (a heading, bold or bare) or a
   "Nothing needed from you" line, under an `end_turn` with no asks or
@@ -668,11 +682,16 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   Since backend API 76 the thread's row carries it, scrubbed and cut,
   while that turn is the last word (sync's `lastEnd`), and another Mac
   draws it the same way (the relay puts it on that turn's
-  `turn.completed`). `phone:thread` returns it too, but the phone and the
-  website don't draw it yet: they show the agent's reply, which says what
-  was found and what it did about each. A reviewer that gives no
-  verdict (after the refusals) is handled as before: its reply goes
-  across and nothing is enforced.
+  `turn.completed`). The phones and website draw the same result.
+  If an automatic reviewer finishes without a verdict, ask it once more
+  in the same thread. If it still gives none, try at most one backup
+  per round under the usual login and folder rules. Keep the original
+  feedback available. A backup gets no reminder or further replacement.
+  A stopped review, one Mike took over, one asking him a question or
+  one that edited files gets no automatic reminder. A missing verdict
+  leaves `unstructured` set and never passes. The line says
+  “Not reviewed · No verdict received” and any findings from other
+  reviewers or rounds stay visible. An explicit `findings: []` passes.
 - **Waiting on threads.** `end_turn` also takes `waitFor?: string[]`, up
   to 5 thread ids (or unique prefixes) on this runner, with `needs:
   "nothing"`. Once the turn is over it hibernates on the same terms as
@@ -902,7 +921,7 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   worded from the signed proposal (`Add this rule to <where>: "<line>"`, the line Markdown-escaped, options `Add` and `Skip`),
   so the card needs Mike. Add or Skip in `answers` approves or dismisses it once the ask's signed binding holds and the proposal is what it showed (no Add from a phone view the scrubbing changed);
   settled in Librarian or already in the rules, the ask is `resolved`. More in runner/src/experiments/memoryVault.md.
-- **Asks settled elsewhere.** With the crossThreadSharing experiment on, an ask on an idle inbox thread's open card
+- **Asks settled elsewhere.** An ask on an idle inbox thread's open card
   that Mike has already settled by what he said in another thread (he made that decision there, or started or turned
   down the job it offers) is `resolved` by the runner (`settleAsksElsewhere`), once the librarian's small model has
   picked it and its strong one has agreed. No turn starts: a `system.note` (`elsewhere: true`, so it reaches the phone
@@ -916,7 +935,7 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   are read together), and when a turn ends with a card (one its CLI opened by itself too), against threads he wrote in
   during the last day. A thread's opening prompt counts as his only when nothing else started the thread. Not for ticked asks, rule asks or a coordinator's card.
   Mike, 9 Dec 2026: he picked a fix in one thread and started a job in another, and a third thread's card, written
-  before either, still asked whether to start both. More in runner/src/experiments/crossThreadSharing.md.
+  before either, still asked whether to start both. More in docs/guide.md, "Between related threads".
 
 ```ts
 type Ask = { action: string; where?: string; reply?: string; why?: string; options?: string[]; optionNotes?: string[]; suggested?: number; links?: AskLink[] }
@@ -1012,3 +1031,26 @@ the summary for older apps.
 
 The inbox guess archives through the quiet inbox (docs/protocol/threads.md,
 "A quiet inbox" and "Inbox guess"); a thread it archives is then `archived` like any other.
+
+### Event watches (eventWatches desktop experiment)
+
+The `watch_for_event` tool registers one watch for its own thread. The next successful
+end_turn with nothing pending puts the thread to sleep. The first matching event or deadline
+ends the whole watch. A manual wake or new message cancels it. The runner owns the watch
+and only its local desktop receives the controls. Older clients see the ordinary sleep and
+wake notes. External replies follow the same restrictions as incoming mail.
+
+A Slack source takes a Slack member ID and an exact conversation. A message permalink
+watches replies to that message. A DM link ending in `/archives/D…` watches new
+top-level messages by that member in that DM, including a message to oneself. DMs
+carry `directMessage: true` on the source in the summary. Missing means the usual
+threaded reply. The reader returns metadata only, never message text.
+
+ThreadSummary.eventWatch is optional. It has id (revision string), title, since and until (ISO), sources
+and optional person (display name), photo (local thumbnail path), undo (true when undo is
+available) and stopped (true for a cancelled watch that can be restored). Each source has
+kind (slack, email, github or thread), label (target name), optional url, threadId, condition, status and
+checkedAt (ISO). The local desktop sends threads.editWatch with threadId, id, action
+(only, remove, stop or undo) and indices (zero-based source positions for only/remove).
+The runner refuses stale revisions. Removing the last source stops the watch. It returns
+`{ thread: ThreadSummary }` and broadcasts the change.

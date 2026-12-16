@@ -31,6 +31,7 @@ export type StartSessionOptions<Identity = Account> = {
   account: Identity;
   model?: string;
   effort?: EffortLevel; // undefined: the model's own level
+  previousEffort?: EffortLevel; // normal level before a resumed Codex turn
   permissionMode: PermissionMode;
   // Starts with setOutside on (runner/outside.ts).
   outside?: boolean;
@@ -64,6 +65,12 @@ export type StartSessionOptions<Identity = Account> = {
   // local settings and gets these instead: the same settings without the
   // parts that run anything.
   untrustedProjectSettings?: Record<string, unknown>;
+  // Claude: the folder's own settings that run something by themselves
+  // (hooks, a status line) are loaded, as the session started on Full
+  // access. Switched below Full mid-turn, the shell, edit and other
+  // servers' tools are refused until the next message starts a CLI without
+  // them (runner.sessionOptions, claudeHeld; Daybreak 253).
+  projectCommandsLive?: boolean;
   // Threadbear's self-updating main checkout (`release.checkout`), write-denied
   // to restricted threads (`main-vouch.ts`).
   followCheckout?: string;
@@ -272,7 +279,7 @@ export interface SessionSink {
 
 // id is the runner's turnId; the CLI echoes it so its turns can be told
 // apart from ones it starts by itself.
-export type UserInput = { id?: string; text: string; images: ImageRef[] };
+export type UserInput = { persistentOnce?: true; fastOnce?: true; id?: string; text: string; images: ImageRef[] };
 
 // Passed to SessionSink.exited when the session to resume doesn't
 // exist (never started, deleted in the CLI's own app, a moved home): the
@@ -410,7 +417,9 @@ export interface AgentAdapter<Identity = Account> {
   start(opts: StartSessionOptions<Identity>, sink: SessionSink): AgentSession;
   // What the account's CLI offers as models, without starting a turn.
   // Optional: a provider without a picker leaves it out.
-  models?(account: Identity, signal?: AbortSignal): Promise<ModelChoice[]>;
+  // Publish choices before slow effort checks and again before teardown.
+  // Return that same last list so the runner can skip a duplicate update.
+  models?(account: Identity, signal?: AbortSignal, onChoices?: (choices: ModelChoice[], pendingEfforts: ReadonlySet<string>) => void): Promise<ModelChoice[]>;
   // Which install its turns and model list come from now (an ACP agent's
   // binary, with the file's identity, as one can update in place): when it
   // changes, the runner reads the list again.
@@ -419,13 +428,13 @@ export interface AgentAdapter<Identity = Account> {
   // Codex: spends one of the login's usage-limit resets (Mike's click on
   // the limit box, never by itself) and reads its limits after.
   useReset?(account: Identity): Promise<UseResetResult>;
-  // Codex, Grok and Gemini: reads the login's limits without a turn
+  // Reads the login's limits without a turn
   // (limit-recheck.ts), for a login whose last reading says it's out or
-  // that has none yet, and for Gemini every limitsPollMs. null if the CLI
+  // that has none yet, and for polling providers every limitsPollMs. null if the CLI
   // said nothing.
   readLimits?(account: Identity): Promise<Extract<AdapterOutput, { kind: 'limits' }> | null>;
-  // Gemini: its turns carry no reading, so readLimits is the only one, asked
-  // when the last is this old, and soon after each of its turns ends.
+  // Read even with room when the last reading is this old. Providers
+  // without turn readings are also checked shortly after a turn.
   readonly limitsPollMs?: number;
   // The slash commands the account's CLI offers in a folder (skills
   // included), without starting a turn, for the composer's picker.

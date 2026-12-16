@@ -464,6 +464,7 @@ export const approvalsPart = {
     const body: EventBody = { type: 'approval.resolved', approvalId, decision };
     if (message) body.message = message;
     this.emit(st, body, rt.turn?.turnId);
+    if (decision === 'deny' && rt.turn && pending?.main) rt.turn.deniedApproval = true;
     // A plan's approval, however it was answered (the card, Return in the
     // composer, the phone): allowed, it goes ahead; declined, it goes back
     // for another go. Expired (a restart, Stop) leaves the plan waiting, and

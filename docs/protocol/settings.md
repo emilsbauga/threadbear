@@ -41,7 +41,13 @@ where it installs (Antigravity: `~/.local/bin/agy`, `agy` on the PATH on a Mac, 
   rule (`acp:edit`, or the exact plain command in the folder it runs in: the
   call's `workdir`, `cwd`, `workingDirectory`, `directory` or `dir`, else the
   thread's, as the disk has it: links followed before any `..`, so a link
-  pointed somewhere new isn't the folder its rule was for). A folder that
+  pointed somewhere new isn't the folder its rule was for), and only while each
+  word of the command, walked on the disk from there, goes through no link
+  but the system's own (root's, as `/tmp` is; one inside the folder counts too,
+  as it can point at `.env` or `.git/hooks`) and ends at
+  no file with a second name, and the program isn't told to follow links inside
+  a folder (`runner/src/command-targets.ts`; Codex's rules the same). After a
+  link the card that asks instead is Mike's alone (`noReview`). A folder that
   isn't there, or that reads differently tidied first (`link/..`), isn't
   covered by a rule either. The card shows the folder resolved, and as the call
   gave it when that differs, and an allow is refused if it resolves somewhere
@@ -549,13 +555,17 @@ thread to another login when the one it's on runs out of room.
   and counts one of the same provider and email as a third source beside
   Token Stats and its own turns: the newest reading wins, window by
   window, and `usage.source` is `"shared"` when another runner's was the
-  newest. A shared reading Token Stats called stale is left out, and one
+  newest. Stale Token Stats windows are left out. A reading
   that says `blocked`, taken after this runner last read the login,
   blocks it here too until a window at its limit resets, or, with none
   at its limit to say, for 30 minutes after it was read (that runner's
-  row can say blocked for good once it's away). Only readings
-  marked `byOwnerKey` (backend API 53) count, the ones the main Mac's key
-  wrote; a runner key's go to nobody, and a runner takes no unmarked one
+  row can say blocked for good once it's away). From API 139, a Claude
+  spend limit carries the absolute retry time in `usage.spendLimitUntil`.
+  It replaces that estimate. The latest such deadline for the login
+  holds even if the plan's windows go stale or a newer reading shows room.
+  Active shared deadlines survive a restart in `usage.json` until the next
+  successful poll replaces them. Only readings marked `byOwnerKey` (backend
+  API 53) count, the ones the main Mac's key wrote; a runner key's go to nobody, and a runner takes no unmarked one
   (all of them, from an older backend). Which logins a runner key's
   runner gets them for is the owner's word (Runner keys, "Shared
   logins").
@@ -610,9 +620,10 @@ thread to another login when the one it's on runs out of room.
   its `loginEndsAt` is `madeAt` plus 365 days, and the usual warning comes
   three days ahead, with New token…. A refused turn holds it out as for
   any login, until a new token. A token only runs models: claude.ai's own
-  connectors and Remote Control don't work on it. Usage readings come from
-  turns as before. Deleting the file goes back to the sign-in. When a
-  login's `yearToken` changes, its CLIs let go of their sessions once
+  connectors and Remote Control don't work on it. Usage still comes from
+  turns and, when available, a matching Claude sign-in on this machine
+  (see below). Deleting the file goes back to the sign-in. When a login's
+  `yearToken` changes, its CLIs let go of their sessions once
   their turns end, so the next turn runs on the new token, and a refusal
   on it is taken back. Each token read, whole and without its prefix, is
   a known value to the secret scrubbing, and the file a secrets file.
@@ -762,28 +773,33 @@ thread to another login when the one it's on runs out of room.
   login isn't OK, or isn't in its pool any more, it moves first. A thread
   stays on one login as long as it can, since every move costs a cold
   prompt cache.
-- **Where it moves.** A thread whose request chose a specific model moves
-  automatically only to logins of the same provider that list that model.
-  This applies before a turn, after a limit or sign-out, and while waiting
-  for room. A native choice made before its list arrived matches picker
-  ids first, then resolved ids. A thread using the default model takes
-  the pool's pick of its provider (Which login), leaving out the one
-  it's on. If none has room,
-  it uses the first other provider in pool order with a login with room:
-  a cross-provider move, a handoff like any
-  provider change, onto that provider's default model
+- **Where it moves.** A pool thread whose request chose a specific model
+  prefers logins of the same provider that list that model and have room
+  for it (native choices made before a list arrived match picker ids
+  first, then resolved ids). When no login in the pool has room for that
+  model, the thread falls back to the next available model on a login in
+  the pool (first on the same provider — for example Opus when Claude's
+  Weekly Fable quota runs out — then the first other provider in pool
+  order with room, main providers before backups), unless a schedule
+  explicitly opted out with `modelFallback: false`. A cross-provider move
+  hands off like any provider change onto that provider's default model
   (`defaults.models[provider]`, else the account's own) and effort. A
   thread that spilled over stays there; it doesn't move back by itself. If
   nothing in the pool has room before a turn, the turn starts where it is.
 - **A turn that hits the limit.** A pool thread's turn that ends `failed`
   with `errorKind: "usageLimit"` marks its login blocked (until the window
-  at its limit resets, or 30 minutes if no reset is known), moves, and
-  sends a runner-origin message: "Your last login hit its usage limit
-  partway through that turn, so this thread has moved to another one.
-  Carry on from where you left off." If that carry-on turn hits the limit
-  too, it moves on again while another login has room (since 12 Nov 2026;
-  it used to wait after one move). It can't loop: each login that runs dry
-  stays blocked until its window resets.
+  at its limit resets, or 30 minutes if no reset is known) — unless only a
+  model-specific quota ran out (such as Claude's `Weekly Fable` window or
+  one of Antigravity's two quota groups) while the login still has room
+  for other models, in which case only that model window/group is marked
+  exhausted and the login stays usable for other models. It then moves (or
+  switches model on the same login) and sends a runner-origin message:
+  "Your last login hit its usage limit partway through that turn, so this
+  thread has moved to another one. Carry on from where you left off." If
+  that carry-on turn hits the limit too, it moves on again while another
+  login has room (since 12 Nov 2026; it used to wait after one move). It
+  can't loop: each login or model window that runs dry stays out until its
+  window resets.
 - **Signed out** (since 16 Nov 2026; Codex since 1 Dec 2026). From Claude Code 2.1.325 a Claude
   sign-in ends 28 days after it was made, and the CLI can't renew it: every
   turn fails with `errorKind: "auth"` until someone signs in again through
@@ -869,8 +885,17 @@ thread to another login when the one it's on runs out of room.
   still never spends one by itself. The hint changes on its own at the
   moment a reset comes within 3 days of expiring and when it expires, so the
   usage store wakes then and clients get `accounts.updated`.
-- **Rechecking a login that's out** (since 17 Nov 2026). Readings only
-  come from turns, and pools skip a login that reads as out, so a login
+- **Claude plan usage.** A minute after startup and every ten minutes,
+  the runner checks Claude logins due for a reading. Opening Usage or
+  pressing Refresh can bring that forward. Claude Code answers `get_usage`
+  without a prompt, with tools and transcript scanning off. A turn already
+  reports usage, so it triggers no extra read. A year-long token can only
+  run models. For usage the CLI uses the folder's regular sign-in, and the
+  runner checks the email before applying a reading to a token login here.
+  A missing or unsupported reply leaves the previous numbers in place.
+  Newer turn readings win, and a model's own week never blocks the login.
+- **Rechecking a login that's out** (since 17 Nov 2026). Pools skip a login
+  that reads as out, so a login
   reset outside Threadbear (a reset used in Codex) read 0% until its old
   reset time. Every 10 minutes (the first a minute after start) the runner
   reads each login whose reading says blocked or under 1% again, if that

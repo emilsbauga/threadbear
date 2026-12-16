@@ -416,7 +416,7 @@ test('artifactsList gives the owner every page for the Live pages list, and neve
     change: { action: 'sync', title: 'Phone sizes', storageId: b.file('html-v1', 2048), digest: DIGEST_A },
   });
   // A row from before visibility and sources: inline HTML, public, made by the CLI.
-  await b.ctx.db.insert('artifacts', { slug: 'c'.repeat(32), title: 'Old report', html: '<p>old</p>' });
+  const legacyId = await b.ctx.db.insert('artifacts', { slug: 'c'.repeat(32), title: 'Old report', html: '<p>old</p>' });
   const rows = await call(b.ctx, sync.artifactsList, { key: OWNER });
   assert.equal(rows.length, 2);
   const row = rows.find((r: { title: string }) => r.title === 'Phone sizes');
@@ -428,8 +428,13 @@ test('artifactsList gives the owner every page for the Live pages list, and neve
   assert.equal(typeof row.updatedAt, 'number');
   assert.deepEqual(
     rows.find((r: { title: string }) => r.title === 'Old report'),
-    { url: `https://site.example/a/${'c'.repeat(32)}`, title: 'Old report', visibility: 'public', hasTables: false },
+    { url: `https://site.example/a/${'c'.repeat(32)}`, title: 'Old report', visibility: 'public', hasTables: false, updatedAt: (await b.ctx.db.get(legacyId))?._creationTime },
   );
+  const slug = slugFromUrl(mine.url);
+  assert.deepEqual(await call(b.ctx, sync.artifactPreview, { key: OWNER, slug }), { download: 'https://files.example/html-v1' });
+  assert.deepEqual(await call(b.ctx, sync.artifactPreview, { key: OWNER, slug: 'c'.repeat(32) }), { html: '<p>old</p>' });
+  assert.equal(await call(b.ctx, sync.artifactPreview, { key: OWNER, slug: 'd'.repeat(32) }), null);
+  await assert.rejects(call(b.ctx, sync.artifactPreview, { key: 'someone-else', slug }));
   assert.ok(!JSON.stringify(rows).includes('<p>old</p>'));
   await assert.rejects(call(b.ctx, sync.artifactsList, { key: 'someone-else' }));
 });
@@ -444,6 +449,10 @@ test('ConvexSync lists hosted pages only from an owner backend of API 137, with 
       version: '0.1.0',
       startedAt: '2026-12-11T00:00:00Z',
       home: tmpDir('artifact-list-sync'),
+      download: async (url) => {
+        assert.equal(url, 'https://files.example/preview');
+        return Buffer.from('<p>Stored page</p>');
+      },
       runner: {
         onNotification: (fn) => h.runner.onNotification(fn),
         list: (inc) => h.runner.list(inc),
@@ -453,9 +462,10 @@ test('ConvexSync lists hosted pages only from an owner backend of API 137, with 
       clock: h.clock,
       log: nullLogger,
       publish: () => {},
-      post: async (_kind, fn) => {
+      post: async (_kind, fn, args) => {
         asked.push(fn);
         if (fn === 'sync:heartbeat') return { apiVersion };
+        if (fn === 'sync:artifactPreview') return args.slug === 'a'.repeat(32) ? { html: '<h1>RSVP</h1>' } : { download: 'https://files.example/preview' };
         if (fn === 'sync:artifactsList') return [{ url: `https://test.convex.site/a/${'a'.repeat(32)}`, title: 'RSVP', visibility: 'public', hasTables: true, source: SOURCE }];
         return null;
       },
@@ -472,7 +482,20 @@ test('ConvexSync lists hosted pages only from an owner backend of API 137, with 
   assert.equal(rows?.length, 1);
   assert.equal(rows?.[0].source, SOURCE);
   assert.match(rows?.[0].url ?? '', /\/a\/a{32}$/);
+  assert.ok(rows);
+  assert.deepEqual(await now.cs.fetchArtifactPreview(rows[0].url), { html: '<h1>RSVP</h1>' });
+  assert.deepEqual(await now.cs.fetchArtifactPreview(`https://test.convex.site/a/${'b'.repeat(32)}`), { html: '<p>Stored page</p>' });
+  await assert.rejects(now.cs.fetchArtifactPreview('https://example.org/other'), /page link/);
   now.cs.stop();
+
+  const listOnly = make(139);
+  listOnly.cs.start();
+  await tick();
+  await tick();
+  assert.equal((await listOnly.cs.artifactsList())?.length, 1);
+  await assert.rejects(listOnly.cs.fetchArtifactPreview(rows[0].url), /Update/);
+  assert.ok(!listOnly.asked.includes('sync:artifactPreview'));
+  listOnly.cs.stop();
 
   const old = make(ARTIFACT_LIST_API_VERSION - 1);
   old.cs.start();
@@ -480,5 +503,7 @@ test('ConvexSync lists hosted pages only from an owner backend of API 137, with 
   await tick();
   assert.equal(await old.cs.artifactsList(), undefined);
   assert.ok(!old.asked.includes('sync:artifactsList'));
+  await assert.rejects(old.cs.fetchArtifactPreview(rows[0].url), /Update/);
+  assert.ok(!old.asked.includes('sync:artifactPreview'));
   old.cs.stop();
 });

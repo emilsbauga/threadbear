@@ -504,7 +504,13 @@ impl SettingsWindow {
                 which,
             }));
             let (cache, cached) = (self.reviewer_pickers.clone(), id.clone());
+            let app = self.app.clone();
             let add = Popover::new(SharedString::from(format!("{id}-popover")))
+                .on_open_change(move |open, _, cx| {
+                    if *open {
+                        crate::composer_chips::refresh_picker_models(&app, None, cx);
+                    }
+                })
                 .anchor(Anchor::TopLeft)
                 .trigger(
                     Button::new(SharedString::from(id))

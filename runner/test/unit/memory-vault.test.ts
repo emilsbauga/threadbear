@@ -1939,6 +1939,73 @@ test('brief index: one in sections, or prose, is cut at a line end and says how 
   assert.match(para, /^# Crew\nword word .*…\n\(Cut here for length\.\)$/);
 });
 
+test('memoryVault.dream starts the Dreamer pass and returns immediately with running status', async () => {
+  const vault = new MemoryVault({ dataDir: tmp(), token: 'tok', git: false });
+  let running = false;
+  let started = 0;
+  let release: () => void = () => {};
+  let finished: () => void = () => {};
+  const done = new Promise<void>((resolve) => {
+    finished = resolve;
+  });
+  const errors: unknown[] = [];
+  const methods = memoryVaultMethods({
+    vault,
+    on: () => true,
+    ensureImported: () => {},
+    dreamStatus: () => ({ running, pendingThreads: 0 }),
+    dreamNow: () => {
+      started++;
+      running = true;
+      return new Promise<void>((resolve) => {
+        release = resolve;
+      }).finally(() => {
+        running = false;
+        finished();
+      });
+    },
+    onDreamError: (e) => errors.push(e),
+    publish: () => {},
+  });
+
+  const reply = await Promise.race([
+    Promise.resolve(methods['memoryVault.dream']!({})),
+    new Promise<string>((resolve) => setImmediate(() => resolve('not-immediate'))),
+  ]);
+  assert.notEqual(reply, 'not-immediate', 'memoryVault.dream must not block on the full Dreamer pass');
+  assert.equal(started, 1);
+  assert.deepEqual((reply as { memoryVault: { dreamer?: { running: boolean; pendingThreads: number } } }).memoryVault.dreamer, {
+    running: true,
+    pendingThreads: 0,
+  });
+  release();
+  await done;
+  assert.equal(running, false);
+  assert.equal(errors.length, 0);
+
+  // A rejected pass reports through onDreamError instead of an unhandled rejection.
+  let gotError: (e: unknown) => void = () => {};
+  const errorReported = new Promise<unknown>((resolve) => {
+    gotError = resolve;
+  });
+  const failing = memoryVaultMethods({
+    vault,
+    on: () => true,
+    ensureImported: () => {},
+    dreamStatus: () => ({ running: false, pendingThreads: 0 }),
+    dreamNow: () => Promise.reject(new Error('boom')),
+    onDreamError: (e) => {
+      errors.push(e);
+      gotError(e);
+    },
+    publish: () => {},
+  });
+  failing['memoryVault.dream']!({});
+  const reported = await errorReported;
+  assert.equal(errors.length, 1);
+  assert.match(String(reported), /boom/);
+});
+
 test('brief index: with no snapshot to read, a cut names no file', () => {
   assert.match(clipProse(Array.from({ length: 300 }, (_, i) => `- Rule ${i}: something to keep to.`).join('\n'), 6_000), /\n\(Cut here for length: \d+ more lines, not shown\.\)$/);
   const out = clipIndex(indexOf(250), 6_000, undefined, 200);

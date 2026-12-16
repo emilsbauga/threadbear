@@ -66,6 +66,15 @@ Feature: The open card in the composer
     And I press Return
     Then the transcript shows my message "1. Accept the new agreement in App Store Connect"
 
+  @card.answers
+  Scenario: A decision row keeps its description with the answer
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    Then the decision shows "Ship it" with "Use the new depth matte for the next build"
+    And the decision shows "Keep testing" with "Run one more benchmark clip first"
+    When I press answer 2 of ask 1 on the card
+    Then ask 1 on the card is answered "Keep testing"
+
   @card.collapse
   Scenario: Scrolling past the open card shows a sticky bar that jumps back to it
     When I open the thread "Morning brief"
@@ -171,6 +180,12 @@ Feature: The open card in the composer
     And the done card lists "2 files in the worktree aren't committed" as still open
 
   @card.review
+  Scenario: A missing verdict is visible above the reply
+    When I open the thread "Tidy the imports in the uploader"
+    And the agent there finishes a turn without a review verdict
+    Then the transcript's review line says "Not reviewed · No verdict received"
+
+  @card.review
   Scenario: Another lab's findings show in the transcript, not on the done card
     When I open the thread "Tidy the imports in the uploader"
     And the agent there finishes a turn another lab reviewed
@@ -204,7 +219,7 @@ Feature: The open card in the composer
     When I send my picks
     Then the transcript shows my message "2. Check who gets the beta" with the chip "picture: Picture 1"
 
-  # Through the answer's own button, which moves a paged card on to the
+  # Through the answer's own row, which moves a paged card on to the
   # next ask, so Return finds the one still open already in front.
   @card.returnflow
   Scenario: Return beeps when the ask still open is the one in front
@@ -224,3 +239,12 @@ Feature: The open card in the composer
     Then the card in the composer says "Needs you"
     When I rest on link 1 of ask 1 on the card
     Then the card shows the peek "See the list of repos | github.com/alex-example?tab=repositories"
+
+  @card.somethingelse @card.answers
+  Scenario: A repeated question keeps my draft when its position changes
+    When I open the thread "Ship the beta to TestFlight"
+    And I write "Only internal testers" as my own answer to ask 2
+    And the next turn asks about the beta group again before a new question
+    Then the card in the composer asks "1. Check who gets the beta"
+    And the card in the composer asks "2. When should the beta go out?"
+    And ask 1 on the card is answered "something else: \"Only internal testers\""

@@ -273,7 +273,13 @@ only way the app opens another runner's thread.
   ceiling, held back as its sender is. An older backend would drop the
   mark, so the send is refused with "works once your Convex backend is
   updated"; a runner from before 9 Dec 2026 ignores it and takes the words
-  as his, as before),
+  as his, as before; one with `origin: "runner"`, a note from this
+  runner's own tools sent with the owner's key (a red CI watch, a
+  check-in), goes with `by: "runner"`, its `wakeReason`, `ceiling` and
+  `outside` and no `answers`, from backend API 138, and that runner sends it
+  on as its own note (`origin: "runner"`), not Mike's words; an older
+  backend refuses it the same way, and a runner from before 13 Dec 2026
+  takes it as his),
   `threads.interrupt`, `approvals.respond`, `secrets.answer` (sealed to the
   other runner's key from its row, as the phone seals it, so the value
   never reaches the backend in the clear), `threads.markSeen` (only when
@@ -339,8 +345,20 @@ only way the app opens another runner's thread.
   thread's id (API 136), and that runner records it as started by that
   thread (`startedBy: { kind: "thread", label: "Agent", threadId }`,
   `detached`), with its first message `notOwner`, so it isn't one the user
-  started. It's `detached` because that runner can't tell whether its result
-  reaches its starter, so it is never put away as a finished helper. The
+  started. It's `detached`, as its starter isn't on that runner. One
+  `create_thread` with `runner` started from the main Mac, whose replies
+  the main Mac passes back to its starter ("Reporting back"), also carries
+  `passedBack: true` (API 138; dropped by an older backend), kept as
+  `startedBy.passedBack`, and is put away as a finished helper (threads.md,
+  "A quiet inbox") while its starter isn't on its runner. A move drops it
+  (the main Mac stops passing back replies of one moved onto it). If the
+  starter itself moves off the main Mac, its replies stop being passed
+  back but the helper can still be put away: it's in the archive, not
+  lost. It's only ever
+  this runner's own word (`relay.create`'s own argument, never a caller's
+  `startedBy`), and never with `nested: false`, the user asking for a
+  thread of his own. Any other is never put away: that runner can't tell
+  whether its result reaches its starter. The
   brief's first line still names the thread, but only holds the message to
   the new thread's mode: the user pasting such a line is still the user. A
   backend from before API 136 would drop both and that runner take the

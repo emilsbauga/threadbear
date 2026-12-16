@@ -190,7 +190,10 @@ for (const createdAway of [false, true]) test(`the production scheduler runs a d
     schedule ??= (await client.call('schedules.create', params)).schedule;
     assert.ok(schedule, 'the primary returned the schedule');
     const state = checkStateFile(home, schedule.id);
-    await patiently(() => fs.existsSync(state));
+    // A check put off ('later': the thread's folder not known here yet, as
+    // the handover settles) waits for the scheduler's next 30 s tick, so on a
+    // loaded box one PATIENCE_MS can run out across two of them (Dec 2026).
+    await patiently(() => fs.existsSync(state), 20, 3 * PATIENCE_MS);
     assert.equal(fs.readFileSync(state, 'utf8').trim(), cwd, primary.out());
     const saved = new PatchTrust({ file: path.join(home, 'patch-trust.json') });
     assert.equal(saved.checkApproved(check, cwd).approved, true);

@@ -11,6 +11,7 @@
 // its own file up once, keeps a live copy of the whole table (and a copy on
 // disk for when the backend can't be reached), and sends only its own,
 // each run taken with a claim first so it's sent once.
+import { experimentOn } from './experiments.ts';
 import { screensOn, withScreens } from './runner-screens.ts';
 import type { ScreenInfo } from './screen.ts';
 import { CheckRefused, type CheckCard } from './patch-trust.ts';
@@ -127,6 +128,10 @@ type Hold = { kind: 'due' | 'request'; expect: string; lost: boolean; timer?: Ti
 // convex/sync.ts claimSchedule's claim lasts 2 minutes; renewed well inside it.
 const CLAIM_RENEW_MS = 45_000;
 const runKey = (r: RanParams) => `${r.scheduleId}\n${r.lastRun.at}\n${r.lastRun.outcome}\n${r.lastRun.threadId ?? ''}`;
+type Outcome = NonNullable<Schedule['lastRun']>;
+type ScheduleHistory = { id: string; createdAt: string; runs: Outcome[] };
+const MAX_HISTORY = 100;
+
 // The same run: two can share a millisecond (a run now straight after one
 // that failed), so the time alone doesn't say.
 const sameRun = (a: Schedule['lastRun'], b: NonNullable<Schedule['lastRun']>) => !!a && a.at === b.at && a.outcome === b.outcome && a.threadId === b.threadId;
@@ -352,6 +357,8 @@ export class Scheduler {
   // One file a run, so two runner processes in a handover never write over
   // each other's (a list in one file would need a lock).
   private runsDir: string;
+  // Local observations only. Never attach history to a record sent to sync.
+  private history = new Map<string, ScheduleHistory>();
 
   constructor(deps: {
     runner: ScheduleRunner;
@@ -870,7 +877,16 @@ export class Scheduler {
 
   start(): void {
     if (this.refuse) return;
-    const saved = readJsonSync<{ version?: number; schedules?: ScheduleRecord[] }>(this.file);
+    const saved = readJsonSync<{ version?: number; schedules?: ScheduleRecord[]; history?: ScheduleHistory[] }>(this.file);
+    const logRuns = experimentOn(this.home, 'scheduleRunLog');
+    if (logRuns && Array.isArray(saved?.history)) {
+      for (const entry of saved.history) {
+        if (entry && Array.isArray(entry.runs)) {
+          const runs = entry.runs.filter((r) => typeof r?.at === 'string' && typeof r.outcome === 'string').slice(0, MAX_HISTORY);
+          this.history.set(entry.id, { ...entry, runs });
+        }
+      }
+    }
     if (!saved && fs.existsSync(this.file)) this.log.error('schedules.json could not be read; starting with none', { file: this.file });
     // Version 2 is the backend's copy. With sync on it stays one (nothing is
     // sent until the backend is attached and says so); with sync turned off
@@ -885,6 +901,7 @@ export class Scheduler {
         delete s.runRequestedAt;
       }
       this.setItem(s.id, s);
+      if (logRuns) this.rememberOutcome(s);
       // The backend's copy from last time: one missing from its first
       // snapshot now was deleted while this runner was away.
       if (copy && this.syncOn) this.shown.add(s.id);
@@ -1215,6 +1232,26 @@ export class Scheduler {
     return out;
   }
 
+  private rememberOutcome(rec: ScheduleRecord): Outcome[] {
+    const previous = this.history.get(rec.id);
+    const runs = previous?.createdAt === rec.createdAt ? previous.runs : [];
+    const latest = rec.lastRun;
+    if (latest && typeof latest.at === 'string' && !runs.some((r) => sameRun(r, latest))) {
+      runs.unshift({ ...latest, ...(typeof latest.note === 'string' ? { note: latest.note.slice(0, 1024) } : {}) });
+      runs.sort((a, b) => b.at.localeCompare(a.at));
+      if (runs.length > MAX_HISTORY) runs.length = MAX_HISTORY;
+    }
+    if (runs.length) this.history.set(rec.id, { id: rec.id, createdAt: rec.createdAt, runs });
+    else this.history.delete(rec.id);
+    return runs;
+  }
+
+  listHistory(id: string): Outcome[] {
+    const rec = this.mustGet(id);
+    if (!experimentOn(this.home, 'scheduleRunLog')) return rec.lastRun ? [rec.lastRun] : [];
+    return [...this.rememberOutcome(rec)];
+  }
+
   list(threadId?: string): Schedule[] {
     return this.listRecords(threadId).map((s) => this.view(s));
   }
@@ -1332,7 +1369,7 @@ export class Scheduler {
     const away = runnerId !== this.self.id;
     if (p.accountId && p.poolId) throw bad('Give accountId or poolId, not both: a pool picks the login.');
     if (p.provider && !p.poolId) throw bad('provider is for a schedule with a poolId: a login has its own.');
-    if (p.modelFallback && (p.threadId || !p.poolId || !p.model?.trim())) throw bad('modelFallback needs a named pool and model on a new-thread schedule.');
+    if (p.modelFallback !== undefined && (p.threadId || !p.poolId || !p.model?.trim())) throw bad('modelFallback needs a named pool and model on a new-thread schedule.');
     if (away && p.threadId) throw bad("A schedule that sends to a thread runs on that thread's runner; leave runnerId out.");
     if (p.threadId && p.starThreads) throw bad("starThreads is for a schedule that starts a new thread each time; star the thread itself instead.");
     const now = this.iso();
@@ -1373,7 +1410,7 @@ export class Scheduler {
       if (p.permissionMode) rec.permissionMode = p.permissionMode;
       if (p.starThreads) rec.starThreads = true;
     }
-    if (p.modelFallback) rec.modelFallback = true;
+    if (p.modelFallback !== undefined) rec.modelFallback = p.modelFallback;
     if (p.check?.trim()) rec.check = checkedCheck(p.check);
     if (p.checkTimeoutSecs !== undefined) rec.checkTimeoutSecs = checkedTimeout(p.checkTimeoutSecs);
     if (p.createdBy) rec.createdBy = p.createdBy;
@@ -1537,9 +1574,9 @@ export class Scheduler {
         if (p.provider) throw bad('provider is for a schedule with a poolId: a login has its own.');
         delete rec.provider;
       }
-      if (p.modelFallback && (!rec.poolId || !rec.model?.trim())) throw bad('modelFallback needs a named pool and model on a new-thread schedule.');
-      if (p.modelFallback === true) rec.modelFallback = true;
-      else if (p.modelFallback === false || !rec.poolId || !rec.model?.trim()) delete rec.modelFallback;
+      if (p.modelFallback !== undefined && (!rec.poolId || !rec.model?.trim())) throw bad('modelFallback needs a named pool and model on a new-thread schedule.');
+      if (!rec.poolId || !rec.model?.trim()) delete rec.modelFallback;
+      else if (p.modelFallback !== undefined) rec.modelFallback = p.modelFallback;
       if (p.effort !== undefined) setOrDelete(rec, 'effort', p.effort);
       if (p.permissionMode !== undefined) rec.permissionMode = p.permissionMode;
       if (p.starThreads === true) rec.starThreads = true;
@@ -1689,7 +1726,10 @@ export class Scheduler {
     }
     this.notMidCheck(rec);
     const res = await this.send(rec, true, this.keptFor(rec), undefined, by);
-    if (res.outcome !== 'sent') throw new RpcError(ErrorCode.other, res.note ?? "Couldn't run it.");
+    if (res.outcome !== 'sent') {
+      if (experimentOn(this.home, 'scheduleRunLog')) this.changed();
+      throw new RpcError(ErrorCode.other, res.note ?? "Couldn't run it.");
+    }
     // A one-off run now has used its time: that slot isn't due again.
     const slot = rec.at ? rec.nextRunAt : undefined;
     if (this.mode === 'local') this.completeLocal(rec, rec.at ?? rec.nextRunAt, true);
@@ -2633,7 +2673,13 @@ export class Scheduler {
     const stored = [...this.items.values()];
     const version = this.mode === 'backend' ? 2 : 1;
     try {
-      atomicWriteFileSync(this.file, `${JSON.stringify({ version, schedules: stored }, null, 2)}\n`);
+      const enabled = experimentOn(this.home, 'scheduleRunLog');
+      if (enabled) {
+        for (const id of this.history.keys()) if (!this.items.has(id)) this.history.delete(id);
+        for (const rec of stored) this.rememberOutcome(rec);
+      } else this.history.clear();
+      const history = enabled ? [...this.history.values()] : undefined;
+      atomicWriteFileSync(this.file, `${JSON.stringify({ version, schedules: stored, history }, null, 2)}\n`);
       this.saveFailed = false;
     } catch (e) {
       // Said once until it saves, as it reaches Sentry.
@@ -2759,6 +2805,7 @@ function setOrDelete<K extends 'model' | 'effort'>(rec: ScheduleRecord, key: K, 
 
 export function scheduleMethods(s: Scheduler): Record<string, (p: Record<string, unknown>) => unknown> {
   return {
+    'schedules.history': (p) => ({ runs: s.listHistory(reqStr(p, 'scheduleId')) }),
     'schedules.list': (p) => ({ schedules: s.list(str(p, 'threadId')) }),
     'runners.list': async () => ({ runners: await s.runners() }),
     'schedules.create': async (p) => ({

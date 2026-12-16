@@ -13,6 +13,7 @@ import { MAX_NAMED_RUNS, namedRun, type NamedRun, type RunsWait } from './ci-run
 export type Needs = { needs: NeedsWho; asks?: Ask[]; next?: string[]; nextPick?: 'one'; nextSuggested?: number; afterJobs?: true };
 
 export const END_TURN_TOOL = 'end_turn';
+export const ANSWER_DESCRIPTION_REQUIRED = 'Give each option a label and a description in { label, does }. Explain what picking it does.';
 // As the CLIs name it: under threadbear-mcp.ts's SERVER_NAME, which lives
 // here too so the adapters needn't import the server.
 export const END_TURN_FULL_NAME = `mcp__threadbear__${END_TURN_TOOL}`;
@@ -92,7 +93,7 @@ export function needsFromTool(input: unknown): Needs | undefined {
     if (reply) ask.reply = reply;
     const why = clipText(r.why, MAX_ACTION);
     if (why) ask.why = why;
-    // An answer is a label, or with one reply { label, does }: does says
+    // Old records can have just a label. New answers use { label, does }: does says
     // what happens if Mike picks it, drawn under its label on the card.
     const answers = (Array.isArray(r.options) ? r.options : [])
       .map((o) => (o && typeof o === 'object' ? { label: str((o as Record<string, unknown>).label, MAX_SHORT), does: clipText((o as Record<string, unknown>).does, MAX_SHORT) } : { label: str(o, MAX_SHORT), does: undefined }))
@@ -846,6 +847,21 @@ const NOT_TO_PRESS = /\b(?:delet(?:e|es|ed|ing|ion)|remov(?:e|es|ed|ing)|erase|w
 // Curly apostrophes as typed on a phone or by some models, markdown links as
 // their words, and bold or italics, so they don't hide the words.
 const plain = (s: string) => s.replace(/[‘’]/g, "'").replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`]/g, '').trim();
+
+// Only direct go-aheads. A step or a request for information can take
+// free text ("Send me the URL?", "Can I get your address?").
+export const APPROVAL_CHOICES_REQUIRED = 'Not ended: this approval needs choices.';
+const ASKS_PERMISSION = /^(?:shall i|should i|want me to|do you want me to|would you like me to|ok(?:ay)? (?:to|if))\b/i;
+const APPROVAL_ACTION = /^(?:(?:(?:can|may) i|ready to|is it ok(?:ay)? to) )?(?:merge|land|deploy|publish|release|send(?! (?:me|over|(?:a |the )?(?:screenshot|photo|recording|log|file))\b)|post(?! .*\bhere\b)|push|ship|install|run(?! .*\bpaste\b)|spend|buy|pay|delete|approve|go ahead|proceed)\b/i;
+export function isMissingApprovalChoices(ask: Ask): boolean {
+  if ((ask.options?.length ?? 0) >= 2) return false;
+  const source = plain(ask.action + ' ' + (ask.why ?? ''));
+  const end = source.indexOf('?');
+  if (end < 0) return false;
+  const question = source.slice(0, end).split(/(?<=[.!])\s+/).at(-1) ?? '';
+  return ASKS_PERMISSION.test(question) || APPROVAL_ACTION.test(question);
+}
+
 export function handsOverAStep(asks: Ask[]): boolean {
   // An ask that opens a review is a pick; the card's other asks still count.
   const steps = asks.filter((a) => !a.links?.some((l) => l.url.startsWith('review:')) && !NOT_TO_PRESS.test(plain([a.action, a.why, ...(a.optionNotes ?? [])].join(' '))));
@@ -1129,13 +1145,13 @@ const END_TURN_ASKS =
   'needs "nothing" when the work is finished (or still going by itself) and nothing waits on the user. ' +
   'needs "you" when it does: an approval, a decision, a key, something to look at, a question. Give one ask per thing they have to do, most blocking first. ' +
   ONLY_THEY_CAN_TRY +
-  'The asks are your "What I need from you" list: the user reads and answers them in a card under your message, each drawn as one paragraph of message text, its action then its why, with its buttons under it. So don\'t also list them in your message. ' +
+  'The asks are your "What I need from you" list: the user reads and answers them in a card under your message, each drawn as one paragraph of message text, its action then its why, with its answers under it. So don\'t also list them in your message. ' +
   'Write each ask the way you would in that list, so it makes sense on its own to someone who has forgotten everything: action is its first sentence, the thing to do or the question ("Next time you leave the room, take your phone and leave the laptop idle on power."); why carries on the same paragraph with what it is about and what you want back, in a sentence or two ("It should lock within a minute of you going. Tell me whether it did, and I\'ll tune the Bluetooth cutoff."). Say where in it when it matters (System Settings › Bluetooth), and name things rather than places (not "Slack #channel", but "Your Slack draft to Emily names the automation guy Hayden; he is Pete"). When one ask is several questions, end its why with them as a short markdown list, one per line, rather than running them together; choices go in options, not the list, with suggested for your pick. ' +
   'Give links whenever there is somewhere to go to do it or judge it: the page to log in on, the Slack message (its permalink), the PR, the preview, the file or screenshot to look at, the project to open (a path opens in its own app, e.g. a .key file in Keynote), review:<id> for a show_options review in this thread (its window, to compare and pick), or thread:<id> when the step is in another thread (that thread, to answer it there). Each is a button on the ask, so title it as the action ("Open login page", "Open the Slack message", "Open Short 4 in Tandem"). ' +
   // Mike, 29 Oct: an ask said "Look at the screenshots in Highlights" in
   // plain words over a "See the tab" button for the same screenshot.
   'The paragraph is markdown, so where action or why names the thing a link opens, make those words a link to the same url ("Look at [the pairing screenshot](/Users/you/shots/pair.png) and say whether to land it."): the user can hover them for a peek or click them, and the button stays as the next step. ' +
-  'Every decision or yes/no question needs options: 2 to 4 short likely answers, e.g. ["Go", "Not yet"] or ["Merge", "Test locally first"], with suggested: the index of the one you would pick. "Say go for X, or name another" is a decision too: give ["Go", ...the other candidates]. The user can always write their own answer instead, so options never box them in. ' +
+  'Give 2 to 4 options for every decision or yes/no question, each with a short label and what it does, e.g. { label: "Merge", does: "Publish the changes on main" }. Set suggested to the index of your pick. The user can always write their own answer. ' +
   TRY_IT_FIRST +
   // Mike, 30 Oct & 26 Nov 2026: follow-ups in closing prose over a plain Done card
   // get forgotten; encourage real follow-ups and optional next-direction forks without filler.
@@ -1318,14 +1334,14 @@ export function strayAskFields(input: unknown): string[] {
 }
 export function strayAskProblem(fields: string[], oneReply: boolean): string {
   const named = fields.map((f) => `\`${f}\``).join(', ');
-  const inside = oneReply ? 'asks: [{ question, options: [{ label, does }] }]' : 'asks: [{ action, why, options: [...] }]';
+  const inside = oneReply ? 'asks: [{ question, options: [{ label, does }] }]' : 'asks: [{ action, why, options: [{ label, does }] }]';
   return `${named} ${fields.length === 1 ? "isn't one of end_turn's own fields" : "aren't end_turn's own fields"}, so the card would have no ask. Each ask goes inside asks, one object per thing to answer: ${inside}.`;
 }
 
 export function endTurnMisfit(problem: string, oneReply: boolean): string {
   const shape = oneReply
-    ? '{ headline?, needs?, asks?: { question, options?: { label, does? }[], suggested?, links? }[], next?, nextPick?, nextSuggested?, archive?, snooze?, waitFor?, waitForRuns? }, then write your reply after it, as ordinary text: that reply is the only text the user sees from the turn.'
-    : '{ needs?, summary?: string[], asks?: { action, why, reply?, options?: string[], suggested?, links? }[], next?, nextPick?, nextSuggested?, archive?, snooze?, waitFor?, waitForRuns? }, after writing your reply as ordinary text, with nothing after the call.';
+    ? '{ headline?, needs?, asks?: { question, options?: { label, does }[], suggested?, links? }[], next?, nextPick?, nextSuggested?, archive?, snooze?, waitFor?, waitForRuns? }, then write your reply after it, as ordinary text: that reply is the only text the user sees from the turn.'
+    : '{ needs?, summary?: string[], asks?: { action, why, reply?, options?: { label, does }[], suggested?, links? }[], next?, nextPick?, nextSuggested?, archive?, snooze?, waitFor?, waitForRuns? }, after writing your reply as ordinary text, with nothing after the call.';
   return `Not ended: those arguments don't fit end_turn.\n${problem}\nCall it with ${shape} Go by this rather than the tool's description, which can be out of date in a session this old, and reloading it won't change that.`;
 }
 
@@ -1424,7 +1440,7 @@ export function replyAsksNudge(sentence: string): string {
   const quoted = sentence.length > 160 ? `${sentence.slice(0, 160)}…` : sentence;
   return (
     `${REPLY_ASKS} ("${quoted}"), but your end_turn said nothing is needed, so the thread shows as done with no card to answer on. ` +
-    'If you need their answer before you can go on, call end_turn again now with needs "you" and that question in asks, one entry per question, each with its likely answers: asks: [{ question, options: [{ label }] }] (a go-ahead takes "Go" and "Not yet"). ' +
+    'If you need their answer before you can go on, call end_turn again now with needs "you" and that question in asks, one entry per question, each with its likely answers: asks: [{ question, options: [{ label, does }] }] (a go-ahead takes "Go" and "Not yet"). ' +
     "Your message above is the reply: don't write it again, and write nothing else. " +
     'If it needs no answer from them, stop here with no more text.'
   );

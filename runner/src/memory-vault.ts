@@ -2734,6 +2734,7 @@ export function memoryVaultMethods(deps: {
   ensureImported: () => void;
   dreamStatus?: () => VaultDreamerStatus;
   dreamNow?: () => Promise<void>;
+  onDreamError?: (e: unknown) => void;
   publish: () => void;
 }): Record<string, (p: Record<string, unknown>) => unknown> {
   const status = (): MemoryVaultStatus => {
@@ -2771,9 +2772,12 @@ export function memoryVaultMethods(deps: {
       deps.publish();
       return { memoryVault: status() };
     },
-    'memoryVault.dream': async () => {
+    // A Dreamer pass is a model call that can outlast the app's 120 s RPC wait:
+    // kick it off and return the running status immediately; memoryVault.updated
+    // refreshes the panel once the pass finishes.
+    'memoryVault.dream': () => {
       if (!deps.on()) throw new RpcError(ErrorCode.badParams, 'Memory vault experiment is not enabled.');
-      if (deps.dreamNow) await deps.dreamNow();
+      deps.dreamNow?.().catch((e: unknown) => deps.onDreamError?.(e));
       return { memoryVault: status() };
     },
   };

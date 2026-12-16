@@ -545,6 +545,50 @@ pub(crate) fn whole_point(drawn: Bounds<Pixels>) -> Option<(i32, i32)> {
     ))
 }
 
+/// Where a click by title lands on `target`: the middle of what's drawn of
+/// it, unless a control of its own sits there, then the clear point nearest
+/// the middle. In a narrow Highlights pane a brief row's title shrinks to a
+/// few letters and its hover-only ✓ fills the middle, so a click there to
+/// open the row resolved the question (13 Dec nightly, slow+narrow).
+pub(crate) fn clear_point(
+    window: &Window,
+    target: &gpui_kit::base::test_support::ElementSnapshot,
+) -> Point<Pixels> {
+    let drawn = target.visible_bounds();
+    let middle = drawn.center();
+    let path = target.path();
+    // Its own controls, shown or not: a hover-only one shows once the
+    // pointer is over it, before the press.
+    let controls: Vec<Bounds<Pixels>> = window
+        .elements()
+        .into_iter()
+        .filter(|e| e.path().len() > path.len() && e.path().starts_with(path))
+        .map(|e| e.bounds())
+        .collect();
+    let clear = |at: Point<Pixels>| !controls.iter().any(|b| b.contains(&at));
+    if clear(middle) {
+        return middle;
+    }
+    let (left, top) = (f32::from(drawn.left()), f32::from(drawn.top()));
+    let (right, bottom) = (f32::from(drawn.right()), f32::from(drawn.bottom()));
+    let mut best: Option<(f32, Point<Pixels>)> = None;
+    let mut y = top.ceil();
+    while y < bottom {
+        let mut x = left.ceil();
+        while x < right {
+            let at = point(px(x), px(y));
+            let off = (at.x - middle.x).abs() + (at.y - middle.y).abs();
+            let off = f32::from(off);
+            if best.is_none_or(|(b, _)| off < b) && clear(at) {
+                best = Some((off, at));
+            }
+            x += 2.;
+        }
+        y += 2.;
+    }
+    best.map_or(middle, |(_, at)| at)
+}
+
 /// Draws the main window until nothing in it is moving (the dock's panels,
 /// a thread's flight, an opening), for 3 seconds at most. What's moving says
 /// so for 40 ms after each frame it draws, so a frame comes first each time.
@@ -919,6 +963,18 @@ fn step(
                 })
                 .collect();
             Ok(json!(list))
+        }
+        "new-thread-chart-gap" => {
+            window.render_frame(cx);
+            let pools = window
+                .try_find("new-thread-room-groups")
+                .ok_or("no login cards")?;
+            let chart = window
+                .try_find("new-thread-stats-horizon")
+                .ok_or("no expanded chart")?;
+            Ok(json!(f32::from(
+                chart.bounds().top() - pools.bounds().bottom()
+            )))
         }
         "tile-point" => crate::remote_pictures::tile_point_command(app, cmd, window, cx),
         // A picture tile of the transcript, as a click on it (`viewer` says what opened).
@@ -1466,7 +1522,7 @@ fn step(
             let Some(target) = target else {
                 return Err(format!("no button called {title:?}"));
             };
-            let at = target.visible_bounds().center();
+            let at = clear_point(window, &target);
             let before = dialogs_up(window);
             window.pointer_move(at, None, cx);
             window.pointer_down(at, MouseButton::Left, cx);
@@ -1520,6 +1576,60 @@ fn step(
             window.pointer_move(point(px(x as f32), px(y as f32)), None, cx);
             window.refresh();
             Ok(json!("pointer-move ok"))
+        }
+        // A trackpad pinch at a point, in `steps` steps of `delta` each
+        // (0.1 is 10% closer): the pictures that zoom (zoom_picture.rs).
+        "pinch-at" => {
+            let (Some(x), Some(y)) = (cmd["x"].as_f64(), cmd["y"].as_f64()) else {
+                return Err("needs x and y".into());
+            };
+            let delta = cmd["delta"].as_f64().unwrap_or(0.1) as f32;
+            let at = point(px(x as f32), px(y as f32));
+            window.pointer_move(at, None, cx);
+            for _ in 0..cmd["steps"].as_u64().unwrap_or(1).clamp(1, 100) {
+                let modifiers = window.modifiers();
+                window.dispatch_event(
+                    PinchEvent {
+                        position: at,
+                        delta,
+                        modifiers,
+                        phase: TouchPhase::Moved,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.render_frame(cx);
+            }
+            Ok(json!("pinch-at ok"))
+        }
+        // A two-finger scroll at a point, `command` with ⌘ held: `dx` and
+        // `dy` in points, as a trackpad's.
+        "scroll-at" => {
+            let (Some(x), Some(y)) = (cmd["x"].as_f64(), cmd["y"].as_f64()) else {
+                return Err("needs x and y".into());
+            };
+            let at = point(px(x as f32), px(y as f32));
+            let (dx, dy) = (
+                cmd["dx"].as_f64().unwrap_or(0.) as f32,
+                cmd["dy"].as_f64().unwrap_or(0.) as f32,
+            );
+            let modifiers = Modifiers {
+                platform: cmd["command"].as_bool() == Some(true),
+                ..Modifiers::default()
+            };
+            window.pointer_move(at, None, cx);
+            window.dispatch_event(
+                ScrollEvent {
+                    position: at,
+                    delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+                    modifiers,
+                    ..ScrollEvent::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            Ok(json!("scroll-at ok"))
         }
         "expand" | "collapse" => {
             let open = text(cmd, "cmd") == "expand";
@@ -2405,6 +2515,106 @@ mod menu_key_tests {
         assert_eq!(chord(&["control", "shift"], "a").unwrap(), "ctrl-shift-a");
         assert_eq!(chord(&[], "return").unwrap(), "enter");
         assert!(chord(&["hyper"], "a").unwrap_err().contains("hyper"));
+    }
+}
+
+/// A click by title on a row whose hover-only ✓ fills its middle, as a
+/// Highlights brief row's does in a narrow pane: it opens the row, not the ✓.
+#[cfg(test)]
+mod clear_point_tests {
+    use super::clear_point;
+    use gpui_kit::prelude::*;
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{
+        div, px, size, Bounds, MouseButton, Point, TestAppContext, TestSupportExt as _, Window,
+        WindowBounds, WindowOptions,
+    };
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct Row {
+        opened: Rc<Cell<u32>>,
+        resolved: Rc<Cell<u32>>,
+    }
+
+    impl Render for Row {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (opened, resolved) = (self.opened.clone(), self.resolved.clone());
+            div().size_full().child(
+                div()
+                    .id("row")
+                    .test_support()
+                    .aria_label("Pick a sidebar layout")
+                    .group("row")
+                    .flex()
+                    .flex_row()
+                    .w(px(140.))
+                    .h(px(30.))
+                    .child(div().w(px(55.)).h_full())
+                    .child(
+                        div()
+                            .id("ok")
+                            .test_support()
+                            .aria_label("Mark resolved")
+                            .w(px(30.))
+                            .h_full()
+                            .invisible()
+                            .group_hover("row", |d| d.visible())
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                resolved.set(resolved.get() + 1);
+                            }),
+                    )
+                    .on_click(move |_, _, _| opened.set(opened.get() + 1)),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_click_by_title_misses_the_rows_own_controls(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (opened, resolved) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let (o, r) = (opened.clone(), resolved.clone());
+        let window = cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(300.), px(100.)),
+                })),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, move |_, cx| {
+                cx.new(|_| Row {
+                    opened: o,
+                    resolved: r,
+                })
+            })
+            .expect("a test window")
+            .0
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let row = window
+                .find_all_by_label("Pick a sidebar layout")
+                .into_iter()
+                .next()
+                .expect("the row");
+            let at = clear_point(window, &row);
+            assert!(
+                !(px(55.)..px(85.)).contains(&at.x),
+                "{at:?} is on the row's ✓"
+            );
+            window.pointer_move(at, None, cx);
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+            assert_eq!(
+                (opened.get(), resolved.get()),
+                (1, 0),
+                "the click by title resolved the row instead of opening it"
+            );
+        })
+        .expect("the test window");
     }
 }
 

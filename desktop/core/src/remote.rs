@@ -229,11 +229,21 @@ fn summary(row: &Value) -> Option<ThreadSummary> {
             .map(str::to_owned),
         effort: row["effort"]
             .as_str()
-            .filter(|s| matches!(*s, "low" | "medium" | "high" | "xhigh" | "max" | "ultra"))
+            .filter(|s| {
+                matches!(
+                    *s,
+                    "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent"
+                )
+            })
             .map(str::to_owned),
         effort_in_use: row["effortInUse"]
             .as_str()
-            .filter(|s| matches!(*s, "low" | "medium" | "high" | "xhigh" | "max" | "ultra"))
+            .filter(|s| {
+                matches!(
+                    *s,
+                    "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent"
+                )
+            })
             .map(str::to_owned),
         status,
         needs_you: row["needsYou"].as_bool().unwrap_or(false),

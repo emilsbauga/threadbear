@@ -94,7 +94,7 @@ test('a tail past what is held asks for the gap; one that overlaps just merges',
 });
 
 type Call = { kind: string; fn: string; args: Record<string, unknown> };
-type HarnessOpts = { usagePools?: unknown[]; paged?: boolean; online?: boolean; row?: () => RelayThreadRow & { share?: unknown }; apiVersion?: number; queueFails?: boolean; uploadMs?: number; rows?: RelayRow[]; readMessages?: (args: Record<string, unknown>) => unknown; pictures?: (args: Record<string, unknown>) => unknown; remoteBody?: (args: Record<string, unknown>) => unknown; ownRunnerId?: string; isLocal?: (threadId: string) => boolean };
+type HarnessOpts = { usagePools?: unknown[]; paged?: boolean; online?: boolean; row?: () => RelayThreadRow & { share?: unknown }; apiVersion?: number; queueFails?: boolean | 'missing'; uploadMs?: number; rows?: RelayRow[]; readMessages?: (args: Record<string, unknown>) => unknown; pictures?: (args: Record<string, unknown>) => unknown; remoteBody?: (args: Record<string, unknown>) => unknown; ownRunnerId?: string; isLocal?: (threadId: string) => boolean };
 function harness(opts: HarnessOpts = {}) {
   const calls: Call[] = [];
   const subs = new Map<string, { args: Record<string, unknown>; onUpdate: (v: unknown) => void; closed: boolean }[]>();
@@ -141,6 +141,7 @@ function harness(opts: HarnessOpts = {}) {
         }
         if (fn === 'relay:remoteMessages') return { messages: opts.rows ?? rows, hasMore: false };
         if (fn === 'relay:queueCommand') {
+          if (opts.queueFails === 'missing') throw Object.assign(new Error('queue failed'), { data: { kind: 'notFound', message: 'no such thread' } });
           if (opts.queueFails) throw new Error('Convex is away');
           return `cmd${++commandN}`;
         }
@@ -675,6 +676,55 @@ test("a thread started for another says which thread asked, and never through a 
   old.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'fresh2' });
   await plain;
   assert.deepEqual(old.calls.at(-1)!.args.args, { text: 'Start' });
+});
+
+// 13 Dec 2026: a thread started on another runner for one here never put
+// itself away there, though its replies come back here (far-reports.ts).
+// The command says so; through a backend that would drop it, it goes
+// without, and stays out as before.
+test("a thread started there whose replies come back here says so", async () => {
+  const h = harness({ apiVersion: 138 });
+  const made = h.relay.create('mac-mini', { text: 'Start', startedBy: { kind: 'thread', label: 'Agent', threadId: 'abc123' } }, undefined, { passedBack: true });
+  await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'fresh' });
+  await made;
+  assert.deepEqual(h.calls.at(-1)!.args.args, { text: 'Start', by: 'agent', starter: 'abc123', passedBack: true });
+  // Only this runner's own word (main.ts createThere), never a caller's
+  // startedBy: a thread's key naming it would have its thread put away
+  // there with nothing passing its replies back (reviews, 13 Dec 2026).
+  const forged = h.relay.create('mac-mini', { text: 'Start', startedBy: { kind: 'thread', label: 'Agent', threadId: 'abc123', passedBack: true }, passedBack: true });
+  await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')!.at(-1)!.onUpdate({ state: 'done', threadId: 'fresh3' });
+  await forged;
+  assert.deepEqual(h.calls.at(-1)!.args.args, { text: 'Start', by: 'agent', starter: 'abc123' });
+  const old = harness({ apiVersion: 137 });
+  const was = old.relay.create('mac-mini', { text: 'Start', startedBy: { kind: 'thread', label: 'Agent', threadId: 'abc123' } }, undefined, { passedBack: true });
+  await new Promise((r) => setImmediate(r));
+  old.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'fresh2' });
+  await was;
+  assert.deepEqual(old.calls.at(-1)!.args.args, { text: 'Start', by: 'agent', starter: 'abc123' });
+});
+
+// 13 Dec 2026: a note from Threadbear's own tools (origin "runner": a red
+// CI watch, a check-in) to another runner's thread lost its origin here and
+// arrived there as the user's own words.
+test("a note from this runner's tools to another runner's thread goes as the runner's, never as the user's", async () => {
+  const h = harness({ apiVersion: 138 });
+  const send = h.relay.call(T, 'threads.send', { threadId: T, text: 'CI is red', origin: 'runner', wakeReason: 'CI failed', ceiling: 'ask', outside: 'email', answers: [{ action: 'a', answer: 'b' }] });
+  await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'taken' });
+  assert.deepEqual(await send, { turnId: '' });
+  assert.deepEqual(h.calls.at(-1)!.args.args, { text: 'CI is red', by: 'runner', wakeReason: 'CI failed', ceiling: 'ask', outside: 'email' });
+  // An agent's mark wins over an origin it couldn't have set.
+  const agent = h.relay.call(T, 'threads.send', { threadId: T, text: 'x', origin: 'runner', notOwner: true });
+  await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')!.at(-1)!.onUpdate({ state: 'taken' });
+  await agent;
+  assert.deepEqual(h.calls.at(-1)!.args.args, { text: 'x', by: 'agent' });
+  // A backend from before would drop the mark: said, rather than sent.
+  const old = harness({ apiVersion: 137 });
+  await assert.rejects(old.relay.call(T, 'threads.send', { threadId: T, text: 'x', origin: 'runner' }), /backend is updated/);
+  assert.equal(old.calls.length, 0);
 });
 
 test("pictures that can't go say why, and nothing is queued or uploaded", async () => {
@@ -2146,4 +2196,86 @@ test('late remote mutation completions after forget or local adoption do not rec
   assert.equal(hLocal.published.length, pub4);
   local = false;
   assert.equal(hLocal.relay.overlay({ ...hLocal.remote, threads: [localOriginal] }).threads[0]!.accountId, localOriginal.accountId);
+});
+
+test('a late archive reply cannot put a missing remote thread back in the list', async () => {
+  const h = harness();
+  await h.relay.call(T, 'threads.subscribe', { threadId: T, afterSeq: 119 });
+  const archive = h.relay.call(T, 'threads.update', { threadId: T, archived: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  const removed = h.remote.threads.splice(0);
+  const watch = h.subs.get('relay:remoteThread')![0]!;
+  watch.onUpdate({ ...idle, pendingReviews: 1 });
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done' });
+  const { thread } = await archive as { thread: RemoteThread };
+  assert.equal(thread.title, 'A thread');
+  assert.equal(thread.runnerId, 'mac-mini');
+  assert.ok(thread.archivedAt);
+  const listUpdates = () => h.published.filter((event) => (event as { method: string }).method === 'thread.updated');
+  assert.equal(listUpdates().length, 0);
+  h.remote.threads.push(...removed);
+  assert.equal(watch.closed, false);
+  watch.onUpdate({ ...idle, pendingReviews: 2 });
+  assert.ok(listUpdates().length);
+});
+
+test('a thread missing at the backend asks the desktop to reconcile its lists', async () => {
+  const h = harness({ queueFails: 'missing' });
+  await assert.rejects(h.relay.call(T, 'threads.update', { threadId: T, archived: true }),
+    (error: unknown) => error instanceof RpcError && error.code === ErrorCode.threadNotFound);
+});
+
+test('a share that changes during an index reload reaches the app when the row returns', async () => {
+  const h = harness();
+  await h.relay.call(T, 'threads.subscribe', { threadId: T, afterSeq: 0 });
+  const removed = h.remote.threads.splice(0);
+  const share = { access: 'link', slug: 'abc' };
+  h.subs.get('relay:remoteThread')![0]!.onUpdate({ ...idle, share });
+  assert.equal(h.published.length, 0);
+  h.remote.threads.push(...removed);
+  h.relay.overlay(h.remote);
+  h.relay.overlay(h.remote);
+  const updates = h.published as { method: string; params: { thread: { share?: unknown } } }[];
+  assert.deepEqual(updates.filter((u) => u.method === 'thread.updated').map((u) => u.params.thread.share), [share]);
+});
+
+test('a cached summary during Undo cannot settle it before the delayed archive row arrives', async () => {
+  const h = harness();
+  const archive = h.relay.call(T, 'threads.update', { threadId: T, archived: true });
+  await new Promise((r) => setImmediate(r));
+  const undo = h.relay.call(T, 'threads.update', { threadId: T, archived: false });
+  await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done' });
+  await archive;
+  const [row] = h.remote.threads.splice(0);
+  h.subs.get('relay:commandState')![1]!.onUpdate({ state: 'done' });
+  await undo;
+  h.remote.threads.push({ ...row!, archivedAt: at(20) });
+  assert.equal(h.relay.overlay(h.remote).threads[0]!.archivedAt, undefined);
+});
+
+test('a thread deleted after queueing also asks the desktop to reconcile its lists', async () => {
+  const h = harness();
+  const archive = h.relay.call(T, 'threads.update', { threadId: T, archived: true });
+  await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'failed', note: 'That thread has gone.' });
+  await assert.rejects(archive, (error: unknown) => error instanceof RpcError && error.code === ErrorCode.threadNotFound);
+});
+
+test('a share reply sent during an index gap does not swallow the deferred link', async () => {
+  let share = { access: 'link', slug: 'old' };
+  const h = harness({ row: () => ({ ...idle, share }) });
+  await h.relay.call(T, 'threads.subscribe', { threadId: T, afterSeq: 0 });
+  const fresh = h.relay.call(T, 'threads.share', { threadId: T, access: 'link', newLink: true });
+  await new Promise((r) => setImmediate(r));
+  const removed = h.remote.threads.splice(0);
+  share = { access: 'link', slug: 'new' };
+  h.subs.get('relay:remoteThread')![0]!.onUpdate({ ...idle, share });
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done' });
+  await fresh;
+  const before = h.published.length;
+  h.remote.threads.push(...removed);
+  h.relay.overlay(h.remote);
+  const updates = h.published.slice(before) as { method: string; params: { thread: { share?: unknown } } }[];
+  assert.deepEqual(updates.filter((u) => u.method === 'thread.updated').map((u) => u.params.thread.share), [share]);
 });

@@ -153,9 +153,99 @@ test('limited file tools cannot replace managed CLI bytes or authenticity record
 // Windows sends no native sandbox (Mike, 1 Dec), so this check never runs
 // there, and its backslash paths would all read as escapes.
 test('effective read exceptions must be provably disjoint from secrets', { skip: process.platform === 'win32' && 'no native sandbox on Windows' }, () => {
-  const settings = (allowRead: unknown[]) => ({ sandbox: { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false, filesystem: { denyRead: protectedRunnerPaths(home).secrets, denyWrite: [home], allowRead } } });
-  for (const p of [home, path.join(home, 'secrets'), path.join(home, 'secrets', 'runner-token'), path.join(home, 'SECRETS', 'nested'), '//host/share/data', '~/file', '/tmp/$HOME', '/tmp/%USERPROFILE%', '/tmp/*', '/tmp/[abc]', path.join(home, '{secrets,notes}'), path.join(home, '@(secrets)'), path.join(home, '!(threads)'), path.join(home, 'secr\\ets')]) assert.ok(unsafeSecretsSandbox(settings([p]), home), p);
+  const settings = (allowRead: unknown[], extra: Record<string, unknown> = {}) => ({ sandbox: { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false, ...extra, filesystem: { denyRead: protectedRunnerPaths(home).secrets, denyWrite: [home], allowRead } } });
+  for (const p of [
+    home,
+    path.join(home, 'secrets'),
+    path.join(home, 'secrets', 'runner-token'),
+    path.join(home, 'SECRETS', 'nested'),
+    '//host/share/data',
+    '~',
+    '~/',
+    '~///',
+    '~//etc',
+    '~/file/..',
+    '~/.',
+    '~other/file',
+    '~/.ssh/*',
+    '~/.ssh/~',
+    '/tmp/$HOME',
+    '/tmp/%USERPROFILE%',
+    '/tmp/*',
+    '/tmp/[abc]',
+    path.join(home, 'threads', '..', 'secrets'),
+    path.join(home, '{secrets,notes}'),
+    path.join(home, '@(secrets)'),
+    path.join(home, '!(threads)'),
+    path.join(home, 'secr\\ets'),
+  ]) assert.ok(unsafeSecretsSandbox(settings([p]), home), p);
   assert.equal(unsafeSecretsSandbox(settings([path.join(home, 'threads')]), home), undefined);
+  assert.equal(unsafeSecretsSandbox(settings(['~/.ssh', '~/.ssh/']), home), undefined);
+  assert.equal(unsafeSecretsSandbox(settings([], { credentials: { preset: 'none' } }), home), undefined);
+});
+
+test('effective allowRead tilde paths inside user home still block secrets and symlinks', { skip: process.platform === 'win32' && 'no native sandbox on Windows' }, () => {
+  const fakeUserHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tb-userhome-')));
+  after(() => fs.rmSync(fakeUserHome, { recursive: true, force: true }));
+  const data = path.join(fakeUserHome, 'Library', 'Application Support', 'Threadbear');
+  fs.mkdirSync(path.join(data, 'secrets'), { recursive: true });
+  fs.mkdirSync(path.join(fakeUserHome, '.ssh'), { recursive: true });
+  fs.mkdirSync(path.join(fakeUserHome, 'project', 'proc'), { recursive: true });
+  fs.mkdirSync(path.join(data, 'secrets', 'sub'), { recursive: true });
+  fs.symlinkSync(path.join(fakeUserHome, 'project', 'proc'), path.join(fakeUserHome, 'link-to-project-proc'));
+  fs.symlinkSync(path.join(data, 'secrets', 'sub'), path.join(fakeUserHome, 'hop-into-secrets'));
+  // POSIX resolves hop-into-secrets -> data/secrets/sub first, then `..` lands in data/secrets.
+  fs.symlinkSync(`${fakeUserHome}/hop-into-secrets/..`, path.join(fakeUserHome, 'posix-dotdot-to-secrets'));
+  fs.symlinkSync(`${fakeUserHome}/missing-dir/../.ssh`, path.join(fakeUserHome, 'dangling-dotdot'));
+  fs.symlinkSync(path.join(data, 'secrets'), path.join(fakeUserHome, 'link-to-secrets'));
+  fs.symlinkSync(path.join(data, 'secrets', 'future-token'), path.join(fakeUserHome, 'dangling-to-secrets'));
+  fs.symlinkSync('/proc/self/cwd', path.join(fakeUserHome, 'link-to-proc'));
+  fs.symlinkSync(path.join(fakeUserHome, 'link-to-proc'), path.join(fakeUserHome, 'two-hop-to-proc'));
+  fs.symlinkSync('/dev/fd/0', path.join(fakeUserHome, 'link-to-devfd'));
+  fs.symlinkSync(fakeUserHome, path.join(fakeUserHome, 'link-to-home'));
+  fs.symlinkSync('/', path.join(fakeUserHome, 'link-to-root'));
+  if (process.platform === 'darwin') fs.symlinkSync('/System/Volumes/Data', path.join(fakeUserHome, 'link-to-data-vol'));
+  const settings = (allowRead: unknown[], env?: Record<string, unknown>) => ({
+    ...(env ? { env } : {}),
+    sandbox: { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false, filesystem: { denyRead: protectedRunnerPaths(data).secrets, denyWrite: [data], allowRead } },
+  });
+  assert.equal(unsafeSecretsSandbox(settings(['~/.ssh']), data, [], [], fakeUserHome), undefined);
+  assert.equal(unsafeSecretsSandbox(settings(['~/.ssh/']), data, [], [], fakeUserHome), undefined);
+  assert.equal(unsafeSecretsSandbox(settings(['~/.aws']), data, [], [], fakeUserHome), undefined);
+  assert.equal(unsafeSecretsSandbox(settings(['~/link-to-project-proc']), data, [], [], fakeUserHome), undefined);
+  assert.equal(unsafeSecretsSandbox(settings(['~/.ssh'], { HOME: fakeUserHome }), data, [], [], fakeUserHome), undefined);
+  // Effective env.HOME pointing elsewhere (including another case or symlink) makes ~ ambiguous: refuse ~/.ssh, still allow concrete absolute paths.
+  const homeDiffMsg = unsafeSecretsSandbox(settings(['~/.ssh'], { HOME: data }), data, [], [], fakeUserHome);
+  assert.ok(homeDiffMsg, 'different env.HOME');
+  assert.doesNotMatch(homeDiffMsg, /like ~\/\.ssh/);
+  assert.ok(unsafeSecretsSandbox(settings(['~/.ssh'], { HOME: fakeUserHome.toUpperCase() }), data, [], [], fakeUserHome), 'different-case env.HOME');
+  assert.ok(unsafeSecretsSandbox(settings(['~/.ssh'], { HOME: path.join(fakeUserHome, 'link-to-home') }), data, [], [], fakeUserHome), 'symlinked env.HOME');
+  assert.equal(unsafeSecretsSandbox(settings([path.join(fakeUserHome, '.ssh')], { HOME: data }), data, [], [], fakeUserHome), undefined);
+  for (const p of [
+    '~',
+    '~/',
+    '~/Library',
+    '~/Library/Application Support',
+    '~/Library/Application Support/Threadbear',
+    '~/Library/Application Support/Threadbear/secrets',
+    '~/Library/Application Support/Threadbear/SECRETS/runner-token',
+    '~/link-to-secrets',
+    '~/posix-dotdot-to-secrets',
+    '~/dangling-dotdot',
+    '~/dangling-to-secrets',
+    '~/link-to-proc',
+    '~/two-hop-to-proc',
+    '~/link-to-root/proc/self/cwd',
+    '~/link-to-devfd',
+    '~/link-to-home',
+    '~/link-to-root',
+    '/proc/self/cwd',
+    '/dev/fd/3',
+    `${fakeUserHome}/./.ssh`,
+    `${fakeUserHome}/.ssh/../.ssh`,
+    path.join(fakeUserHome, 'dangling-to-secrets'),
+    ...(process.platform === 'darwin' ? ['/System/Volumes/Data', '/System/Volumes/Data/', '~/link-to-data-vol'] : []),
+  ]) assert.ok(unsafeSecretsSandbox(settings([p]), data, [], [], fakeUserHome), p);
 });
 
 // Below Full access no shell may write a patch folder (code-writes.ts,

@@ -795,9 +795,25 @@ pub(crate) fn local_page(
 ) -> AnyElement {
     sealed_page(
         &preview_key(real, scripts_for, live_digest.is_some(), opened),
-        real,
-        scripts_for,
-        live_digest,
+        || {
+            // The file may have moved while the web runtime was installing.
+            if !std::path::Path::new(real).is_file() {
+                return None;
+            }
+            match live_digest {
+                Some(digest) => threadbear_core::local_preview::Site::page_only(
+                    std::path::Path::new(real),
+                    digest.to_owned(),
+                ),
+                None => threadbear_core::local_preview::Site::new(
+                    std::path::Path::new(real),
+                    scripts_for.map(str::to_owned),
+                ),
+            }
+            .map(Arc::new)
+        },
+        scripts_for.is_some(),
+        live_digest.is_some(),
         main,
         window,
         cx,
@@ -827,6 +843,16 @@ fn preview_file(key: &str) -> Option<&str> {
     key.strip_prefix("preview:")?.splitn(3, ':').nth(2)
 }
 
+/// The Live pages viewer can use a saved copy if the local site failed to start.
+pub(crate) fn local_page_failed(real: &str, cx: &App) -> bool {
+    panels(cx).is_some_and(|p| {
+        p.read(cx)
+            .failed
+            .keys()
+            .any(|key| preview_file(key) == Some(real))
+    })
+}
+
 /// Closes every opening of the local page `real` (its file panel closed):
 /// none waits in the pool, holding its share of the app's picture budget
 /// (Gemini's third review, Daybreak 238).
@@ -835,6 +861,7 @@ pub(crate) fn close_local_pages(real: &str, cx: &mut App) {
     panels.update(cx, |p, _| {
         // One asked for this frame isn't made after all.
         p.making.retain(|k| preview_file(k) != Some(real));
+        p.failed.retain(|k, _| preview_file(k) != Some(real));
         let gone: Vec<String> = p
             .pages
             .iter()
@@ -862,11 +889,31 @@ fn placed(drawn: Rc<Cell<(u64, Bounds<Pixels>)>>) -> AnyElement {
     .into_any_element()
 }
 
+/// A saved copy uses the same sealed runtime and script policy as a local live page.
+pub(crate) fn saved_page(
+    key: &str,
+    site: Arc<threadbear_core::local_preview::Site>,
+    main: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let scripts = web_runtime::pages_may_run();
+    sealed_page(
+        &preview_key(key, scripts.then_some("saved"), true, 0),
+        || Some(site),
+        scripts,
+        true,
+        main,
+        window,
+        cx,
+    )
+}
+
 fn sealed_page(
     key: &str,
-    real: &str,
-    scripts_for: Option<&str>,
-    live_digest: Option<&str>,
+    make_site: impl FnOnce() -> Option<Arc<threadbear_core::local_preview::Site>>,
+    scripts: bool,
+    live: bool,
     main: bool,
     window: &mut Window,
     cx: &mut App,
@@ -891,23 +938,12 @@ fn sealed_page(
     }
     if panels.update(cx, |p, _| p.making.insert(key.clone())) {
         // A live page gets its own bytes and nothing beside it.
-        let site = match live_digest {
-            Some(digest) => threadbear_core::local_preview::Site::page_only(
-                std::path::Path::new(real),
-                digest.to_owned(),
-            ),
-            None => threadbear_core::local_preview::Site::new(
-                std::path::Path::new(real),
-                scripts_for.map(str::to_owned),
-            ),
-        };
-        match site {
+        match make_site() {
             Some(site) => {
-                let site = Arc::new(site);
-                let preview = if live_digest.is_some() && scripts_for.is_some() {
+                let preview = if live && scripts {
                     threadbear_web::PreviewSite::live(site)
                 } else {
-                    threadbear_web::PreviewSite::new(site, scripts_for.is_some())
+                    threadbear_web::PreviewSite::new(site, scripts)
                 };
                 let (panels, url) = (panels.clone(), preview.page_url());
                 // After this frame, as a panel's page is made.
@@ -933,7 +969,8 @@ fn sealed_page(
             None => {
                 panels.update(cx, |p, cx| {
                     p.making.remove(&key);
-                    p.failed.insert(key, "its folder couldn't be read".into());
+                    p.failed
+                        .insert(key, "the file or its folder couldn't be read".into());
                     cx.notify();
                 });
             }

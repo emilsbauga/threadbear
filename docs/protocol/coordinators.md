@@ -168,8 +168,11 @@ coordinator turn that has it finishes), so a refused send or a crash doesn't
 lose it. A known helper may be
 resumed explicitly with `resumeHelper`. Otherwise a new helper starts from its
 saved checkpoint. Compaction (on CLIs that support `/compact`)
-waits for helpers to finish, retains the charter and rereads canonical project
-records after compaction. Finishing or failing `/compact` does not schedule
+waits for helpers to finish and skips turns with open questions or queued
+work. It retains the charter and rereads canonical project
+records after compaction. When the runner compacts a quiet coordinator
+successfully without a reply, the completion keeps it quiet and carries
+any suggested follow-ups. A plain reply keeps its place in Inbox until read. Finishing or failing `/compact` does not schedule
 another compaction, and clearing the conversation does not compact the old context. If the CLI skips a compaction before a message, the
 message still goes ahead and the runner records the attempt as skipped.
 

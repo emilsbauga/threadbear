@@ -67,31 +67,21 @@ struct AsksCard: View {
                     .textSelection(.enabled)
                     .foregroundStyle(ticked ? .secondary : .primary)
             }
-            if !ticked, ask.hasNotes {
-                // Each answer says what it does: rows, the note under its
-                // label, as the Mac draws them; links in a row above.
-                if !(ask.links ?? []).isEmpty {
-                    FlowLayout(spacing: 8) { links(ask) }.controlSize(.small)
-                }
+            if !ticked, !(ask.links ?? []).isEmpty {
+                FlowLayout(spacing: 8) { links(ask) }.controlSize(.small)
+            }
+            if !ticked, !ask.choices.isEmpty {
                 // One grouped block, as a Settings list: hairlines between
                 // rows rather than a capsule each. Capsules on two-line rows
                 // came out as fat grey pills (Mike, 16 Nov, picked this one).
                 VStack(spacing: 0) {
                     ForEach(Array(ask.choices.enumerated()), id: \.offset) { choice, label in
                         if choice > 0 { Divider().padding(.leading, 14) }
-                        choiceRow(label, note: ask.note(choice) ?? "", index: index, choice: choice, suggested: ask.suggestedIndex == choice)
+                        choiceRow(label, note: ask.note(choice), index: index, choice: choice, suggested: ask.suggestedIndex == choice)
                     }
                 }
                 .background(Color(.tertiarySystemBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            } else if !ticked, !(ask.links ?? []).isEmpty || !ask.choices.isEmpty {
-                FlowLayout(spacing: 8) {
-                    links(ask)
-                    ForEach(Array(ask.choices.enumerated()), id: \.offset) { choice, label in
-                        choiceButton(label, index: index, choice: choice, suggested: ask.suggestedIndex == choice)
-                    }
-                }
-                .controlSize(.small)
             }
         }
     }
@@ -128,7 +118,7 @@ struct AsksCard: View {
 
     /// A row of the grouped list: the answer, then what it does, and a
     /// chevron (a spinner while it's on its way). Picked, it fills blue.
-    private func choiceRow(_ label: String, note: String, index: Int, choice: Int, suggested: Bool) -> some View {
+    private func choiceRow(_ label: String, note: String?, index: Int, choice: Int, suggested: Bool) -> some View {
         let picked = picks[index] == choice
         let sending = picked && busy && asks.count == 1
         return Button {
@@ -145,8 +135,10 @@ struct AsksCard: View {
                             Text("Recommended").font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    Text(note).font(.footnote).foregroundStyle(picked ? .white.opacity(0.85) : .secondary)
-                        .multilineTextAlignment(.leading)
+                    if let note {
+                        Text(note).font(.footnote).foregroundStyle(picked ? .white.opacity(0.85) : .secondary)
+                            .multilineTextAlignment(.leading)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Group {
@@ -172,25 +164,6 @@ struct AsksCard: View {
         .opacity(busy && !picked ? 0.4 : 1)
         .allowsHitTesting(!busy)
         .accessibilityAddTraits(picked ? .isSelected : [])
-    }
-
-    /// The short answers (no notes): small chips that wrap.
-    private func choiceButton(_ label: String, index: Int, choice: Int, suggested: Bool) -> some View {
-        let picked = picks[index] == choice
-        return Button {
-            tap(index: index, choice: choice)
-        } label: {
-            HStack(spacing: 4) {
-                // The agent's own pick, as the Mac marks it.
-                if suggested && !picked { Image(systemName: "star.fill").imageScale(.small).foregroundStyle(Self.recommendedStar).accessibilityLabel("Recommended") }
-                Text(label).spinning(picked && busy && asks.count == 1, tint: .white)
-            }
-        }
-        .buttonStyle(picked ? AnyButtonStyle(.borderedProminent) : AnyButtonStyle(.bordered))
-        .tint(picked ? .accentColor : .primary)
-        // A picked one keeps its colour, so it's clear which is on its way.
-        .disabled(busy && !picked)
-        .allowsHitTesting(!busy)
     }
 }
 

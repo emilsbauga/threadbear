@@ -192,7 +192,16 @@ type SyncConfig = {
 // API 136: a `create` command can say an agent's thread asked for it (`by:
 // "agent"`, `starter`). relay.ts AGENT_CREATE_API.
 // API 137: sync:artifactsList, every hosted page for the Live pages list.
-export const BACKEND_API_VERSION = 137;
+// API 138: a `create` can say its replies go back to its starter
+// (`passedBack`), and a `send` can be a note from the main Mac's own tools
+// (`by: "runner"`, `wakeReason`). relay.ts PASSED_BACK_API, RUNNER_SEND_API.
+// API 139: a Claude login's spend-limit retry time travels with its usage.
+// API 140: read one hosted page into the desktop viewer.
+const ARTIFACT_PREVIEW_API_VERSION = 140;
+const SPEND_LIMIT_API_VERSION = 139;
+// API 141: task capture, membership and activity history.
+export const BACKEND_API_VERSION = 141;
+export const TASK_WORKSPACE_API_VERSION = 141;
 export const ARTIFACT_LIST_API_VERSION = 137;
 const HELD_CREATE_API_VERSION = 135;
 // API 131: optional Linear-style metadata (`list`, `priority`, `kind`, `links`) on projectTasks.
@@ -890,7 +899,7 @@ export type CommandHost = {
   // origin: absent for a message Mike sent from the main Mac (a command `from: "mac"`).
   // notOwner, ceiling, outside: an agent on the main Mac sent it (a `send`
   // command with `by: "agent"`), as rpc-gate.ts marks one sent on this runner.
-  send(threadId: string, text: string, images: ImageRef[], opts: { origin?: 'phone'; answers?: AskAnswer[]; askViews?: AskViews; videos?: PhoneVideoInput[]; notOwner?: true; ceiling?: PermissionMode; outside?: string }): unknown;
+  send(threadId: string, text: string, images: ImageRef[], opts: { origin?: 'phone' | 'runner'; wakeReason?: string; answers?: AskAnswer[]; askViews?: AskViews; videos?: PhoneVideoInput[]; notOwner?: true; ceiling?: PermissionMode; outside?: string }): unknown;
   confirmRequestStart?(threadId: string, approvalId: string, claim: string, release: boolean): unknown;
   respondApproval(p: { threadId: string; approvalId: string; decision: ApprovalDecision; message?: string; answers?: Record<string, string>; remote?: boolean }): unknown;
   answerSecret(p: { threadId: string; approvalId: string; secret?: string; decline?: boolean }): unknown;
@@ -1002,6 +1011,7 @@ export type SyncDeps = {
   sharedUsage?: { setShared(rows: SharedReading[]): void };
   // This machine's figures (runner-stats.ts). Absent in tests, which report none.
   sample?: () => Promise<MachineStats>;
+  taskWorkspace?: () => boolean;
   // This Mac's own screen (screen.ts), for the heartbeat; undefined where
   // there can't be one.
   screen?: () => ScreenInfo | undefined;
@@ -1942,7 +1952,7 @@ export function toOwnedScheduleDoc(s: StoredSchedule, apiVersion = BACKEND_API_V
   if (s.checkTimeoutSecs !== undefined && apiVersion >= SCHEDULE_CHECK_TIMEOUT_API_VERSION) out.checkTimeoutSecs = s.checkTimeoutSecs;
   if (s.provider !== undefined && apiVersion >= SCHEDULE_PROVIDER_API_VERSION) out.provider = s.provider;
   if (s.starThreads && apiVersion >= SCHEDULE_STAR_API_VERSION) out.starThreads = true;
-  if (s.modelFallback && apiVersion >= SCHEDULE_MODEL_FALLBACK_API_VERSION) out.modelFallback = true;
+  if (s.modelFallback !== undefined && apiVersion >= SCHEDULE_MODEL_FALLBACK_API_VERSION) out.modelFallback = s.modelFallback;
   if (s.lastRun) {
     out.lastRun = { at: s.lastRun.at, outcome: s.lastRun.outcome, ...(s.lastRun.threadId ? { threadId: s.lastRun.threadId } : {}), ...(s.lastRun.note ? { note: s.lastRun.note } : {}) };
   }
@@ -1981,6 +1991,7 @@ export function toAccountDoc(a: Account, apiVersion = 0) {
       source: u.source,
       ...(u.stale ? { stale: true } : {}),
       ...(u.blocked ? { blocked: true } : {}),
+      ...(u.spendLimitUntil && apiVersion >= SPEND_LIMIT_API_VERSION ? { spendLimitUntil: u.spendLimitUntil } : {}),
       ...(u.notice ? { notice: u.notice } : {}),
       ...(u.resets && apiVersion >= RESET_HINT_API_VERSION ? { resets: { available: u.resets.available, ...(u.resets.nextExpiresAt ? { nextExpiresAt: u.resets.nextExpiresAt } : {}), ...(u.resets.readAt ? { readAt: u.resets.readAt } : {}) } } : {}),
     };
@@ -2647,6 +2658,23 @@ export class ConvexSync {
     if (!this.backendHeard || (this.backendApiVersion ?? 0) < ARTIFACT_LIST_API_VERSION) return undefined;
     const rows = (await this.backend('query', 'sync:artifactsList', { key })) as HostedPage[];
     return rows.map((row) => ({ ...row, url: this.rewriteArtifactUrl(row.url) ?? row.url }));
+  }
+
+  // The app names the page. Only the owner's backend supplies a download address.
+  async fetchArtifactPreview(url: string): Promise<{ html: string }> {
+    const key = this.deps.key;
+    const slug = this.artifactSlugFromUrl(url);
+    if (!slug) throw new Error('Choose a live page link.');
+    if (this.off || !key || !this.ownerKey()) throw new Error('Connect Threadbear to its backend to open this page.');
+    if (this.backendHeard && (this.backendApiVersion ?? 0) < ARTIFACT_PREVIEW_API_VERSION) {
+      throw new Error('Update the Threadbear backend to open this page here.');
+    }
+    const page = await this.backend('query', 'sync:artifactPreview', { key, slug }) as { html: string } | { download: string } | null;
+    if (!page) throw new Error('This page is no longer on the web.');
+    if ('html' in page) return page;
+    const bytes = await (this.deps.download ?? convexDownloader())(page.download);
+    if (bytes.byteLength > 10 * 1024 * 1024) throw new Error('Live pages can be up to 10 MB.');
+    return { html: new TextDecoder('utf-8', { fatal: true }).decode(bytes) };
   }
 
   // A hosted page's own tables, for its owner's Data view in the app
@@ -5697,6 +5725,7 @@ export class ConvexSync {
         : {}),
       ...(this.deps.config.icon && (this.backendApiVersion ?? 0) >= RUNNER_ICON_API_VERSION ? { icon: this.deps.config.icon } : {}),
       ...(this.stats?.pressure && (this.backendApiVersion ?? 0) >= RUNNER_STATS_API_VERSION ? { pressure: this.stats.pressure } : {}),
+      ...((this.backendApiVersion ?? 0) >= TASK_WORKSPACE_API_VERSION && this.deps.taskWorkspace?.() ? {taskWorkspace:true} : {}),
       ...this.screenField(),
       ...followProblem,
       ...updateFailed,
@@ -6042,8 +6071,8 @@ export class ConvexSync {
       },
       save: async (sc, expectedAuthority, opts) => {
         if (expectedAuthority !== undefined && (this.backendApiVersion ?? 0) < SCHEDULE_AUTHORITY_API_VERSION) throw new Error('The backend needs an update before restricted schedule edits are safe.');
-        if (sc.modelFallback && (this.backendApiVersion ?? 0) < SCHEDULE_MODEL_FALLBACK_API_VERSION) {
-          throw new Error('The backend needs an update before this schedule can fall back to another model.');
+        if (sc.modelFallback !== undefined && (this.backendApiVersion ?? 0) < SCHEDULE_MODEL_FALLBACK_API_VERSION) {
+          throw new Error('The backend needs an update before this schedule can set a model fallback policy.');
         }
         const safeSave = (this.backendApiVersion ?? 0) >= SCHEDULE_SAFE_SAVE_API_VERSION;
         await call('mutation', 'sync:saveSchedule', {
@@ -6059,9 +6088,9 @@ export class ConvexSync {
       },
       adopt: async (rows) => {
         if ((this.backendApiVersion ?? 0) < SCHEDULE_MODEL_FALLBACK_API_VERSION) {
-          const held = rows.filter((row) => row.modelFallback).map((row) => ({
+          const held = rows.filter((row) => row.modelFallback !== undefined).map((row) => ({
             id: row.id,
-            why: 'The backend needs an update before this schedule can fall back to another model.',
+            why: 'The backend needs an update before this schedule can set a model fallback policy.',
           }));
           if (held.length) return { held };
         }
@@ -6536,14 +6565,20 @@ export class ConvexSync {
         // ceiling reaches (9 Dec 2026: these were dropped on the way, and
         // it arrived as his own words at this thread's full reach).
         const agent = a.by === 'agent';
+        // A note from the main Mac's own tools (its origin "runner", API
+        // 138): this runner's note, with why it woke the thread, not Mike's
+        // words (13 Dec 2026: it arrived as his).
+        // Only ever the main Mac's (the phone's never says so).
+        const tools = a.by === 'runner' && a.from === 'mac';
         // A ceiling this runner can't read (a newer main Mac's) is refused,
         // not sent at full reach.
-        if (agent && a.ceiling !== undefined && !isPermissionMode(a.ceiling)) throw new Error("This runner can't read how far that message may reach. It works once this runner has updated.");
-        const answers = agent ? undefined : phoneAnswers(a.answers);
+        if ((agent || tools) && a.ceiling !== undefined && !isPermissionMode(a.ceiling)) throw new Error("This runner can't read how far that message may reach. It works once this runner has updated.");
+        const reach = { ...(isPermissionMode(a.ceiling) ? { ceiling: a.ceiling } : {}), ...(typeof a.outside === 'string' && a.outside ? { outside: a.outside.slice(0, 40) } : {}) };
+        const answers = agent || tools ? undefined : phoneAnswers(a.answers);
         const real = answers ? this.realAskAnswers(needThread(), answers) : undefined;
         await this.withPhoneMedia(a.images, a.videos, (images, videos) =>
           host.send(needThread(), text, images, {
-            ...(agent ? { notOwner: true as const, ...(isPermissionMode(a.ceiling) ? { ceiling: a.ceiling } : {}), ...(typeof a.outside === 'string' && a.outside ? { outside: a.outside.slice(0, 40) } : {}) } : origin),
+            ...(agent ? { notOwner: true as const, ...reach } : tools ? { origin: 'runner' as const, ...(typeof a.wakeReason === 'string' && a.wakeReason ? { wakeReason: a.wakeReason.slice(0, 200) } : {}), ...reach } : origin),
             ...(real ? { answers: real.answers, ...(real.views.partial?.length || real.views.unclear?.length ? { askViews: real.views } : {}) } : {}),
             ...(videos.length ? { videos } : {}),
           }),
@@ -6676,7 +6711,10 @@ export class ConvexSync {
           // pasting such a first line is still Mike. A row of its own
           // (detached), as nothing here says its result reaches its starter:
           // it isn't put away as a finished helper (quiet-inbox.ts).
-          ...(starter ? { startedBy: { kind: 'thread' as const, label: 'Agent', threadId: starter }, detached: true } : {}),
+          // Unless the main Mac passes its replies back (`passedBack`, API
+          // 138, far-reports.ts): then it's put away once finished, as a
+          // nested helper is (13 Dec 2026).
+          ...(starter ? { startedBy: { kind: 'thread' as const, label: 'Agent', threadId: starter, ...(a.passedBack === true ? { passedBack: true as const } : {}) }, detached: true } : {}),
           // The thread that asked is held back by outside content (API 135):
           // this one starts held back too, as one it started on its own
           // runner would (runner/outside.ts). Only ever holding back.

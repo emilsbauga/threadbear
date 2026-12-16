@@ -378,8 +378,6 @@ data class PhoneAsk(
         return notes[choice].trim().ifEmpty { null }
     }
 
-    val hasNotes get() = choices.indices.any { note(it) != null }
-
     val suggestedIndex: Int? get() = suggested?.wholeCount()
 
     /** The action on one line, a full stop if needed, then the why. */

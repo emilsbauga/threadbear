@@ -114,6 +114,30 @@ test('unitTests: a rerun of many failed files still gets a log file it can open'
   assert.ok(said.some((s) => /^Flaky: /.test(s)), said.join('\n'));
 });
 
+test('failedTestFiles: maps helper-registered tests via stack trace and refuses partial lists when unmapped', () => {
+  const helperOutput = [
+    'test at test/unit/perf-lock-queue.test.ts:57:1',
+    '✖ one failure',
+    'test at test/helpers/platform.ts:95:12',
+    '✖ remote.sh test',
+    '    at TestContext.<anonymous> (file:///Users/x/runner/test/unit/remote-cache.test.ts:477:10)',
+  ].join('\n');
+  assert.deepEqual(steps.failedTestFiles(helperOutput), [
+    'test/unit/perf-lock-queue.test.ts',
+    'test/unit/remote-cache.test.ts',
+  ]);
+
+  // If any failure block cannot be traced back to a .test.ts file, return []
+  // so unitTests reruns the whole suite instead of silently dropping it.
+  const unmapped = [
+    'test at test/unit/perf-lock-queue.test.ts:57:1',
+    '✖ one failure',
+    'test at test/helpers/platform.ts:95:12',
+    '✖ timed out without a test file frame',
+  ].join('\n');
+  assert.deepEqual(steps.failedTestFiles(unmapped), []);
+});
+
 // CPU load alone does not describe memory or I/O stalls during startup.
 test('the smoke test gives startup a bounded budget even with low CPU load', () => {
   assert.equal(steps.smokeTimedOut(89_000, 0.5), false);

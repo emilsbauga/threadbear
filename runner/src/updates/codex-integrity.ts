@@ -239,13 +239,17 @@ export function archiveFileDigests(gz: Buffer): Map<string, string> {
 
 export type ArchiveDigests = { identity: string; hash: string; files: Map<string, string> };
 
-// An archive file's own SHA-256 and its files', read a megabyte at a time
+export function archiveAlgorithm(pin: string): 'sha256' | 'sha512' {
+  return pin.length === 128 ? 'sha512' : 'sha256';
+}
+
+// An archive file's own digest and its files', read a megabyte at a time
 // through one descriptor, with that descriptor's identity.
-export async function digestArchive(file: string): Promise<ArchiveDigests> {
+export async function digestArchive(file: string, algorithm: 'sha256' | 'sha512' = 'sha256'): Promise<ArchiveDigests> {
   const fh = await fs.promises.open(file, OPEN_FLAGS);
   try {
     const identity = loneFile(await fh.stat({ bigint: true }), MAX_ARCHIVE_BYTES);
-    const hash = crypto.createHash('sha256');
+    const hash = crypto.createHash(algorithm);
     const tar = new TarDigests();
     await pipeline(
       fh.createReadStream({ highWaterMark: CHUNK, autoClose: false, start: 0 }),
@@ -278,7 +282,7 @@ export async function lookAtCopy(folder: string, pins: Record<string, string>, s
     const file = path.join(folder, ARCHIVES, `${target}.tgz`);
     let a: ArchiveDigests;
     try {
-      a = await digestArchive(file);
+      a = await digestArchive(file, archiveAlgorithm(pin));
     } catch {
       pinned = false;
       continue;
@@ -452,7 +456,7 @@ export class CodexIntegrity {
     const identity = this.archiveStat(file);
     const known = this.archives.get(file);
     if (known?.identity === identity) return known;
-    if (spawnGateInstalled()) return this.readHere(file, identity);
+    if (spawnGateInstalled()) return this.readHere(file, identity, pins[path.basename(file, '.tgz')]);
     const key = this.copyKey(folder, pins);
     const job = this.job(key, folder, pins);
     try {
@@ -472,14 +476,14 @@ export class CodexIntegrity {
   // Box mode, where no worker runs: the archive read whole here, as before
   // the worker (a few hundred MB for a moment), only when the read-ahead
   // hasn't read it (a copy just installed).
-  private readHere(file: string, identity: string): ArchiveDigests {
+  private readHere(file: string, identity: string, pin: string): ArchiveDigests {
     const fd = fs.openSync(file, OPEN_FLAGS);
     let read: ArchiveDigests;
     try {
       const at = loneFile(fs.fstatSync(fd, { bigint: true }), MAX_ARCHIVE_BYTES);
       const gz = fs.readFileSync(fd);
       if (loneFile(fs.fstatSync(fd, { bigint: true }), MAX_ARCHIVE_BYTES) !== at) throw new Error('A Codex archive changed while it was read');
-      read = { identity: at, hash: crypto.createHash('sha256').update(gz).digest('hex'), files: archiveFileDigests(gz) };
+      read = { identity: at, hash: crypto.createHash(archiveAlgorithm(pin)).update(gz).digest('hex'), files: archiveFileDigests(gz) };
     } finally { fs.closeSync(fd); }
     this.archives.set(file, read);
     if (read.identity !== identity) throw new Error('A Codex archive changed while it was read');

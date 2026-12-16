@@ -35,6 +35,16 @@ test('the backend keeps every mode of a create, Plan first included, and refuses
   assert.throws(() => commandArgs('create', { text: 'go', by: 'agent', starter: 'a b' }), /names the thread that asked/);
   assert.throws(() => commandArgs('create', { text: 'go', by: 'agent' }), /names the thread that asked/);
   assert.deepEqual(commandArgs('create', { text: 'go', by: 'mike', starter: 'abc' }), { text: 'go' });
+  // Its replies are passed back to that thread (API 138, far-reports.ts):
+  // only with an agent's, and only ever true.
+  assert.deepEqual(commandArgs('create', { text: 'go', by: 'agent', starter: 'abc', passedBack: true }), { text: 'go', by: 'agent', starter: 'abc', passedBack: true });
+  assert.deepEqual(commandArgs('create', { text: 'go', by: 'agent', starter: 'abc', passedBack: 'yes' }), { text: 'go', by: 'agent', starter: 'abc' });
+  assert.deepEqual(commandArgs('create', { text: 'go', passedBack: true }), { text: 'go' });
+  // A note from Threadbear's own tools (API 138): that runner's, with why it
+  // woke the thread and how far it reaches, never with answers.
+  assert.deepEqual(commandArgs('send', { text: 'CI is red', by: 'runner', wakeReason: 'CI failed', ceiling: 'ask', outside: 'email', answers: [{ action: 'a', answer: 'b' }] }), { text: 'CI is red', by: 'runner', wakeReason: 'CI failed', ceiling: 'ask', outside: 'email' });
+  assert.deepEqual(commandArgs('send', { text: 'hi', by: 'runner' }), { text: 'hi', by: 'runner' });
+  assert.throws(() => commandArgs('send', { text: 'hi', by: 'runner', ceiling: 'root' }), /ceiling must be one of/);
 });
 
 test('the wire form round-trips every mode, and a receiver refuses one it cannot read', () => {

@@ -15,9 +15,10 @@ import { tmpDir } from '../helpers/tmp.ts';
 
 const ts = '2026-10-27T01:00:00.000Z';
 
-test('effort levels include ultra and providers include codex', () => {
-  assert.deepEqual(EFFORT_LEVELS, ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+test('effort levels include ultra and persistent, and providers include codex', () => {
+  assert.deepEqual(EFFORT_LEVELS, ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
   assert.ok(isEffortLevel('ultra'));
+  assert.ok(isEffortLevel('persistent'));
   assert.ok(!isEffortLevel('extreme'));
   assert.ok(isProvider('codex') && isProvider('claude'));
   assert.ok(isProvider('grok') && !isProvider('gemini'));

@@ -396,6 +396,72 @@ export function parseResetIn(message: string): number | undefined {
   return undefined;
 }
 
+const MONTHS: Record<string, number> = {
+  jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+  jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
+};
+
+// Claude's absolute reset wording: "resets Dec 17 at 9am (America/Los_Angeles)"
+// or "resets 5:30pm (America/Los_Angeles)". Returns UTC epoch ms within
+// (now, now + MAX_RESET_IN_MS] so malformed or far-off dates cannot pin a login out.
+const RESET_AT_RE = /\bresets?\s+(?:([a-z]{3})\s+(\d{1,2})(?:,|\s+at)?\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(([^()]+)\)/i;
+
+export function parseResetAt(message: string, now: number): number | undefined {
+  const m = RESET_AT_RE.exec(message);
+  if (!m) return undefined;
+  const monStr = m[1]?.toLowerCase();
+  const mo = monStr ? MONTHS[monStr] : undefined;
+  if (monStr && !mo) return undefined;
+  const day = m[2] ? Number(m[2]) : undefined;
+  const rawHour = Number(m[3]);
+  const minute = m[4] ? Number(m[4]) : 0;
+  const ampm = m[5]!.toLowerCase();
+  const zone = m[6]!.trim();
+  if (rawHour < 1 || rawHour > 12 || minute > 59 || (day !== undefined && (day < 1 || day > 31))) return undefined;
+  const hour = (rawHour % 12) + (ampm === 'pm' ? 12 : 0);
+  let fmt: Intl.DateTimeFormat;
+  try {
+    fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: zone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric',
+    });
+  } catch {
+    return undefined;
+  }
+  const partsOf = (ms: number) => {
+    const out: Record<string, number> = {};
+    for (const p of fmt.formatToParts(new Date(ms))) if (p.type !== 'literal') out[p.type] = Number(p.value);
+    return out;
+  };
+  const wallToUtc = (y: number, month: number, d: number) => {
+    const guess = Date.UTC(y, month - 1, d, hour, minute);
+    const p1 = partsOf(guess);
+    const off1 = Date.UTC(p1.year, p1.month - 1, p1.day, p1.hour, p1.minute) - guess;
+    let t = guess - off1;
+    const p2 = partsOf(t);
+    const off2 = Date.UTC(p2.year, p2.month - 1, p2.day, p2.hour, p2.minute) - t;
+    t = guess - off2;
+    const check = partsOf(t);
+    if (check.month !== month || check.day !== d) return undefined;
+    return t;
+  };
+  const cur = partsOf(now);
+  let target: number | undefined;
+  if (mo !== undefined && day !== undefined) {
+    const y = mo < cur.month - 6 ? cur.year + 1 : cur.year;
+    target = wallToUtc(y, mo, day);
+    if (target !== undefined && target <= now && mo < cur.month) target = wallToUtc(cur.year + 1, mo, day);
+  } else {
+    target = wallToUtc(cur.year, cur.month, cur.day);
+    if (target !== undefined && target <= now) {
+      const tomorrow = partsOf(now + 24 * 3600_000);
+      target = wallToUtc(tomorrow.year, tomorrow.month, tomorrow.day);
+    }
+  }
+  if (target === undefined || !Number.isFinite(target) || target <= now) return undefined;
+  if (target - now > MAX_RESET_IN_MS) return undefined;
+  return target;
+}
+
 export function isClaudeSpendLimit(account: Account, message: string): boolean {
   return account.provider === 'claude' && /\bindividual spend limit\b/i.test(message);
 }

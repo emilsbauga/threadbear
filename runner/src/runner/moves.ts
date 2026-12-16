@@ -188,6 +188,14 @@ function dropMovedPowers(rec: Record<string, any>): boolean {
       changed = true;
     }
   }
+  // Its replies passed back to its starter (startedBy.passedBack, quiet
+  // inbox): moved, nothing may pass them back any more (the main Mac's
+  // far-reports.ts stops for one moved onto it), so it stays out once
+  // finished, as any detached thread does (reviews, 13 Dec 2026).
+  if (rec.startedBy && typeof rec.startedBy === 'object' && 'passedBack' in rec.startedBy) {
+    delete rec.startedBy.passedBack;
+    changed = true;
+  }
   if (rec.allowRules !== undefined) {
     delete rec.allowRules;
     changed = true;

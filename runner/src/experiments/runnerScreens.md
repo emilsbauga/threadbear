@@ -4,7 +4,7 @@ name: Runner screens
 title: Runner screens: a Screen switch on each Mac in Settings > Runners shares its screen, opened in your browser
 added: 2026-12-08
 on: false
-reminder: b28ac48b
+reminder: 65fac96f
 ---
 
 ## What it does

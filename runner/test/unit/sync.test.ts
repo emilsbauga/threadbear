@@ -1596,6 +1596,21 @@ test('a send command an agent sent (by: "agent") reaches the runner as not the u
   push([{ commandId: 'as4', kind: 'send', threadId: t.id, args: { text: 'mine', from: 'mac' }, createdAt: 4 }]);
   await tick(10);
   assert.deepEqual(seen[2], {});
+  const his = h.runner.threads.get(t.id)!.rec.lastMikeSeq;
+  // A note from Threadbear's own tools on the main Mac (red-watch, a
+  // check-in: origin "runner", API 138) is this runner's note, with why
+  // it woke the thread, never the user's words or answers.
+  push([{ commandId: 'as5', kind: 'send', threadId: t.id, args: { text: 'CI is red', by: 'runner', wakeReason: 'CI failed', ceiling: 'ask', outside: 'email', answers: [{ action: 'a', answer: 'b' }], from: 'mac' }, createdAt: 5 }]);
+  await tick(10);
+  assert.deepEqual(seen[3], { origin: 'runner', wakeReason: 'CI failed', ceiling: 'ask', outside: 'email' });
+  assert.equal(h.runner.threads.get(t.id)!.rec.lastMikeSeq, his, "not the user's latest message");
+  push([{ commandId: 'as6', kind: 'send', threadId: t.id, args: { text: 'odd', by: 'runner', ceiling: 'root', from: 'mac' }, createdAt: 6 }]);
+  await tick(10);
+  assert.equal(seen.length, 4, "a ceiling it can't read is refused");
+  // Not the main Mac's (the phone's has no `from`): no runner note.
+  push([{ commandId: 'as7', kind: 'send', threadId: t.id, args: { text: 'phone', by: 'runner', wakeReason: 'x' }, createdAt: 7 }]);
+  await tick(10);
+  assert.deepEqual(seen[4], { origin: 'phone' });
 });
 
 // 13 Nov: Continue now on for a Pixel thread at its limit, from the Mac,
@@ -4333,7 +4348,7 @@ test("commands: a create relayed for another Mac's thread is that thread's, with
   const base = { cwd: h.cfg.defaults.cwd, accountId: 'claude-3', from: 'mac' };
   push([
     { commandId: 'b1', kind: 'create', args: { ...base, text: '[Sent by the agent in the thread abc123 on the main Mac]\n\nPush the tag', permissionMode: 'ask', by: 'agent', starter: 'abc123' }, createdAt: 1 },
-    { commandId: 'b2', kind: 'create', args: { ...base, text: started + 'Rotate keys', permissionMode: 'auto', by: 'agent', starter: 'abc123', outside: 'email' }, createdAt: 2 },
+    { commandId: 'b2', kind: 'create', args: { ...base, text: started + 'Rotate keys', permissionMode: 'auto', by: 'agent', starter: 'abc123', outside: 'email', passedBack: true }, createdAt: 2 },
     { commandId: 'b3', kind: 'create', args: { ...base, text: 'My own words', permissionMode: 'ask' }, createdAt: 3 },
     { commandId: 'b4', kind: 'create', args: { ...base, text: askedHeader({ threadId: 'abc123', runnerName: 'cloud' }) + 'Deploy it', permissionMode: 'auto', by: 'agent', starter: 'abc123' }, createdAt: 4 },
     // His own, pasted with such a first line (the phone's has no `from`),
@@ -4352,11 +4367,18 @@ test("commands: a create relayed for another Mac's thread is that thread's, with
   for (const words of ['Push the tag', 'Rotate keys', 'Deploy it']) {
     const rec = h.store.load(of(words).id)!;
     assert.deepEqual({ kind: rec.startedBy?.kind, threadId: rec.startedBy?.threadId, label: rec.startedBy?.label }, { kind: 'thread', threadId: 'abc123', label: 'Agent' }, words);
-    // Nothing here says its result reaches its starter, so it's never put
-    // away as a finished helper (quiet-inbox.ts).
+    // Its own row in the sidebar, as its starter isn't on this runner.
     assert.equal(rec.detached, true, words);
-    assert.equal(h.runner.helperNobodyTouched(h.runner.threads.get(rec.id)!), false, words);
     assert.equal(first(rec.id).notOwner, true, words);
+  }
+  // Only the one whose replies the main Mac passes back (far-reports.ts,
+  // `passedBack`) is put away as a finished helper (quiet-inbox.ts): the
+  // others' results reach nobody but the user.
+  assert.equal(h.store.load(of('Rotate keys').id)!.startedBy?.passedBack, true);
+  assert.equal(h.runner.helperNobodyTouched(h.runner.threads.get(of('Rotate keys').id)!), true);
+  for (const words of ['Push the tag', 'Deploy it']) {
+    assert.equal(h.store.load(of(words).id)!.startedBy?.passedBack, undefined, words);
+    assert.equal(h.runner.helperNobodyTouched(h.runner.threads.get(of(words).id)!), false, words);
   }
   assert.equal(h.store.load(of('Rotate keys').id)!.outside?.source, 'email', "its starter's hold came with it");
   assert.equal(threads.filter((t) => h.store.load(t.id)!.outside).length, 1);

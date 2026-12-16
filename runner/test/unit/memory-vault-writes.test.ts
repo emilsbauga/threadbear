@@ -972,11 +972,11 @@ test('propose_rule: the turn ends with an Add or Skip card the runner writes, an
   const said = await t.propose({ rule: 'Always run the linter before landing.' });
   assert.match(said, /Add or Skip card for it under your reply, so don't ask about it in your own end_turn asks/);
   // The agent's own Done card, and an ask of its own in the card's words, which goes.
-  await t.end({ needs: 'you', headline: 'Proposed', asks: [{ question: 'Rename the branch?', options: [{ label: 'Yes' }, { label: 'No' }] }, { question: LINTER, options: [{ label: 'Add' }] }] });
+  await t.end({ needs: 'you', headline: 'Proposed', asks: [{ question: 'Rename the branch?', options: [{ label: 'Yes', does: 'Go ahead' }, { label: 'No', does: 'Keep things as they are' }] }, { question: LINTER, options: [{ label: 'Add', does: 'Apply the rule' }] }] });
   let card = t.card();
   assert.equal(card.needs, 'you');
   assert.equal(card.needsYou, true);
-  assert.deepEqual(card.asks, [{ action: 'Rename the branch?', options: ['Yes', 'No'] }, { action: LINTER, options: ['Add', 'Skip'] }]);
+  assert.deepEqual(card.asks, [{ action: 'Rename the branch?', options: ['Yes', 'No'], optionNotes: ['Go ahead', 'Keep things as they are'] }, { action: LINTER, options: ['Add', 'Skip'] }]);
   assert.equal(r.vault.read('global/RULES.md'), '# Rules\n- Existing rule\n', 'nothing applied before Mike says');
   assert.equal(r.vault.listProposals().length, 1, 'and it waits in Librarian too');
 
@@ -1118,7 +1118,7 @@ test('rule cards: none for a turn that failed, a tainted thread or the Dreamer, 
   assert.ok(r.vault.listProposals().some((p) => p.proposedText.includes('linter')), 'still waiting');
   assert.doesNotMatch(r.vault.read('global/RULES.md')!, /linter/);
   // An agent's own ask in a card's words, on a turn that proposed nothing (the one those messages started), approves nothing.
-  await t.end({ needs: 'you', headline: 'Rule?', asks: [{ question: LINTER, options: [{ label: 'Add' }, { label: 'Skip' }] }] });
+  await t.end({ needs: 'you', headline: 'Rule?', asks: [{ question: LINTER, options: [{ label: 'Add', does: 'Apply the rule' }, { label: 'Skip', does: 'Discard the proposal' }] }] });
   t.answer(LINTER, 'Add');
   assert.doesNotMatch(r.vault.read('global/RULES.md')!, /linter/);
   // Nor can a thread approve or dismiss in Librarian's place.
@@ -1208,7 +1208,7 @@ test('rule cards: the rule is drawn literally, its Markdown and HTML escaped, an
 test("rule cards: the agent's own asks are all kept, and rules with no room wait in Librarian, saying so", async () => {
   const r = cardRig();
   const t = cardThread(r);
-  const mine = (n: number) => Array.from({ length: n }, (_, i) => ({ question: `Question ${i + 1}?`, options: [{ label: 'Yes' }, { label: 'No' }] }));
+  const mine = (n: number) => Array.from({ length: n }, (_, i) => ({ question: `Question ${i + 1}?`, options: [{ label: 'Yes', does: 'Go ahead' }, { label: 'No', does: 'Keep things as they are' }] }));
   for (const rule of ['One.', 'Two.', 'Three.']) await t.propose({ rule });
   await t.end({ needs: 'you', headline: 'Questions', asks: mine(9) });
   let asks = t.card().asks!.map((a) => a.action);

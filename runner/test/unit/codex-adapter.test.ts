@@ -916,6 +916,10 @@ test('notifications with no thread id belong to the session; configWarning is a 
   const multiAgentDeprecation = '`[features].multi_agent` is deprecated. It still controls the V1 fallback.';
   h.conn.notify('configWarning', { summary: 'bad key in config.toml', details: 'line 3' });
   h.conn.notify('configWarning', { summary: multiAgentDeprecation, details: null });
+  // Codex's note that an untrusted folder's .codex config is skipped is how
+  // it treats a folder nobody has trusted, not a broken config.toml.
+  const untrusted = 'Project-local config, hooks, and exec policies are disabled in the following folders until the project is trusted, but skills still load.\n    1. /tmp/x/.codex\n       To load project-local config, hooks, and exec policies, add /tmp/x as a trusted project in /tmp/.codex/config.toml.';
+  h.conn.notify('configWarning', { summary: untrusted, details: null });
   await started(h);
   const read = await h.conn.request('account/rateLimits/read');
   h.conn.notify('warning', { threadId: null, message: 'something' });
@@ -954,6 +958,69 @@ test('a line over the guard reaches the normaliser as an oversized item, and the
 });
 
 // ---- Settings
+
+// Persistent mode is Codex's `persistent` effort (GPT-6.3-Astra's model/list
+// lists it): on, it goes as turn/start's effort; off, the next level replaces it.
+test('Persistent once restores the previous Codex effort even with Plan first or no explicit pick', async () => {
+  for (const effort of [undefined, 'low'] as const) {
+    const h = await open({ effort, permissionMode: 'plan' });
+    await started(h);
+    for (const id of ['first', 'second']) {
+      h.session.send({ id, text: id, images: [], ...(id === 'first' ? { persistentOnce: true } : {}) });
+      const { params } = await turnStarts(h, id);
+      const expected = id === 'first' ? 'persistent' : effort ?? 'high';
+      assert.equal(params.effort, expected);
+      assert.deepEqual(params.collaborationMode, { mode: 'plan', settings: { model: 'gpt-6-luna', reasoning_effort: expected, developer_instructions: null } });
+      complete(h, id);
+      await waitFor(() => h.rec.results().length === (id === 'first' ? 1 : 2));
+    }
+    await h.session.end();
+  }
+});
+
+test('resuming after Persistent once cannot leave Codex at persistent effort', async () => {
+  const h = await open({ resume: true, sessionId: 'th-old', previousEffort: 'high' });
+  const req = await h.conn.request('thread/resume');
+  h.conn.respond(req.id, threadResult('th-old', { reasoningEffort: 'persistent' }));
+  await waitFor(() => h.rec.kinds().includes('session'));
+  h.session.send({ id: 'next', text: 'ordinary', images: [] });
+  const { params } = await turnStarts(h, 'next', 'th-old');
+  assert.equal(params.effort, 'high');
+  complete(h, 'next', 'completed', 'th-old');
+  await h.session.end();
+});
+
+test('Persistent once restores normal effort before a native command', async () => {
+  const h = await open({ effort: 'low' });
+  await started(h);
+  h.session.send({ id: 'first', text: 'work', images: [], persistentOnce: true });
+  await turnStarts(h, 'first');
+  complete(h, 'first');
+  await waitFor(() => h.rec.results().length === 1);
+  h.session.send({ id: 'second', text: '/review', images: [] });
+  const reset = await h.conn.request('thread/settings/update');
+  assert.equal(reset.params.effort, 'low');
+  h.conn.respond(reset.id, {});
+  await h.conn.request('review/start');
+  await h.session.end();
+});
+
+test('Persistent mode goes on the next turn/start as its effort, and off again', async () => {
+  const h = await open({ effort: 'persistent' });
+  await started(h);
+  h.session.send({ id: 'm1', text: 'a', images: [] });
+  let req = await turnStarts(h, 'u1');
+  assert.equal(req.params.effort, 'persistent');
+  await h.session.setEffort('high');
+  complete(h, 'u1');
+  await waitFor(() => h.rec.results().length === 1);
+  h.session.send({ id: 'm2', text: 'b', images: [] });
+  req = await turnStarts(h, 'u2');
+  assert.equal(req.params.effort, 'high');
+  complete(h, 'u2');
+  await waitFor(() => h.rec.results().length === 2);
+  await h.session.end();
+});
 
 test('folder, model, effort and mode changes go on the next turn/start', async () => {
   const h = await open({ effort: 'low' });
@@ -1059,7 +1126,7 @@ test('models() asks a short-lived process for model/list without hidden models',
   assert.deepEqual(req.params, { includeHidden: false });
   conn.respond(req.id, {
     data: [
-      { id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', displayName: 'GPT-6.1-Sol', description: 'Best', hidden: false, isDefault: true, defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'low', description: '' }, { reasoningEffort: 'ultra', description: '' }, { reasoningEffort: 'minimal', description: '' }] },
+      { id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', displayName: 'GPT-6.1-Sol', description: 'Best', hidden: false, isDefault: true, defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'low', description: '' }, { reasoningEffort: 'ultra', description: '' }, { reasoningEffort: 'minimal', description: '' }, { reasoningEffort: 'persistent', description: 'Keep working on long-running tasks' }] },
     ],
     nextCursor: 'page2',
   });
@@ -1068,7 +1135,7 @@ test('models() asks a short-lived process for model/list without hidden models',
   conn.respond(req2.id, { data: [{ id: 'gpt-6-luna', model: 'gpt-6-luna', displayName: 'GPT-6-Luna', description: 'Fast and affordable', hidden: false, isDefault: false, defaultReasoningEffort: 'medium', supportedReasoningEfforts: [{ reasoningEffort: 'max', description: '' }] }], nextCursor: null });
   const models = await p;
   assert.deepEqual(models, [
-    { id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', title: 'GPT-6.1-Sol', description: 'Best', effortLevels: ['low', 'ultra'], defaultEffort: 'low' },
+    { id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', title: 'GPT-6.1-Sol', description: 'Best', effortLevels: ['low', 'ultra', 'persistent'], defaultEffort: 'low' },
     { id: 'gpt-6-luna', model: 'gpt-6-luna', title: 'GPT-6-Luna', description: 'Fast and affordable', effortLevels: ['max'], defaultEffort: 'medium' },
   ]);
   await conn.closed;
@@ -2017,5 +2084,22 @@ test('unstarted names a message held while starting, a steer in flight or refuse
   h.conn.respond(steer3.id, { turnId: 'u2' });
   await waitFor(() => h.session.unstarted().length === 0);
   complete(h, 'u2');
+  await h.session.end();
+});
+
+test('Codex Fast uses the one-turn override and leaves the thread tier alone', async () => {
+  const [fast, other] = codexModelChoices([{ id: 'sol', serviceTiers: [{ id: 'priority' }] }, { id: 'other', serviceTiers: [{ id: 'ultrafast' }] }]);
+  assert.equal(fast.supportsFastMode, true);
+  assert.equal(other.supportsFastMode, undefined);
+  const h = await open({});
+  await started(h);
+  for (const id of ['first', 'second']) {
+    h.session.send({ id, text: id, images: [], ...(id === 'first' ? { fastOnce: true } : {}) });
+    const { params } = await turnStarts(h, id);
+    assert.equal(params.serviceTierForTurn, id === 'first' ? 'priority' : undefined);
+    assert.equal(params.serviceTier, undefined);
+    complete(h, id);
+    await waitFor(() => h.rec.results().length === (id === 'first' ? 1 : 2));
+  }
   await h.session.end();
 });

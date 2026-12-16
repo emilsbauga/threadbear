@@ -52,7 +52,7 @@ pub(crate) struct AwayRunner {
 }
 
 impl ChipData {
-    fn settings(&self) -> Option<ChipSettings<'_>> {
+    pub(crate) fn settings(&self) -> Option<ChipSettings<'_>> {
         let thread = self.summary.as_ref()?;
         Some(ChipSettings {
             logins: &self.logins,
@@ -525,7 +525,13 @@ impl Composer {
             model_trigger.into_any_element()
         } else {
             let picker = self.picker_state(window, cx);
+            let app = self.app.clone();
             Popover::new("coordinator-model")
+                .on_open_change(move |open, _, cx| {
+                    if *open {
+                        refresh_picker_models(&app, None, cx);
+                    }
+                })
                 .trigger_style(StyleRefinement::default().w_full().min_w_0())
                 .anchor(Anchor::BottomCenter)
                 .trigger(model_trigger)
@@ -684,6 +690,7 @@ impl Composer {
                 }
             }
         }
+        let has_settings = data.settings().is_some();
         if let Some(settings) = data.settings() {
             // With pools the runner picks the login, so there's no account chip.
             if !settings.uses_pools() {
@@ -696,18 +703,23 @@ impl Composer {
                 .child(chip_divider(cx));
             row = row.child(self.render_permission_chip(settings.permission_mode, &composer, cx));
         }
-        row = row.child(div().flex_1());
+        // The context ring sits with the chips, after a divider like theirs,
+        // rather than out by the send button.
         if let Some(meter) = data
             .summary
             .as_ref()
             .and_then(|t| ContextMeter::new(t.context_tokens, t.context_window))
         {
+            if has_settings {
+                row = row.child(chip_divider(cx));
+            }
             row = row.child(
                 div()
                     .flex_none()
                     .child(self.render_context_ring(meter, &data)),
             );
         }
+        row = row.child(div().flex_1());
         // In a narrow panel the chips' titles give way ("Claude · Fab…"),
         // never the send button, which stays inside the box (the Swift
         // chips' lineLimit and SendButton's layoutPriority).
@@ -1072,7 +1084,14 @@ impl Composer {
             return trigger.into_any_element();
         }
         let picker = self.picker_state(window, cx);
+        let app = self.app.clone();
+        let runner = data.runner.clone();
         Popover::new("composer-model")
+            .on_open_change(move |open, _, cx| {
+                if *open {
+                    refresh_picker_models(&app, runner.clone(), cx);
+                }
+            })
             // Its chip's title may shrink to fit a narrow box.
             .trigger_style(StyleRefinement::default().min_w_0())
             // Centred over its chip, as an NSPopover opens.
@@ -1597,7 +1616,13 @@ pub(crate) fn picker_button(
         .icon(model_chip_icon(&settings))
         .dropdown_caret(true)
         .tooltip(settings.model_chip_help());
+    let app = host.app(cx);
     Popover::new(id)
+        .on_open_change(move |open, _, cx| {
+            if let Some(app) = app.as_ref().filter(|_| *open) {
+                refresh_picker_models(app, data.runner.clone(), cx);
+            }
+        })
         .anchor(Anchor::TopLeft)
         .trigger(button)
         .content(move |_, window, cx| div().m(gpui_kit::px(-12.)).child(picker(window, cx)))
@@ -2008,6 +2033,26 @@ struct PickerListing {
     starred_rows: Vec<StarredPickerRow>,
 }
 
+// The popover keeps its view between openings. Read on open, never on
+// construction or render. Remote choices come from the runner's mirror.
+pub(crate) fn refresh_picker_models(
+    app: &WeakEntity<Threadbear>,
+    runner: Option<String>,
+    cx: &mut App,
+) {
+    let Some(app) = app.upgrade() else { return };
+    if let Some(runner) = runner {
+        app.update(cx, |app, cx| app.load_remote_logins(runner, cx));
+        return;
+    }
+    let client = app.read(cx).client.clone();
+    cx.spawn(async move |_| {
+        // accounts.updated brings the list. Older runners keep their hourly sweep.
+        let _ = crate::call(client, "accounts.refreshModels", json!({})).await;
+    })
+    .detach();
+}
+
 impl ModelPickerView {
     pub(crate) fn new(host: PickerHost, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models"));
@@ -2044,6 +2089,9 @@ impl ModelPickerView {
         carry_on: bool,
         cx: &mut Context<Self>,
     ) {
+        if let Some(app) = self.host.app(cx) {
+            refresh_picker_models(&app, self.host.data(cx).runner, cx);
+        }
         self.from_limit = carry_on;
         self.pool = target.pool;
         self.provider = target.provider;
@@ -2192,7 +2240,7 @@ impl Render for ModelPickerView {
         let Some(listing) = self.listed(&data, cx) else {
             return div().into_any_element();
         };
-        let levels = settings.effort_levels();
+        let levels = settings.effort_bar_levels();
         let chosen = settings.effective_effort();
         let width = if pools { 392. } else { 380. };
         let rail = self.render_provider_rail(
@@ -3469,6 +3517,11 @@ pub(crate) fn login_pick(login: Option<String>, pool: &str, data: &ChipData) -> 
             json!({ "poolId": pool }),
         );
     };
+    // Only the local draft needs to remember which pool a shared login
+    // was pinned from. A running thread still sends just its account id.
+    if data.is_new && data.logins.pool(pool).is_some() {
+        return pick_change(|_| {}, json!({ "accountId": login, "pinSource": pool }));
+    }
     if settings.pool().is_none() && settings.account == login {
         return None;
     }
@@ -4106,7 +4159,7 @@ fn picker_lines_with(
     }
     lines.push("# Effort".to_owned());
     let chosen = settings.effective_effort();
-    for level in settings.effort_levels() {
+    for level in settings.effort_bar_levels() {
         let mut line = format!(
             "{}{}",
             if chosen.as_deref() == Some(level.as_str()) {
@@ -4330,7 +4383,7 @@ pub(crate) fn picker_click(
         }
     }
     if let Some(level) = settings
-        .effort_levels()
+        .effort_bar_levels()
         .into_iter()
         .find(|l| effort_title(l) == title)
     {

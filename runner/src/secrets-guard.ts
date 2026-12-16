@@ -30,7 +30,9 @@ function expand(p: string): string {
 // goes by the file). Only ever compared, so dropping it from a path that
 // isn't linked at / is harmless.
 export function offDataVolume(p: string): string {
-  return process.platform === 'darwin' ? p.replace(/^\/System\/Volumes\/Data(?=\/)/i, '') : p;
+  if (process.platform !== 'darwin') return p;
+  if (/^\/System\/Volumes\/Data\/?$/i.test(p)) return '/';
+  return p.replace(/^\/System\/Volumes\/Data(?=\/)/i, '');
 }
 
 // A path a tool named, absolute, as it's compared.
@@ -783,12 +785,115 @@ export function inProtectedOutside(file: string, home: string, cwd?: string, use
 
 const OUTSIDE_REASON = "Threadbear runs or reads this file by itself (the email watcher's script or its standing decisions, or where a link in its data folder leads), so it can't be changed from a thread without Full access. To add a rule, use the propose_rule tool if you have it; otherwise ask the user to switch this thread to Full access, or to make the change themselves.";
 
+// Resolves `candidate` one component and one symlink hop at a time in POSIX
+// order (capped at 40 hops), without lexically collapsing `..` across symlinks
+// or missing directories. Refuses any rooted `/proc` or `/dev/fd` prefix along
+// the walk and refuses dangling or unreadable symlinks. Returns the normalized
+// target paths to compare against protected secrets, or undefined to fail closed.
+function inspectAllowReadPath(candidate: string): string[] | undefined {
+  const procLike = (p: string) => /^\/(?:proc|dev\/fd)(?:\/|$)/i.test(p);
+  if (procLike(candidate)) return undefined;
+  let cur = '/';
+  let queue = candidate.split('/').filter(Boolean);
+  let hops = 0;
+  let mustExist = 0;
+  while (queue.length > 0) {
+    const seg = queue.shift()!;
+    const fromLink = mustExist > 0;
+    if (fromLink) mustExist--;
+    if (seg === '.') continue;
+    if (seg === '..') {
+      cur = path.dirname(cur);
+      continue;
+    }
+    cur = path.join(cur, seg);
+    if (procLike(cur)) return undefined;
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(cur);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+        if (fromLink) return undefined;
+        // Remaining segments belong to `candidate` itself (already checked to
+        // have no `.` or `..` segments), so join them onto the non-existent tail.
+        cur = queue.length ? path.join(cur, ...queue) : cur;
+        break;
+      }
+      return undefined;
+    }
+    if (st.isSymbolicLink()) {
+      if (++hops > 40) return undefined;
+      let raw: string;
+      try {
+        raw = fs.readlinkSync(cur);
+      } catch {
+        return undefined;
+      }
+      if (procLike(raw)) return undefined;
+      const rawParts = raw.split('/').filter(Boolean);
+      cur = path.isAbsolute(raw) ? '/' : path.dirname(cur);
+      queue = [...rawParts, ...queue];
+      mustExist = Math.max(rawParts.length, fromLink ? rawParts.length + mustExist : 0);
+    }
+  }
+  const res = resolved(cur);
+  const canon = offDataVolume(canonicalPath(cur));
+  if (procLike(res) || procLike(canon)) return undefined;
+  return [res, canon];
+}
+
+// Whether a sandbox.filesystem.allowRead entry is a plain path (absolute, or a
+// concrete ~/... sub-path of userHome) provably disjoint from the runner's
+// secrets. Claude's effective settings keep ~/... unexpanded, so ~/.ssh works
+// here while bare ~, ~/, ~user/..., dot segments, wildcards, variable syntax,
+// dangling or /proc symlinks, and paths overlapping secrets (or ~/... widening
+// back to userHome) fail.
+function isSafeAllowReadEntry(entry: unknown, secretDirs: string[], userHome: string, tildeAllowed: boolean): boolean {
+  if (typeof entry !== 'string' || !entry) return false;
+  if (/[\0\r\n]/.test(entry)) return false;
+  if (/^[/\\]{2}/.test(entry) || /[*?[\]{}()!+@$%\\]/.test(entry)) return false;
+  let candidate: string;
+  let fromTilde = false;
+  if (entry.startsWith('~')) {
+    if (!tildeAllowed || !entry.startsWith('~/')) return false;
+    const rest = entry.slice(2);
+    if (!rest || rest.startsWith('/')) return false;
+    const trimmed = rest.replace(/\/+$/, '');
+    if (!trimmed || trimmed.includes('~')) return false;
+    if (trimmed.split('/').some((seg) => seg === '.' || seg === '..')) return false;
+    candidate = path.join(userHome, trimmed);
+    fromTilde = true;
+  } else {
+    if (!path.isAbsolute(entry)) return false;
+    if (entry.split('/').some((seg) => seg === '.' || seg === '..')) return false;
+    candidate = entry;
+  }
+  if (!path.isAbsolute(candidate) || /^[/\\]{2}/.test(candidate)) return false;
+  const targets = inspectAllowReadPath(candidate);
+  if (!targets) return false;
+  if (fromTilde) {
+    const homeReal = resolved(userHome);
+    const homeCanon = offDataVolume(canonicalPath(userHome));
+    for (const t of targets) {
+      if (inside(homeReal, t) || inside(homeCanon, t)) return false;
+    }
+  }
+  for (const s of secretDirs) {
+    const sr = resolved(s);
+    const sc = offDataVolume(canonicalPath(s));
+    for (const t of targets) {
+      if (inside(sr, t) || inside(t, sr) || inside(sc, t) || inside(t, sc)) return false;
+    }
+  }
+  return true;
+}
+
 // The native CLI reports its final merged settings, including user and
 // policy exclusions that an empty flag-layer array cannot erase.
 // `patchDenies`: the patch folders it must deny writing too
 // (code-writes.ts, patchFolderDenies), each as given. `outside`: and what
 // the runner runs or reads outside its folder (outsideDenies).
-export function unsafeSecretsSandbox(settings: unknown, home: string, patchDenies: string[] = [], outside: string[] = []): string | undefined {
+export function unsafeSecretsSandbox(settings: unknown, home: string, patchDenies: string[] = [], outside: string[] = [], userHome: string = os.homedir()): string | undefined {
   const fail = "Claude's effective sandbox cannot protect the runner's secrets. Use Full access for this command, or remove the sandbox exception in Claude settings.";
   if (!settings || typeof settings !== 'object') return fail;
   const sandbox = (settings as { sandbox?: Record<string, unknown> }).sandbox;
@@ -808,8 +913,16 @@ export function unsafeSecretsSandbox(settings: unknown, home: string, patchDenie
   // folder it's in, never through to where it leads.)
   const named = (p: string) => path.join(resolved(path.dirname(p)), path.basename(p));
   if (!outside.every((p) => writes.some((d) => d === p || inside(named(p), named(d))))) return "Claude's effective sandbox doesn't keep shell commands out of the files Threadbear runs by itself (the email watcher's scripts), so restricted shell tools are blocked. Remove the sandbox exception in Claude settings, or use Full access.";
+  const env = (settings as { env?: Record<string, unknown> }).env;
+  const envHome = env && typeof env === 'object' ? env.HOME : undefined;
+  const tildeAllowed = envHome === undefined || envHome === userHome;
   const allowed = Array.isArray(filesystem.allowRead) ? filesystem.allowRead : [];
-  if (allowed.some((p) => typeof p !== 'string' || !path.isAbsolute(p) || /^[/\\]{2}/.test(p) || /[*?[\]{}()!+@$%\\]/.test(p) || protectedPaths.secrets.some((s) => inside(resolved(s), resolved(p)) || inside(resolved(p), resolved(s))))) return fail;
+  if (allowed.some((p) => !isSafeAllowReadEntry(p, protectedPaths.secrets, userHome, tildeAllowed))) {
+    const hint = tildeAllowed
+      ? "use a plain path like ~/.ssh or an absolute path outside Threadbear's secrets folder, with no wildcards or dot segments"
+      : "use an absolute path outside Threadbear's secrets folder (~/... entries aren't accepted when Claude's env.HOME differs)";
+    return `Claude's effective sandbox.filesystem.allowRead cannot be verified disjoint from the runner's secrets (${hint}), or use Full access.`;
+  }
   return undefined;
 }
 

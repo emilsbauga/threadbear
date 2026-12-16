@@ -1,6 +1,6 @@
 // The Live pages page, a project's panel and Open Anything's group
 // (features/live-pages.feature). The dump's `sidebar.livePages` has the list
-// as it's drawn (its groups and rows), the page in the main panel and what
+// as it's drawn (its rows), the page in the main panel and what
 // the main panel makes of it, and the project's panel.
 import { Then, When } from '@cucumber/cucumber';
 import assert from 'node:assert/strict';
@@ -8,14 +8,13 @@ import { okValue } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
 type Row = { id: string; title: string; status: string; symbol: string; time: string; tip: string; oneOff: boolean; opens: number };
-type Group = { title: string; project: string | null; count: number; rows: Row[] };
 type Picked = { id: string; title: string; kind: 'page' | 'web' | 'gone'; path?: string; url?: string; hosted?: boolean; previewKind?: string; previewText?: string; buttons?: string[] };
 type LivePages = {
-  on: boolean; loaded: boolean; count: number; hideOneOffs: boolean; filterTip: string; query: string; groups: Group[]; note: string | null;
-  picked: Picked | null; panel: { available: boolean; showing: boolean; rows: Row[] }; busy: string[];
+  on: boolean; loaded: boolean; count: number; hideOneOffs: boolean; filterTip: string; query: string; rows: Row[]; note: string | null;
+  overview: string[] | null; picked: Picked | null; panel: { available: boolean; showing: boolean; rows: Row[] }; busy: string[];
 };
 const pages = (d: unknown): LivePages | undefined => (d as { sidebar?: { livePages?: LivePages } }).sidebar?.livePages;
-const rows = (d: unknown): Row[] => pages(d)?.groups.flatMap((g) => g.rows) ?? [];
+const rows = (d: unknown): Row[] => pages(d)?.rows ?? [];
 const row = (d: unknown, title: string): Row | undefined => rows(d).find((r) => r.title === title);
 type FilePanel = { kind: 'file' | 'folder'; path: string; showing: boolean; perThread: boolean };
 const filePanels = (d: unknown): FilePanel[] => (d as { filePanels?: FilePanel[] }).filePanels ?? [];
@@ -32,8 +31,12 @@ When('I ask for the Live pages page', async function (this: ThreadbearWorld) {
   await this.app.do({ cmd: 'mode', mode: 'livepages' });
 });
 
-Then('the Live pages list has the groups {string}', async function (this: ThreadbearWorld, want: string) {
-  await this.until(`the groups ${want}`, (d) => pages(d)?.groups.map((g) => `${g.title} ${g.count}`).join(', ') === want);
+Then('the Live pages overview shows {string}', async function (this: ThreadbearWorld, want: string) {
+  await this.until(`the overview with ${want}`, (d) => pages(d)?.picked === null && pages(d)?.overview?.join(', ') === want);
+});
+
+Then('the Live pages list in order reads {string}', async function (this: ThreadbearWorld, want: string) {
+  await this.until(`the list ${want}`, (d) => rows(d).map((r) => r.title).join(', ') === want);
 });
 
 Then('the Live pages list shows {string} as {string}', async function (this: ThreadbearWorld, title: string, status: string) {
@@ -86,6 +89,21 @@ Then('the main panel shows the live page {string} from {string}', async function
   });
 });
 
+Then('the page {string} has a lock in the list', async function (this: ThreadbearWorld, title: string) {
+  await this.until(`private ${title}`, (d) => row(d, title)?.symbol === 'lock');
+});
+
+When('the runner moves the local RSVP file without refreshing the list', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'mock', method: 'moveLivePage', params: {} });
+});
+
+Then('the main panel has loaded the saved page {string}', async function (this: ThreadbearWorld, title: string) {
+  await this.until(`loaded ${title} in the app`, (d) => {
+    const picked = pages(d)?.picked;
+    return picked?.title === title && picked.kind === 'web' && picked.hosted === true;
+  });
+});
+
 Then('the main panel offers {string} for {string}', async function (this: ThreadbearWorld, buttons: string, title: string) {
   await this.until(`${buttons} for "${title}"`, (d) => pages(d)?.picked?.title === title && pages(d)?.picked?.buttons?.join(', ') === buttons);
 });
@@ -131,8 +149,8 @@ Then('the page file {string} is open in a tab beside the thread', async function
   });
 });
 
-Then('the runner says the Live pages experiment is off', async function (this: ThreadbearWorld) {
-  await this.until('the Live pages experiment off', (d) => pages(d)?.loaded === true && pages(d)?.on === false);
+Then('the runner keeps no Live pages list', async function (this: ThreadbearWorld) {
+  await this.until('the runner keeping no Live pages list', (d) => pages(d)?.loaded === true && pages(d)?.on === false);
 });
 
 Then("the project's Live pages panel lists only {string}", async function (this: ThreadbearWorld, titles: string) {

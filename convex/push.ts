@@ -37,6 +37,16 @@ type Target = { apnsToken: string; environment: 'sandbox' | 'production'; notify
 // This deployment's own site address (relay registration, the VAPID subject).
 const siteUrl = (): string | undefined => env.CONVEX_SITE_URL;
 
+// A custom HTTP Actions domain changes public links. The relay still
+// registers the deployment at its original Convex site (including region).
+function findRelayDeploymentUrl(): string | undefined {
+  const site = siteUrl();
+  if (!site || /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)?\.convex\.site\/?$/i.test(site)) return site;
+  const cloud = process.env.CONVEX_CLOUD_URL ?? '';
+  const deployment = /^https:\/\/([a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)?)\.convex\.cloud\/?$/i.exec(cloud);
+  return deployment ? `https://${deployment[1]}.convex.site` : site;
+}
+
 // fresh: this send registered it, so a refusal of it isn't an old key's.
 type Install = { attempt: string; installId: string; installKey: string; fresh?: boolean };
 
@@ -72,7 +82,7 @@ async function register(ctx: ActionCtx, url: string, attempt: string, until: num
   // names by posting the nonce back to that deployment's /relay/verify
   // (http.ts), so nobody can use up its allowance of new installs by
   // calling /register anonymously (relay/convex/http.ts).
-  const deployment = siteUrl();
+  const deployment = findRelayDeploymentUrl();
   const nonce = randomBytes(24).toString('hex');
   // Too little of its time left to wait for an answer: another send takes over (startRelayCheck).
   if (deployment && (await ctx.runMutation(internal.devices.startRelayCheck, { nonce, attempt })) === false) return { retake: true };

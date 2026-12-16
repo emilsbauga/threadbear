@@ -26,6 +26,8 @@ use threadbear_core::reducer::{Ask, AskNote, AsksCard, RowContent};
 #[derive(Default)]
 pub(crate) struct CardState {
     pub(crate) source_seq: Option<i64>,
+    // Unsent notes belong to the question, even if the next turn moves it.
+    questions: Vec<Ask>,
     /// The card these are for.
     pub(crate) seq: Option<i64>,
     pub(crate) picks: BTreeMap<i64, i64>,
@@ -38,8 +40,7 @@ pub(crate) struct CardState {
     /// Pre-extracted pane info while `ThreadPane::render_item` draws the open
     /// asks card, so `AskHost` never reads back into the pane mid-update.
     render_ctx: Option<TranscriptCardRenderCtx>,
-    /// The answer just picked with a click: its button fills and hops, or
-    /// its row's circle pops (juice::pick_fill). Never set under Reduce
+    /// The answer just picked with a click: its row's circle pops. Never set under Reduce
     /// Motion. Timed from the first frame that draws it (`pick_started`),
     /// not from the click, so a click that holds the main thread delays the
     /// motion rather than eating it, as the archive flight's is.
@@ -48,7 +49,7 @@ pub(crate) struct CardState {
     /// The follow-up just ticked on the done card, the same.
     ticked: Option<usize>,
     tick_started: std::cell::Cell<Option<Instant>>,
-    /// The last answer that filled, for scripts (`dump`'s `juice`).
+    /// The last answer tick animation, for scripts (`dump`'s `juice`).
     pub(crate) last_fill: Option<(usize, i64)>,
     /// The ask a paged card is showing.
     pub(crate) page: usize,
@@ -68,7 +69,7 @@ pub(crate) struct CardState {
 struct TranscriptCardRenderCtx {
     origin: crate::open_gate::Origin,
     cwd: String,
-    is_coordinator: bool,
+    hides_done_archive: bool,
     is_archived: bool,
     link_cards: std::cell::RefCell<HashMap<(String, String), AnyElement>>,
 }
@@ -182,14 +183,44 @@ impl Composer {
     /// back (drafts.rs).
     fn sync_card(&mut self, card: &AsksCard, cx: &mut Context<Self>) {
         if self.card.source_seq != Some(card.source_seq) {
-            let offscreen = self.card.offscreen;
+            let previous = std::mem::take(&mut self.card);
             self.card = CardState {
                 seq: Some(card.seq),
                 source_seq: Some(card.source_seq),
-                offscreen,
+                questions: card.asks.clone(),
+                offscreen: previous.offscreen,
                 ..Default::default()
             };
-            if self.restore_card_notes(card.source_seq) {
+            let restored = self.restore_card_notes(card.source_seq);
+            // Keep only drafts for identical, unambiguous open questions. Never
+            // carry an approval or overwrite an answer saved for this card.
+            for (&index, note) in &previous.notes {
+                let Some(question) = previous.questions.get(index as usize) else {
+                    continue;
+                };
+                if note.is_empty()
+                    || previous.picks.get(&index) != Some(&OWN_ANSWER)
+                    || previous.questions.iter().filter(|q| *q == question).count() != 1
+                {
+                    continue;
+                }
+                let mut matches = card.asks.iter().enumerate().filter(|(_, q)| *q == question);
+                let Some((i, _)) = matches.next() else {
+                    continue;
+                };
+                let target = i as i64;
+                if matches.next().is_some()
+                    || card.resolved.contains(&target)
+                    || card.ticked.contains(&target)
+                    || self.card.picks.contains_key(&target)
+                    || card.picks.contains_key(&target)
+                {
+                    continue;
+                }
+                self.card.notes.insert(target, note.clone());
+                self.card.picks.insert(target, OWN_ANSWER);
+            }
+            if restored || !self.card.notes.is_empty() {
                 // Told to the transcript once this draw is done.
                 let this = cx.weak_entity();
                 cx.defer(move |cx| {
@@ -841,7 +872,7 @@ impl Composer {
         card: &AsksCard,
         origin: crate::open_gate::Origin,
         cwd: String,
-        is_coordinator: bool,
+        hides_done_archive: bool,
         is_archived: bool,
         link_cards: HashMap<(String, String), AnyElement>,
         window: &mut Window,
@@ -856,7 +887,7 @@ impl Composer {
         self.card.render_ctx = Some(TranscriptCardRenderCtx {
             origin,
             cwd,
-            is_coordinator,
+            hides_done_archive,
             is_archived,
             link_cards: std::cell::RefCell::new(link_cards),
         });
@@ -1178,20 +1209,21 @@ impl Composer {
     /// falling back to reading the pane directly outside transcript rendering.
     fn thread_flags(&self, cx: &App) -> Option<(bool, bool)> {
         if let Some(ctx) = &self.card.render_ctx {
-            return Some((ctx.is_coordinator, ctx.is_archived));
+            return Some((ctx.hides_done_archive, ctx.is_archived));
         }
         let pane = self.pane.upgrade()?;
         let summary = &pane.read(cx).summary;
-        Some((summary.is_coordinator(), summary.is_archived()))
+        Some((summary.hides_done_archive(), summary.is_archived()))
     }
 
+    /// A watch replaces the Done heading and archive button while it waits.
     /// A coordinator is never archived, so its done card has no Done
     /// heading (26 Nov: Mike saw a lone "Done" on one), and with no
     /// follow-ups or loose ends it has nothing to show at all. Waiting on
     /// its own work, it still says what for.
     fn done_heading_dropped(&self, cx: &App) -> bool {
         self.thread_flags(cx)
-            .is_some_and(|(is_coordinator, _)| is_coordinator)
+            .is_some_and(|(hides_done_archive, _)| hides_done_archive)
             && self.waiting_on_work(cx).is_none()
     }
 
@@ -1214,8 +1246,8 @@ impl Composer {
     }
 
     fn render_done_archive(&self, id: &'static str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (is_coordinator, is_archived) = self.thread_flags(cx)?;
-        if is_coordinator {
+        let (hides_done_archive, is_archived) = self.thread_flags(cx)?;
+        if hides_done_archive {
             return None;
         }
         // Already archived, it offers the way back instead (26 Nov: an
@@ -1372,6 +1404,49 @@ impl Composer {
         column.into_any_element()
     }
 
+    fn save_follow_up_button(&self, index: usize, text: &str, cx: &App) -> Option<AnyElement> {
+        let app = self.app.upgrade()?;
+        let state = app.read(cx);
+        if !state.task_workspace_on() {
+            return None;
+        }
+        let thread = state.threads.get(self.thread_id.as_ref()?)?;
+        if thread.is_remote() {
+            return None;
+        }
+        let id = thread.id.clone();
+        let suggestion = text.to_owned();
+        let hover = style::hover_fill(cx);
+        Some(
+            crate::highlights::tipped(
+                div()
+                    .id(("save-follow-up", index))
+                    .flex_none()
+                    .ml(px(6.))
+                    .size(px(22.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .child(
+                        crate::icons::symbol("checklist")
+                            .with_size(px(14.))
+                            .text_color(style::quiet_text(cx)),
+                    ),
+                format!("Save as task: {text}"),
+            )
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                app.update(cx, |app, cx| {
+                    app.capture_follow_up(&id, &suggestion, window, cx)
+                });
+            })
+            .into_any_element(),
+        )
+    }
+
     fn render_done_follow_ups(
         &mut self,
         mut column: Div,
@@ -1477,6 +1552,7 @@ impl Composer {
                                 )
                             }),
                     )
+                    .children(self.save_follow_up_button(index, follow_up, cx))
                     .child(
                         div()
                             .id(("follow-up-explain", index))
@@ -1739,7 +1815,7 @@ pub(crate) trait AskHost: Sized + 'static {
         cx: &mut Context<Self>,
     );
     /// When this answer was picked, if that was a click a moment ago: its
-    /// button fills and hops, or its row's circle pops. None where a host
+    /// row's circle pops. None where a host
     /// doesn't animate its picks.
     fn ask_picked_at(&self, _ask: usize, _option: i64) -> Option<Instant> {
         None
@@ -1800,7 +1876,7 @@ pub(crate) trait AskHost: Sized + 'static {
     }
 
     /// An ask: its paragraph (numbered on a card of several), where, its
-    /// links, and its answers as buttons or rows, with Something else's box.
+    /// links, and its answers as rows, with Something else's box.
     #[expect(
         clippy::too_many_lines,
         reason = "baselined at 295 lines when the lint was turned on (20 Nov 2026); split it when it's next worked on"
@@ -1818,13 +1894,12 @@ pub(crate) trait AskHost: Sized + 'static {
         let picking = picked
             .and_then(|p| self.ask_picked_at(index, p))
             .map(|at| at.elapsed())
-            .filter(|e| *e < threadbear_core::juice::PICK);
+            .filter(|e| *e < threadbear_core::juice::TICK_POP);
         if picking.is_some() {
             window.request_animation_frame();
         }
-        let choices = composer::choices(ask);
         // A numbered ask's text starts past its number, as in a list in a
-        // message; its buttons line up with the text, not the number.
+        // message; its rows line up with the text, not the number.
         let indent = if numbered {
             px(metrics::INDENT)
         } else {
@@ -1893,8 +1968,7 @@ pub(crate) trait AskHost: Sized + 'static {
                     .map(|target| (n, link.title.clone(), target))
             })
             .collect();
-        let has_links = !links.is_empty();
-        if has_links {
+        if !links.is_empty() {
             let mut row = h_flex()
                 .w_full()
                 .pl(indent)
@@ -1953,98 +2027,7 @@ pub(crate) trait AskHost: Sized + 'static {
             }
             block = block.child(row);
         }
-        if ask.option_notes.is_empty() {
-            // Buttons on 38 pt lines that wrap, 2 and then 6 under what's
-            // above, four spaces apart, with Something else… after them.
-            let mut buttons = h_flex()
-                .w_full()
-                .pl(indent)
-                // 6 under the links' line, or 2 and 6 under the words.
-                .mt(px(if has_links {
-                    metrics::BUTTONS_BEFORE
-                } else {
-                    metrics::ASK_AFTER + metrics::BUTTONS_BEFORE
-                }))
-                .py(px(half))
-                .flex_wrap()
-                .gap_x(px(metrics::BUTTON_GAP))
-                .gap_y(px(half * 2.));
-            for (n, choice) in choices.iter().enumerate() {
-                let is_picked = picked == Some(n as i64);
-                let look = if is_picked {
-                    ButtonLook::Picked
-                } else if ask.suggested == Some(n) {
-                    ButtonLook::Suggested
-                } else {
-                    ButtonLook::Plain
-                };
-                let title = if is_picked {
-                    format!("✓ {choice}")
-                } else {
-                    choice.clone()
-                };
-                let this = this.clone();
-                let button = match picking.filter(|_| is_picked) {
-                    Some(since) => picking_button(
-                        ("answer", index * 100 + n),
-                        &title,
-                        "Pick this answer",
-                        since,
-                        cx,
-                    ),
-                    None => card_button(
-                        ("answer", index * 100 + n),
-                        &title,
-                        look,
-                        "Pick this answer",
-                        cx,
-                    ),
-                };
-                buttons = buttons.child(button.on_click(move |_, window, cx| {
-                    if let Some(this) = this.upgrade() {
-                        this.update(cx, |this, cx| {
-                            this.ask_pick_answer(index, n as i64, window, cx)
-                        });
-                    }
-                }));
-            }
-            let own = picked == Some(OWN_ANSWER);
-            let this2 = this.clone();
-            let own_button = match picking.filter(|_| own) {
-                Some(since) => picking_button(
-                    ("answer-own", index),
-                    "✓ Something else",
-                    "Answer in your own words",
-                    since,
-                    cx,
-                ),
-                None => card_button(
-                    ("answer-own", index),
-                    if own {
-                        "✓ Something else"
-                    } else {
-                        "Something else…"
-                    },
-                    if own {
-                        ButtonLook::Picked
-                    } else {
-                        ButtonLook::Plain
-                    },
-                    "Answer in your own words",
-                    cx,
-                ),
-            };
-            buttons = buttons.child(own_button.on_click(move |_, window, cx| {
-                if let Some(this) = this2.upgrade() {
-                    this.update(cx, |this, cx| {
-                        this.ask_pick_answer(index, OWN_ANSWER, window, cx)
-                    });
-                }
-            }));
-            block = block.child(buttons);
-        } else {
-            block = block.child(self.render_answer_rows(index, ask, picked, picking, indent, cx));
-        }
+        block = block.child(self.render_answer_rows(index, ask, picked, picking, indent, cx));
         if picked == Some(OWN_ANSWER) {
             let input = self.ask_answer_box(index, window, cx);
             let this3 = this.clone();
@@ -2063,7 +2046,7 @@ pub(crate) trait AskHost: Sized + 'static {
                     .absolute()
                     .size_full()
             });
-            // AskAnswerBox: 8 under the buttons, 10 and 6 in from its edge.
+            // AskAnswerBox: 8 under the rows, 10 and 6 in from its edge.
             block = block.child(
                 div()
                     .pl(indent)
@@ -2961,7 +2944,7 @@ impl Composer {
 /// Summary-based check matching `Composer::done_heading_dropped`, safe to call
 /// from `ThreadPane` without borrowing `Composer`.
 pub(crate) fn done_heading_dropped_for(summary: &threadbear_core::inbox::ThreadSummary) -> bool {
-    summary.is_coordinator()
+    summary.hides_done_archive()
         && (!summary.waiting_on_work()
             || threadbear_core::sidebar::work_wait_row(
                 summary,
@@ -3067,11 +3050,20 @@ pub(crate) fn is_paged(card: &AsksCard) -> bool {
             } else {
                 0.
             };
-            let answers = if ask.option_notes.is_empty() {
-                metrics::ASK_AFTER + metrics::BUTTONS_BEFORE + metrics::BUTTON_LINE
+            // Include the free answer and count older answers without a note
+            // as single-line rows. Links still take their own line above.
+            let links = if ask.links.is_empty() {
+                0.
             } else {
-                38. * (ask.options.len() as f32 + 1.)
+                metrics::BUTTON_LINE
             };
+            let notes = ask
+                .option_notes
+                .iter()
+                .filter(|note| !note.is_empty())
+                .count();
+            let answers =
+                links + 12. + 32. * (composer::choices(ask).len() + 1) as f32 + 13. * notes as f32;
             metrics::ASK_BEFORE + lines * style::size::BODY_LINE + place + answers
         })
         .sum();
@@ -3222,7 +3214,6 @@ fn card_title(
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum ButtonLook {
     Plain,
-    Suggested,
     Picked,
 }
 
@@ -3231,9 +3222,6 @@ fn button_shadow() -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.25)).blur_radius(px(1.5))]
 }
 
-/// The card's button (AskButtonStyle): a rounded box with a soft shadow, the
-/// picked one in the accent with white words, the agent's pick with an
-/// accent edge, the rest a raised grey.
 /// Which card the box last showed, for one that arrives while the thread's
 /// on screen to settle in: not one that was there when the thread opened.
 #[derive(Default)]
@@ -3358,11 +3346,6 @@ pub(crate) fn card_button(
             style::on_accent_text(cx),
             gpui_kit::transparent_black(),
         ),
-        ButtonLook::Suggested => (
-            style::button_fill(cx),
-            style::label_text(cx),
-            style::control_accent(cx).opacity(0.8),
-        ),
         ButtonLook::Plain => (
             style::button_fill(cx),
             style::label_text(cx),
@@ -3399,75 +3382,6 @@ pub(crate) fn first_frame(started: &std::cell::Cell<Option<Instant>>) -> Instant
         started.set(Some(now));
         now
     })
-}
-
-/// A button just picked (`juice::pick_fill`): the plain button with the
-/// accent filling it from the left, under its words, and a hop as the fill
-/// gets there; then it's `card_button`'s Picked. GPUI can't scale a button,
-/// so it answers with a fill and a hop rather than a press.
-fn picking_button(
-    id: impl Into<ElementId>,
-    title: &str,
-    tip: &'static str,
-    since: Duration,
-    cx: &App,
-) -> Stateful<Div> {
-    use threadbear_core::juice;
-    let (filled, hop) = (juice::pick_fill(since), juice::pick_hop(since));
-    let accent = style::control_accent(cx);
-    let radius = px(7.5);
-    let fill_layer = canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let across = Bounds {
-                origin: bounds.origin,
-                size: size(bounds.size.width * filled, bounds.size.height),
-            };
-            // Square on its leading edge until it reaches the far side.
-            let lead = if filled >= 1. {
-                radius
-            } else {
-                gpui_kit::px(0.)
-            };
-            window.paint_quad(fill(across, accent).corner_radii(Corners {
-                top_left: radius,
-                bottom_left: radius,
-                top_right: lead,
-                bottom_right: lead,
-            }));
-        },
-    )
-    .absolute()
-    .top(gpui_kit::px(-1.))
-    .left(gpui_kit::px(-1.))
-    .right(gpui_kit::px(-1.))
-    .bottom(gpui_kit::px(-1.));
-    div()
-        .id(id.into())
-        .flex_none()
-        .relative()
-        .top(px(hop))
-        .h(px(metrics::BUTTON_HEIGHT))
-        .px(px(metrics::BUTTON_PAD - 1.))
-        .flex()
-        .items_center()
-        .rounded(radius)
-        .border_1()
-        .border_color(gpui_kit::transparent_black())
-        .bg(style::button_fill(cx))
-        .shadow(button_shadow())
-        // The words turn as the fill passes their middle.
-        .text_color(if filled > 0.5 {
-            style::on_accent_text(cx)
-        } else {
-            style::label_text(cx)
-        })
-        .text_size(px(style::size::LABEL))
-        .line_height(px(16.))
-        .cursor_pointer()
-        .when(!tip.is_empty(), |b| b.tip(tip))
-        .child(fill_layer)
-        .child(div().relative().child(title.to_owned()))
 }
 
 /// "2 of 3" between the pager's arrows. While the asks slide the number

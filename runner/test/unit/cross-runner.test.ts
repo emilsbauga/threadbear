@@ -126,12 +126,21 @@ test('on the main Mac: another runner by name starts there straight away; this o
   // to it from here (far-reports.ts): a runner key can't send_message it.
   // And says which thread asked, as the relay reads it (relay.ts create),
   // so that runner doesn't take the thread for one the user started.
-  assert.deepEqual(f.log, [`there cloud1 ${JSON.stringify({ text: `${startedHeader('t1', 'Laptop')}hi`, cwd: '/root', startedBy: { threadId: 't1' } })}`, 'watch new-there on Cloud box for t1']);
+  assert.deepEqual(f.log, [`there cloud1 ${JSON.stringify({ text: `${startedHeader('t1', 'Laptop')}hi`, cwd: '/root', startedBy: { threadId: 't1', passedBack: true } })}`, 'watch new-there on Cloud box for t1']);
   assert.equal(starterIn(startedHeader('t1', 'Laptop') + 'hi'), 't1');
   assert.equal(starterIn('[Started by thread t1"] on x'), undefined);
   assert.equal(await f.cross.start('t1', { runner: 'Laptop', text: 'hi' }), undefined);
   assert.equal(await f.cross.start('t1', { runner: 'main', text: 'hi' }), undefined);
   await assert.rejects(f.cross.start('t1', { runner: 'nope', text: 'hi' }), /No runner called nope/);
+});
+
+// create_thread's nested: false is the user asking for a thread of his own:
+// it isn't put away once finished there, so it doesn't say its replies are
+// passed back (reviews, 13 Dec 2026).
+test("on the main Mac: one asked for as its own thread there (nested: false) isn't put away when it finishes", async () => {
+  const f = fake({ owner: true });
+  await f.cross.start('t1', { runner: 'cloud box', text: 'hi', nested: false });
+  assert.deepEqual(f.log, [`there cloud1 ${JSON.stringify({ text: `${startedHeader('t1', 'Laptop')}hi`, startedBy: { threadId: 't1' } })}`, 'watch new-there on Cloud box for t1']);
 });
 
 test('on the main Mac: a thread an email holds back starts one there held back too, as it was when it asked', async () => {
@@ -147,11 +156,11 @@ test('on the main Mac: a thread an email holds back starts one there held back t
   };
   // Never the caller's own word for it, either way.
   await f.cross.start('t1', { runner: 'cloud box', text: 'hi', outside: 'nothing' } as never);
-  assert.deepEqual(f.log, [`there cloud1 ${JSON.stringify({ text: `${startedHeader('t1', 'Laptop')}hi`, startedBy: { threadId: 't1' }, outside: 'email' })}`, 'watch new-there on Cloud box for t1 held by email']);
+  assert.deepEqual(f.log, [`there cloud1 ${JSON.stringify({ text: `${startedHeader('t1', 'Laptop')}hi`, startedBy: { threadId: 't1', passedBack: true }, outside: 'email' })}`, 'watch new-there on Cloud box for t1 held by email']);
   // One that isn't held back says nothing of it.
   f.log.length = 0;
   await f.cross.start('t2', { runner: 'cloud box', text: 'hi', outside: 'email' } as never);
-  assert.deepEqual(f.log, [`there cloud1 ${JSON.stringify({ text: `${startedHeader('t2', 'Laptop')}hi`, startedBy: { threadId: 't2' } })}`, 'watch new-there on Cloud box for t2']);
+  assert.deepEqual(f.log, [`there cloud1 ${JSON.stringify({ text: `${startedHeader('t2', 'Laptop')}hi`, startedBy: { threadId: 't2', passedBack: true } })}`, 'watch new-there on Cloud box for t2']);
 });
 
 test('on a runner key: a held-back thread files its request as held back, and the main Mac starts it held back here or there', MAC_FOLDERS, async () => {

@@ -629,7 +629,7 @@ function stripFileUrl(p: string): string {
   return decodeURIComponentSafe(p.slice('file://'.length));
 }
 
-function decodeURIComponentSafe(s: string): string {
+export function decodeURIComponentSafe(s: string): string {
   try {
     return decodeURIComponent(s);
   } catch {

@@ -641,4 +641,16 @@
 //    and the hash of its file's path, for the runner's Live pages list
 //    (artifacts.list). A backend before it has no such function, so a
 //    runner lists only the pages it has seen opened itself.
-export const API_VERSION = 137;
+// 138: relay `create` from the main Mac may say `passedBack: true` with an
+//    agent's starter (its replies go back to that thread, so the runner puts
+//    it away once it's finished), and a `send` may be `by: "runner"` with
+//    `wakeReason`, `ceiling` and `outside`: a note from the main Mac's own
+//    tools, which the runner takes as its own note, not Mike's words. A
+//    backend before it drops both.
+// 139: accounts and usageReadings take usage.spendLimitUntil, the time
+//    Claude can be tried again after an individual spend limit.
+// 140: sync:artifactPreview gives the owner's runner a single hosted page
+//    for the desktop viewer. Earlier backends still offer Open on web.
+// 141: Tasks workspace. A heartbeat opts in to capture from the phone and
+// browser. Tasks can have several projects, tags and an activity history.
+export const API_VERSION = 141;

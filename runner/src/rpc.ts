@@ -1,7 +1,7 @@
 import type { AttachmentRef } from './protocol.ts';
 // WebSocket JSON-RPC 2.0 server at ws://127.0.0.1:<port>/rpc.
 import type { YearTokenParams } from './year-token-maker.ts';
-import { EXPERIMENTS, experimentOn } from './experiments.ts';
+import { helloExperiments } from './experiments.ts';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import type { Duplex } from 'node:stream';
@@ -120,6 +120,7 @@ export const THREAD_METHODS = new Set([
   'threads.commands',
   'threads.contextUsage',
   'threads.explain',
+  'threads.editWatch',
   'threads.hibernateWhen',
   'threads.removeHighlight',
   'threads.panelShown',
@@ -807,6 +808,15 @@ export class RpcServer {
   // its live stream happen in the same tick and nothing can slip between.
   private dispatch(conn: Conn, method: string, p: Record<string, unknown>): unknown {
     const r = this.opts.runner;
+    if (method === 'threads.create' || method === 'threads.send') {
+      const local = p.runnerId == null && p.serviceId === undefined && !p.notOwner && !p.startedBy && !p.origin && !p.sender;
+      if (p.fastOnce !== undefined && (!local || (p.fastOnce !== 'claude' && p.fastOnce !== 'codex'))) {
+        throw bad('Send fast once needs a local message from the user and a supported provider.');
+      }
+      if (p.persistentOnce !== undefined && (!local || p.persistentOnce !== true || p.fastOnce !== undefined)) {
+        throw bad('Persistent mode needs a local message from the user without Fast mode.');
+      }
+    }
     // A local tool needs to know whether its handoff can reach the Mac app.
     // Check on the primary, before forwarding to the runner owning the thread.
     if (method === 'threads.showPanel' && !this.opts.onlyOwn) {
@@ -872,8 +882,8 @@ export class RpcServer {
         // The experiments on here, for the app to show what's theirs (the
         // Move to menu). Read at each hello: a switch takes effect on the
         // app's next connect.
-        const experiments = EXPERIMENTS.filter((x) => experimentOn(r.cfg.home, x.id)).map((x) => x.id);
-        return { ...r.hello(), ...(updates ? { updates } : {}), experiments };
+        const experiments = helloExperiments(r.cfg.home);
+        return { ...r.hello(), supportsPersistentOnce: true, ...(updates ? { updates } : {}), experiments };
       }
       case 'threads.list': {
         // A bucket this runner doesn't know is left out, not refused: a
@@ -931,6 +941,7 @@ export class RpcServer {
         // (taken out 16 Nov 2026), and it mustn't start outside one.
         if (p.confined === true) throw bad("This asks for a thread shut in a sandbox, which Threadbear no longer has, so it wasn't started.");
         return Promise.resolve((method === 'threads.createDraft' ? r.createDraft.bind(r) : r.createAfterModelProbe.bind(r))({
+          ...oneTurnOptions(p),
           text: optString(p, 'text') ?? '',
           images: optImages(p),
           cwd: optString(p, 'cwd'),
@@ -999,7 +1010,7 @@ export class RpcServer {
         // `ceiling`: set by the RPC gate for a thread's own key (runner/ceiling.ts),
         // as are `notOwner` (it's not Mike's) and `outside` (the sender is
         // held back by outside content, so the receiver is too: runner/outside.ts).
-        return r.send(reqString(p, 'threadId'), optString(p, 'text') ?? '', optImages(p) ?? [], { ...optAnswers(p), ...optAskViews(p), attachments: optAttachments(p), ...optSendOrigin(p), ...(isPermissionMode(p.ceiling) ? { ceiling: p.ceiling } : {}), ...(p.notOwner === true ? { notOwner: true as const } : {}), ...(typeof p.outside === 'string' && p.outside ? { outside: p.outside.slice(0, 40) } : {}), ...optSender(p) });
+        return r.send(reqString(p, 'threadId'), optString(p, 'text') ?? '', optImages(p) ?? [], { ...oneTurnOptions(p), ...optAnswers(p), ...optAskViews(p), attachments: optAttachments(p), ...optSendOrigin(p), ...(isPermissionMode(p.ceiling) ? { ceiling: p.ceiling } : {}), ...(p.notOwner === true ? { notOwner: true as const } : {}), ...(typeof p.outside === 'string' && p.outside ? { outside: p.outside.slice(0, 40) } : {}), ...optSender(p) });
       case 'threads.edit':
         return r.editMessage(reqString(p, 'threadId'), reqNumber(p, 'seq'), optString(p, 'text') ?? '', optImages(p) ?? [], { stopBackground: p.stopBackground === true });
       case 'threads.interrupt':
@@ -1129,6 +1140,8 @@ export class RpcServer {
           accountId: p.accountId === undefined ? undefined : reqString(p, 'accountId'),
           permissionMode: optMode(p),
         });
+      case 'threads.editWatch':
+        return { thread: r.editWatch(reqString(p, 'threadId'), reqString(p, 'id'), reqString(p, 'action'), p.indices) };
       case 'threads.hibernateWhen':
         return r.hibernateWhen({ threadId: reqString(p, 'threadId'), said: reqString(p, 'said') });
       case 'threads.removeHighlight':
@@ -1257,6 +1270,9 @@ export class RpcServer {
       // The Usage panel's Find work for it; never a thread's (rpc-gate).
       case 'accounts.findWork':
         return r.findWork(reqString(p, 'accountId'));
+      case 'accounts.refreshModels':
+        r.refreshPickerModels();
+        return {};
       // The app's, after its Sign in… (never a thread's: the gate refuses it).
       case 'accounts.recheck':
         return r.recheckAccounts(optString(p, 'accountId'));
@@ -1508,6 +1524,11 @@ function optSendOrigin(p: Record<string, unknown>): { origin?: 'phone' | 'runner
 function optSender(p: Record<string, unknown>): { sender?: { threadId: string; mode: PermissionMode } } {
   const v = p.sender as { threadId?: unknown; mode?: unknown } | undefined;
   return v && typeof v.threadId === 'string' && v.threadId && isPermissionMode(v.mode) ? { sender: { threadId: v.threadId, mode: v.mode } } : {};
+}
+
+function oneTurnOptions(p: Record<string, unknown>): { fastOnce?: 'claude' | 'codex'; persistentOnce?: true } {
+  if (p.persistentOnce === true) return { persistentOnce: true };
+  return p.fastOnce === 'claude' || p.fastOnce === 'codex' ? { fastOnce: p.fastOnce } : {};
 }
 
 // threads.send's answers (Needs you, Answering): short, and only for the

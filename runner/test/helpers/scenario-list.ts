@@ -16,6 +16,15 @@ export type Scenario = { name: string; play: (p: Play) => void; shows: string[] 
 
 export const SCENARIOS: Scenario[] = [
   {
+    name: 'an event watch shows its sleep note even without the desktop controls',
+    shows: ['Waiting for Alex to reply.'],
+    play: p => {
+      p.watchEmail();
+      p.say('Waiting for Alex to reply.');
+      p.endTurn({ needs: 'nothing' });
+    },
+  },
+  {
     // Each folds to one line until tapped: the schedule's name or the
     // sending thread, then what the check found or the first sentence.
     name: "a schedule's check and another thread's note fold to a line",
@@ -248,6 +257,15 @@ export const SCENARIOS: Scenario[] = [
       p.say('Parked until Nipunn replies.');
       p.endTurn({ needs: 'nothing' });
       p.librarianWrites('- Asked Nipunn how to go ahead\n- Nothing goes out until he replies', 'A community port of the clients, and what to say about it.');
+    },
+  },
+  {
+    name: 'a review that finished without a verdict',
+    shows: ['The reviewer gave no verdict.', 'Not reviewed · No verdict received'],
+    play: (p) => {
+      p.reviewed({ reviewer: 'Codex', independent: true, rounds: 1, threadId: 'review-1', passed: false, unstructured: true, findings: [] });
+      p.say('The reviewer gave no verdict.');
+      p.endTurn({ needs: 'nothing' });
     },
   },
   {

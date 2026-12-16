@@ -496,6 +496,7 @@ test('background shells and subagents hold an idle restart until they finish', a
   // result, and then the restart goes ahead.
   s.out({ kind: 'tasks', tasks: [] });
   s.out({ kind: 'cliTurn' });
+  s.text('m_wake', 'Tests passed.');
   s.result();
   await tick();
   assert.equal(state.restarts, 1);
@@ -518,6 +519,7 @@ test('when background work ends, the restart also waits for the turn the CLI sta
   s.out({ kind: 'cliTurn', note: 'Background command "npm run e2e" completed' });
   await tick();
   assert.equal(state.restarts, 0, 'the turn is running');
+  s.text('m_wake', 'Tests passed.');
   s.result();
   await tick();
   assert.equal(state.restarts, 1);
@@ -555,6 +557,7 @@ test('background work that ends during a turn: the restart waits for the turn th
   assert.equal(state.restarts, 0, 'not between the result and the CLI turn');
   assert.deepEqual(r.status().pendingRestart?.waitingFor, [thread.id]);
   s.out({ kind: 'cliTurn', note: 'Background command "npm run e2e" completed' });
+  s.text('m_wake', 'Tests passed.');
   s.result();
   await tick();
   assert.equal(state.restarts, 1);

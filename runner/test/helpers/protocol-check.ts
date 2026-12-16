@@ -8,7 +8,7 @@ type Obj = Record<string, any>;
 
 const TOOL_KINDS = ['command', 'read', 'edit', 'write', 'search', 'web', 'mcp', 'task', 'todo', 'image', 'other'];
 const STATUSES = ['idle', 'starting', 'running', 'waiting', 'error', 'stopped'];
-const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
 const PROVIDERS = ['claude', 'codex'];
 const ERROR_KINDS = ['usageLimit', 'contextWindow', 'auth'];
 const WINDOW_KINDS = ['five_hour', 'weekly', 'weekly_model', 'daily', 'monthly', 'allowance', 'other'];
@@ -364,7 +364,8 @@ function checkUsage(u: Obj): string[] {
     }
   }
   if (!isIso(u.readAt)) problems.push('usage.readAt');
-  if (u.source !== 'tokenStats' && u.source !== 'live') problems.push('usage.source');
+  if (u.source !== 'tokenStats' && u.source !== 'live' && u.source !== 'shared') problems.push('usage.source');
+  if (u.spendLimitUntil !== undefined && !isIso(u.spendLimitUntil)) problems.push('usage.spendLimitUntil');
   for (const k of ['stale', 'blocked']) if (u[k] !== undefined && typeof u[k] !== 'boolean') problems.push(`usage.${k}`);
   if (u.notice !== undefined && !isStr(u.notice)) problems.push('usage.notice');
   return problems;

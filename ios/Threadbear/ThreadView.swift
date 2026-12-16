@@ -325,6 +325,14 @@ struct ThreadView: View {
                             if pickedFor != thread.asksSeq { picks = [:]; askNote = ""; pickedFor = thread.asksSeq }
                         }
                         .transition(Juice.cardGoes)
+                    } else if thread.waitingForRoom != nil, thread.archivedAt == nil, !InboxSections.isSnoozed(thread, now: model.now) {
+                        Label(RowStatus.waitingForRoomBanner(thread, now: model.now), systemImage: "clock")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else if thread.waitingForNetwork != nil {
+                        Label("Waiting for connection. Carries on by itself once it's back.", systemImage: "wifi.slash")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
                     } else if thread.status == .error {
                         Label("The last turn failed. Send a message to try again.", systemImage: "exclamationmark.triangle")
                             .font(.subheadline)

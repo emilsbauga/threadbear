@@ -121,7 +121,7 @@ export type Dump = {
     /** The pick is one of the threads the librarian found. */
     pickedFound?: boolean;
     recent: string[];
-    /** Describing a thread to the librarian (experiment askBox). */
+    /** Describing a thread to the librarian. */
     librarian?: { on: boolean; state: 'quiet' | 'offer' | 'looking' | 'found' | 'failed'; found: { title: string; detail: string; brief?: string | null; sure: boolean }[] };
   } | null;
   /** The Move sheet while it's up. */
@@ -181,7 +181,7 @@ export type Dump = {
     slidOff: string | null;
     cardArrived: number | null;
     confetti?: { anchor: string; popped: boolean } | null;
-    /** The answer whose button last filled, as "ask:option" from 0. */
+    /** The answer whose tick last animated, as "ask:option" from 0. */
     answerFilled?: string | null;
     /** How many pictures have dropped into the box. */
     picturesDropped?: number | null;

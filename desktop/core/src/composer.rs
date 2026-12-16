@@ -389,7 +389,12 @@ pub fn effort_porridge(level: &str) -> Option<&'static str> {
 }
 
 pub const EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+/// Codex's levels for a model whose own list isn't known. Never
+/// `PERSISTENT_EFFORT`, which only a model that lists it gets.
 pub const CODEX_EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max", "ultra"];
+/// Codex's Persistent mode (GPT-6.3-Astra, Dec 2026): an effort level to the
+/// runner and Codex, a one-turn option in the Send menu.
+pub const PERSISTENT_EFFORT: &str = "persistent";
 
 /// ComposerChips.canSend.
 /// How long the Stop button stays a "Stopping…" spinner after it's pressed.

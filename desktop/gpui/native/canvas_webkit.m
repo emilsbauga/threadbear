@@ -584,10 +584,9 @@ static const NSTimeInterval TBFlickMinAge = 0.18;
 }
 
 // Trackpad pinch-zoom works everywhere on the board, including over live HTML cards.
+// In the review pane (plain scrolling) it zooms the picture under the fingers
+// (review-pane-host.tsx's `zoomAt`), as the page itself never hears a pinch.
 - (void)magnifyWithEvent:(NSEvent *)event {
-  if (self.plainScroll) {
-    return;
-  }
   double mag = event.magnification;
   if (isfinite(mag) && mag != 0.0) {
     double factor = fmax(0.5, fmin(2.0, 1.0 + mag));

@@ -668,6 +668,7 @@ test('clis.* call CliUpdates and return at once; without it they are -32601; cli
   c.onNotification((method, params) => got.push({ method, params }));
   const hello = await c.call('hello', { client: 'test', version: '1' });
   assert.equal(hello.clis[0].installedVersion, '0.164.0');
+  assert.deepEqual(await c.call('accounts.refreshModels'), {});
   assert.deepEqual(await c.call('clis.list'), { clis: status });
   await c.call('clis.check', {});
   await c.call('clis.check', { provider: 'claude' });

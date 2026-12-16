@@ -130,7 +130,7 @@ export async function listArtifacts(ctx: QueryCtx): Promise<(typeof artifactList
     hasTables: Boolean(row.hasTables),
     ...(row.source !== undefined ? { source: row.source } : {}),
     ...(row.bytes !== undefined ? { bytes: row.bytes } : {}),
-    ...(row.updatedAt !== undefined ? { updatedAt: row.updatedAt } : {}),
+    updatedAt: row.updatedAt ?? Math.floor(row._creationTime),
   }));
 }
 

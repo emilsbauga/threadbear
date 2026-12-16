@@ -403,9 +403,6 @@ public struct PhoneAsk: Codable, Sendable, Hashable {
         return note.isEmpty ? nil : note
     }
 
-    /// Whether any option says what it does: the card then draws rows, as the Mac does.
-    public var hasNotes: Bool { (0..<choices.count).contains { note($0) != nil } }
-
     /// The agent's pick, as a Convex number: one that isn't a whole index
     /// is none (Int(_:) of 1e100 traps).
     public var suggestedIndex: Int? { suggested.flatMap { $0.wholeCount() } }

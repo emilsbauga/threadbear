@@ -8,6 +8,7 @@ struct InboxView: View {
     /// What Back has popped, for a swipe left on a thread (PageSwipe.swift).
     @State private var forward = ForwardStack()
     @State private var composing = false
+    @State private var tasksShown = false
     @State private var projectsShown = false
     @State private var projectShown: ProjectTarget?
     @State private var composeText = ""
@@ -151,6 +152,13 @@ struct InboxView: View {
                             Image(systemName: "line.3.horizontal")
                         }
                     }
+                    if model.runners.contains(where: { $0.taskWorkspace == true }) {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button { tasksShown = true } label: { Image(systemName: "checklist") }
+                                .accessibilityLabel("Tasks")
+                                .accessibilityHint("Save a task without starting a thread")
+                        }
+                    }
                     if model.hasProjectTasks {
                         ToolbarItem(placement: .topBarTrailing) {
                             Button { projectsShown = true } label: { Image(systemName: "square.stack") }
@@ -169,6 +177,7 @@ struct InboxView: View {
                         settingsOpen = true
                     }
                 }
+                .sheet(isPresented: $tasksShown) { TaskWorkspaceSheet() }
                 .sheet(isPresented: $projectsShown) {
                     ProjectsList { id in path.append(id) }
                 }
@@ -618,7 +627,7 @@ struct ThreadRow: View {
     static let insets = EdgeInsets(top: 6, leading: 28, bottom: 6, trailing: 16)
 
     var body: some View {
-        let kind = RowStatus.kind(thread)
+        let kind = RowStatus.kind(thread, now: model.now)
         HStack(alignment: .center, spacing: 10) {
             ProjectTiles(projects: thread.projects ?? [], runnerId: thread.runnerId)
                 .overlay(alignment: .leading) {
@@ -676,12 +685,12 @@ struct ThreadRow: View {
 
     /// The Mac's ThreadRowLook, as far as the phone's row knows: unread
     /// with nothing waiting on Mike is "done" (a tick); needing him, a dot.
-    private var done: Bool { RowStatus.kind(thread) == .time && thread.unread && !RowStatus.wantsYou(thread) }
+    private var done: Bool { RowStatus.kind(thread, now: model.now) == .time && thread.unread && !RowStatus.wantsYou(thread) }
     private var unread: Bool {
-        let kind = RowStatus.kind(thread)
+        let kind = RowStatus.kind(thread, now: model.now)
         return kind == .needsYou || (RowStatus.wantsYou(thread) && kind != .working) || done
     }
-    private var emphasised: Bool { RowStatus.wantsYou(thread) || RowStatus.kind(thread) == .needsYou || done }
+    private var emphasised: Bool { RowStatus.wantsYou(thread) || RowStatus.kind(thread, now: model.now) == .needsYou || done }
 
     private var line2: String {
         var parts = [thread.placeText]
@@ -716,8 +725,8 @@ struct ThreadRow: View {
             Text(RelativeTime.short(thread.lastActivityAt, now: model.now)).font(.footnote).monospacedDigit().foregroundStyle(Look.faint)
         case .failed:
             Text("Failed").font(.footnote.weight(.medium)).foregroundStyle(Look.failed)
-        case .waitingForConnection:
-            // Its turn lost the internet; it carries on by itself.
+        case .waitingForRoom, .waitingForConnection:
+            // Waiting for a usage reset or internet: carries on by itself.
             Text(RowStatus.text(thread, now: model.now)).font(.footnote).foregroundStyle(Look.faint).lineLimit(1)
         case .stopped:
             Text("Stopped").font(.footnote).foregroundStyle(.secondary)

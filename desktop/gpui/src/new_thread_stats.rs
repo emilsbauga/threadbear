@@ -959,47 +959,66 @@ fn paint_x_label(
 fn render_kpis_row(
     snapshot: &StatsSnapshot,
     hover_readout: Option<String>,
+    width: f32,
     pal: HorizonPalette,
 ) -> impl IntoElement {
     let has_hover = hover_readout.is_some();
-    let readout_text = hover_readout.unwrap_or_else(|| snapshot.default_readout.clone());
+    let readout_text = hover_readout.unwrap_or_else(|| {
+        if width < crate::new_thread::FULL_PAGE_WIDTH {
+            String::new()
+        } else {
+            snapshot.default_readout.clone()
+        }
+    });
+    let visible = snapshot.kpis.iter().enumerate().filter(|(i, k)| {
+        // Keep the total and streak, then open threads if they fit.
+        // On hover give the date and value the whole line on small panes.
+        if has_hover && width < 650. {
+            return false;
+        }
+        width >= 650. || *i == 0 || k.accent || (width >= 460. && *i == 3)
+    });
     h_flex()
         .w_full()
         .items_baseline()
+        .min_h(px(24.))
         .justify_between()
         .gap(px(12.))
         .px(px(2.))
-        .child(h_flex().items_baseline().gap(px(18.)).children(
-            snapshot.kpis.iter().enumerate().map(|(i, k)| {
-                h_flex()
-                    .items_baseline()
-                    .gap(px(5.))
-                    .when(i == 0, |el| {
-                        el.child(
+        .child(
+            h_flex()
+                .items_baseline()
+                .gap(px(18.))
+                .children(visible.map(|(i, k)| {
+                    h_flex()
+                        .items_baseline()
+                        .gap(px(5.))
+                        .when(i == 0, |el| {
+                            el.child(
+                                div()
+                                    .flex_none()
+                                    .size(px(6.))
+                                    .rounded(px(2.))
+                                    .bg(pal.accent)
+                                    .mr(px(2.)),
+                            )
+                        })
+                        .child(
                             div()
-                                .flex_none()
-                                .size(px(6.))
-                                .rounded(px(2.))
-                                .bg(pal.accent)
-                                .mr(px(2.)),
+                                .text_size(px(14.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_features(tabular())
+                                .text_color(if k.accent { pal.accent } else { pal.label })
+                                .child(k.value.clone()),
                         )
-                    })
-                    .child(
-                        div()
-                            .text_size(px(14.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .font_features(tabular())
-                            .text_color(if k.accent { pal.accent } else { pal.label })
-                            .child(k.value.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(pal.muted)
-                            .child(k.label.clone()),
-                    )
-            }),
-        ))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(pal.muted)
+                                .child(k.label.clone()),
+                        )
+                })),
+        )
         .child(
             div()
                 .text_size(px(11.5))
@@ -1084,15 +1103,65 @@ fn render_breakdown_menu(app: WeakEntity<Threadbear>, current: StatsBreakdown) -
             .dropdown_caret(true)
             .tooltip("Break activity down by project, model, provider, pool or account"),
         px(140.),
-        move |mut menu: PopupMenu, _, _, _| {
-            for b in StatsBreakdown::ALL {
+        move |menu: PopupMenu, _, _, _| fill_breakdowns(menu, &app, current),
+    )
+    .into_any_element()
+}
+
+fn fill_breakdowns(
+    mut menu: PopupMenu,
+    app: &WeakEntity<Threadbear>,
+    current: StatsBreakdown,
+) -> PopupMenu {
+    for b in StatsBreakdown::ALL {
+        let app = app.clone();
+        menu = menu.item(
+            PopupMenuItem::new(b.label())
+                .checked(current == b)
+                .on_click(move |_, _, cx| {
+                    app.update(cx, |t, cx| {
+                        t.update_new_thread_stats(|p| p.breakdown = b, cx)
+                    })
+                    .ok();
+                }),
+        );
+    }
+    menu
+}
+
+fn select_view(p: &mut NewThreadStatsPrefs, view: StatsView) {
+    p.view = view;
+    if view == StatsView::Grid {
+        p.period = StatsPeriod::Day;
+    }
+}
+
+fn select_period(p: &mut NewThreadStatsPrefs, period: StatsPeriod) {
+    p.period = period;
+    if period != StatsPeriod::Day && p.view == StatsView::Grid {
+        p.view = StatsView::Bars;
+    }
+}
+
+fn render_view_menu(app: WeakEntity<Threadbear>, current: StatsView) -> AnyElement {
+    crate::popup_host::dropdown_button(
+        "stats-view-menu",
+        Button::new("stats-view-btn")
+            .label(current.label())
+            .small()
+            .ghost()
+            .dropdown_caret(true)
+            .tooltip("Choose a chart type"),
+        px(120.),
+        move |mut menu, _, _, _| {
+            for view in StatsView::ALL {
                 let app = app.clone();
                 menu = menu.item(
-                    PopupMenuItem::new(b.label())
-                        .checked(current == b)
+                    PopupMenuItem::new(view.label())
+                        .checked(current == view)
                         .on_click(move |_, _, cx| {
                             app.update(cx, |t, cx| {
-                                t.update_new_thread_stats(|p| p.breakdown = b, cx)
+                                t.update_new_thread_stats(|p| select_view(p, view), cx)
                             })
                             .ok();
                         }),
@@ -1101,7 +1170,53 @@ fn render_breakdown_menu(app: WeakEntity<Threadbear>, current: StatsBreakdown) -
             menu
         },
     )
-    .into_any_element()
+}
+
+fn render_more_menu(
+    app: WeakEntity<Threadbear>,
+    prefs: &NewThreadStatsPrefs,
+    tucked_range: Option<StatsRange>,
+) -> AnyElement {
+    let breakdown = prefs.breakdown;
+    let period = if prefs.view == StatsView::Grid {
+        StatsPeriod::Day
+    } else {
+        prefs.period
+    };
+    crate::popup_host::dropdown_button(
+        "stats-more-menu",
+        Button::new("stats-more-btn")
+            .icon(icons::symbol("ellipsis"))
+            .small()
+            .ghost()
+            .tooltip("More chart options"),
+        px(190.),
+        move |menu, _, _, _| {
+            // Keep the choices in the popup itself. The Mac host sizes its
+            // window to this menu, so a taller submenu would be clipped.
+            let mut menu = menu.scrollable(true).max_h(px(400.));
+            if let Some(range) = tucked_range {
+                menu = fill_ranges(menu.label("Range"), &app, range).separator();
+            }
+            menu = fill_breakdowns(menu.label("Breakdown"), &app, breakdown)
+                .separator()
+                .label("Period");
+            for per in StatsPeriod::ALL {
+                let app = app.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(per.label())
+                        .checked(period == per)
+                        .on_click(move |_, _, cx| {
+                            app.update(cx, |t, cx| {
+                                t.update_new_thread_stats(|p| select_period(p, per), cx)
+                            })
+                            .ok();
+                        }),
+                );
+            }
+            menu
+        },
+    )
 }
 
 fn render_range_menu(app: WeakEntity<Threadbear>, current: StatsRange) -> AnyElement {
@@ -1114,22 +1229,27 @@ fn render_range_menu(app: WeakEntity<Threadbear>, current: StatsRange) -> AnyEle
             .dropdown_caret(true)
             .tooltip("Choose how far back to show"),
         px(140.),
-        move |mut menu: PopupMenu, _, _, _| {
-            for r in StatsRange::ALL {
-                let app = app.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(r.label())
-                        .checked(current == r)
-                        .on_click(move |_, _, cx| {
-                            app.update(cx, |t, cx| t.update_new_thread_stats(|p| p.range = r, cx))
-                                .ok();
-                        }),
-                );
-            }
-            menu
-        },
+        move |menu, _, _, _| fill_ranges(menu, &app, current),
     )
-    .into_any_element()
+}
+
+fn fill_ranges(
+    mut menu: PopupMenu,
+    app: &WeakEntity<Threadbear>,
+    current: StatsRange,
+) -> PopupMenu {
+    for r in StatsRange::ALL {
+        let app = app.clone();
+        menu = menu.item(
+            PopupMenuItem::new(r.label())
+                .checked(current == r)
+                .on_click(move |_, _, cx| {
+                    app.update(cx, |t, cx| t.update_new_thread_stats(|p| p.range = r, cx))
+                        .ok();
+                }),
+        );
+    }
+    menu
 }
 
 impl Threadbear {
@@ -1180,8 +1300,7 @@ impl Threadbear {
         }));
     }
 
-    /// Renders the collapsible Floating Active Horizon anchored along the bottom
-    /// of the new-thread page.
+    /// Activity chart or summary at the foot of the new-thread page.
     pub(crate) fn render_new_thread_stats(&mut self, cx: &mut Context<Self>) -> AnyElement {
         self.ensure_new_thread_usage_stats(cx);
         self.ensure_stats_animation(cx);
@@ -1218,7 +1337,7 @@ impl Threadbear {
 
         let elapsed = self.new_thread.stats.anim_start.elapsed().as_secs_f32();
         let hover_readout = self.active_hover_readout(&snapshot, prefs.view);
-        let kpis_row = render_kpis_row(&snapshot, hover_readout, pal);
+        let kpis_row = render_kpis_row(&snapshot, hover_readout, self.new_thread.pane_width, pal);
 
         // 2. Full-width chart canvas (+ ranked breakdown rail ONLY when a breakdown or paired metric is active).
         let show_rail = !snapshot.categories.is_empty();
@@ -1320,10 +1439,8 @@ impl Threadbear {
         div()
             .id("new-thread-stats-horizon")
             .test_support()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom_0()
+            .w_full()
+            .flex_none()
             .px(px(26.))
             .pt(px(8.))
             .pb(px(13.))
@@ -1456,6 +1573,66 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let app = cx.entity().downgrade();
+        let compact = self.new_thread.is_compact();
+        let tuck_range = self.new_thread.pane_width < 500.;
+        let controls = if compact {
+            h_flex()
+                .items_center()
+                .gap(px(6.))
+                .child(render_view_menu(app.clone(), prefs.view))
+                .child(render_metric_menu(app.clone(), prefs.metric))
+                .when(!tuck_range, |row| {
+                    row.child(render_range_menu(app.clone(), prefs.range))
+                })
+                .child(render_more_menu(
+                    app,
+                    prefs,
+                    tuck_range.then_some(prefs.range),
+                ))
+        } else {
+            self.render_full_controls(prefs, pal, cx)
+        };
+
+        let hide_btn = h_flex()
+            .id("new-thread-stats-hide")
+            .test_support()
+            .role(Role::Button)
+            .aria_label("Hide activity stats")
+            .cursor_pointer()
+            .items_center()
+            .gap(px(4.))
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .text_size(px(11.5))
+            .text_color(pal.muted)
+            .hover(|s| s.bg(style::primary_opacity(cx, 0.06)).text_color(pal.label))
+            .tip("Collapse activity stats to the bottom pill")
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.update_new_thread_stats(|p| p.open = false, cx);
+            }))
+            .when(self.new_thread.pane_width >= 600., |b| b.child("Hide"))
+            .child(icons::symbol("chevron.down").with_size(px(10.)));
+
+        h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .pt(px(8.))
+            .border_t_1()
+            .border_color(pal.hairline)
+            .child(controls)
+            .child(hide_btn)
+    }
+
+    fn render_full_controls(
+        &self,
+        prefs: &NewThreadStatsPrefs,
+        pal: HorizonPalette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let app = cx.entity().downgrade();
         let seg_bg = style::primary_opacity(cx, 0.04);
         let seg_active = style::primary_opacity(cx, 0.11);
 
@@ -1484,16 +1661,7 @@ impl Threadbear {
                     .when(on, |el| el.bg(seg_active))
                     .when(!on, |el| el.hover(|s| s.text_color(pal.label)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.update_new_thread_stats(
-                            |p| {
-                                p.view = v;
-                                // The Grid is a calendar of days.
-                                if v == StatsView::Grid {
-                                    p.period = StatsPeriod::Day;
-                                }
-                            },
-                            cx,
-                        );
+                        this.update_new_thread_stats(|p| select_view(p, v), cx);
                     }))
                     .child(v.label())
             }));
@@ -1530,60 +1698,20 @@ impl Threadbear {
                     .when(on, |el| el.bg(seg_active))
                     .when(!on, |el| el.hover(|s| s.text_color(pal.label)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.update_new_thread_stats(
-                            |p| {
-                                p.period = per;
-                                if per != StatsPeriod::Day && p.view == StatsView::Grid {
-                                    p.view = StatsView::Bars;
-                                }
-                            },
-                            cx,
-                        );
+                        this.update_new_thread_stats(|p| select_period(p, per), cx);
                     }))
                     .child(per.label())
             }));
 
-        let hide_btn = h_flex()
-            .id("new-thread-stats-hide")
-            .test_support()
-            .role(Role::Button)
-            .aria_label("Hide activity stats")
-            .cursor_pointer()
-            .items_center()
-            .gap(px(4.))
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(6.))
-            .text_size(px(11.5))
-            .text_color(pal.muted)
-            .hover(|s| s.bg(style::primary_opacity(cx, 0.06)).text_color(pal.label))
-            .tip("Collapse activity stats to the bottom pill")
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.update_new_thread_stats(|p| p.open = false, cx);
-            }))
-            .child("Hide")
-            .child(icons::symbol("chevron.down").with_size(px(10.)));
-
         h_flex()
-            .w_full()
             .items_center()
-            .justify_between()
-            .gap(px(8.))
-            .pt(px(8.))
-            .border_t_1()
-            .border_color(pal.hairline)
-            .child(
-                h_flex()
-                    .items_center()
-                    .flex_wrap()
-                    .gap(px(6.))
-                    .child(view_pills)
-                    .child(metric_btn)
-                    .child(breakdown_btn)
-                    .child(range_btn)
-                    .child(period_pills),
-            )
-            .child(hide_btn)
+            .flex_wrap()
+            .gap(px(6.))
+            .child(view_pills)
+            .child(metric_btn)
+            .child(breakdown_btn)
+            .child(range_btn)
+            .child(period_pills)
     }
 
     fn render_collapsed_pill(
@@ -1645,10 +1773,9 @@ impl Threadbear {
         .h(px(14.));
 
         div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom(px(14.))
+            .w_full()
+            .flex_none()
+            .pb(px(14.))
             .flex()
             .justify_center()
             .child(
@@ -1669,6 +1796,7 @@ impl Threadbear {
                     .hover(|s| s.border_color(pal.accent.opacity(0.55)))
                     .tip("Expand activity stats (threads & tokens)")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.new_thread.page_scroll.scroll_to_bottom();
                         this.update_new_thread_stats(|p| p.open = true, cx);
                     }))
                     .child(
@@ -1678,7 +1806,9 @@ impl Threadbear {
                             .rounded(px(2.))
                             .bg(pal.accent),
                     )
-                    .child(mini_canvas)
+                    .when(self.new_thread.pane_width >= 520., |row| {
+                        row.child(mini_canvas)
+                    })
                     .child(
                         div()
                             .text_size(px(11.5))

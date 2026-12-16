@@ -1,19 +1,18 @@
 // The Live pages list (docs/protocol/connection.md, `artifacts.list`): every
 // HTML page an agent showed in a reply or pinned, or that was opened in the
-// app, with its web copy. The runner keeps the list (experiment
-// `livePagesList`) and sends the whole of it each time it changes; what a
-// row says, which group it goes under, what the search and the filter leave
+// app, with its web copy. The runner keeps the list and sends the whole of it
+// each time it changes; what a row says, what the search and the filter leave
 // and what picking it does are worked out here, with no window. The views
 // are gpui/src/live_pages_list.rs: the Live pages page, a project's panel
 // beside its threads, and Open Anything's group.
+use crate::home::HomeStat;
 use crate::inbox::fold;
 use serde_json::Value;
+use std::collections::HashSet;
 
 /// The page's name: the rail button, the list's title, the panel's tab and
 /// Open Anything's group.
 pub const TITLE: &str = "Live pages";
-/// The last group's heading.
-pub const NO_PROJECT: &str = "Not in a project";
 /// The list with no pages at all.
 pub const EMPTY: &str = "Pages an agent shows you, and HTML files you open, are listed here.";
 /// The list with pages, none of which the search or the filter leaves.
@@ -54,7 +53,7 @@ pub enum View {
     /// The file, in the page viewer.
     Page { path: String },
     /// Only its web copy can be shown: the file was never opened on this
-    /// Mac, or has gone. It opens in the browser.
+    /// Mac, or has gone. The viewer loads its saved HTML.
     Web { url: String, missing: bool },
     /// The file has gone and there's no web copy: all that's left is taking
     /// it off the list.
@@ -179,7 +178,14 @@ impl LivePage {
         }
     }
 
-    /// The project it's listed under: its latest thread's.
+    /// The project named under the title, if known.
+    pub fn subtitle(&self) -> Option<&str> {
+        self.project()
+            .map(|p| p.title.trim())
+            .filter(|name| !name.is_empty())
+    }
+
+    /// The latest thread's project.
     pub fn project(&self) -> Option<&Named> {
         self.projects.first()
     }
@@ -280,15 +286,6 @@ impl LivePage {
     }
 }
 
-/// The pages under one heading.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Group {
-    /// The project's id; None for the pages in no project.
-    pub project: Option<String>,
-    pub title: String,
-    pub pages: Vec<LivePage>,
-}
-
 /// The pages the search and the filter leave, in the list's order.
 pub fn shown<'a>(pages: &'a [LivePage], query: &str, hide_one_offs: bool) -> Vec<&'a LivePage> {
     pages
@@ -298,54 +295,44 @@ pub fn shown<'a>(pages: &'a [LivePage], query: &str, hide_one_offs: bool) -> Vec
         .collect()
 }
 
-/// The list: the pages left, under their projects. A page in several goes
-/// under its latest thread's. Groups go in the order of their newest page,
-/// with the pages in no project last; `pages` is newest first, and stays so
-/// inside each group.
-pub fn groups(pages: &[LivePage], query: &str, hide_one_offs: bool) -> Vec<Group> {
-    let mut out: Vec<Group> = Vec::new();
-    let mut loose = Vec::new();
-    for page in shown(pages, query, hide_one_offs) {
-        let Some(project) = page.project() else {
-            loose.push(page.clone());
-            continue;
-        };
-        match out
-            .iter_mut()
-            .find(|g| g.project.as_deref() == Some(project.id.as_str()))
-        {
-            Some(group) => group.pages.push(page.clone()),
-            None => out.push(Group {
-                project: Some(project.id.clone()),
-                title: if project.title.is_empty() {
-                    "Untitled project".to_owned()
-                } else {
-                    project.title.clone()
-                },
-                pages: vec![page.clone()],
-            }),
+/// Count the full list, even when the sidebar shows only search results.
+pub fn overview_stats(pages: &[LivePage]) -> [HomeStat; 6] {
+    let mut projects = HashSet::new();
+    let (mut shared, mut private, mut tables, mut web_only) = (0, 0, 0, 0);
+    for page in pages {
+        projects.extend(page.projects.iter().map(|p| &p.id));
+        match page.sharing() {
+            Sharing::Shared => shared += 1,
+            Sharing::Private => private += 1,
+            Sharing::NotOnWeb => {}
         }
+        tables += usize::from(page.has_tables);
+        web_only += usize::from(page.url.is_some() && page.file().is_none());
     }
-    if !loose.is_empty() {
-        out.push(Group {
-            project: None,
-            title: NO_PROJECT.to_owned(),
-            pages: loose,
-        });
-    }
-    out
-}
-
-/// The page in the main area: the one picked while it's still on the list
-/// (whatever the search or the filter hide, so typing doesn't swap the page
-/// being looked at), else the first row.
-pub fn picked<'a>(
-    pages: &'a [LivePage],
-    groups: &'a [Group],
-    id: Option<&str>,
-) -> Option<&'a LivePage> {
-    id.and_then(|id| pages.iter().find(|p| p.id == id))
-        .or_else(|| groups.first().and_then(|g| g.pages.first()))
+    [
+        HomeStat::new(
+            pages.len(),
+            "Pages",
+            "All pages, including those hidden by the filter or search",
+        ),
+        HomeStat::new(
+            projects.len(),
+            "Projects",
+            "Projects with at least one page",
+        ),
+        HomeStat::new(shared, "Shared", "Pages anyone with the link can open"),
+        HomeStat::new(private, "Private links", "Pages with a private web copy"),
+        HomeStat::new(
+            tables,
+            "With data tables",
+            "Pages that store data in tables",
+        ),
+        HomeStat::new(
+            web_only,
+            "Web only",
+            "Pages with a web copy and no file on this computer",
+        ),
+    ]
 }
 
 /// A project's panel beside its threads: the pages that came up in any of
@@ -387,10 +374,6 @@ mod tests {
 
     fn list(rows: Vec<Value>) -> Vec<LivePage> {
         LivePage::decode_list(&Value::Array(rows))
-    }
-
-    fn titles(pages: &[LivePage]) -> Vec<&str> {
-        pages.iter().map(|p| p.title.as_str()).collect()
     }
 
     #[test]
@@ -465,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn pages_are_grouped_by_project_newest_first_with_no_project_last() {
+    fn pages_stay_newest_first_across_projects() {
         let pages = list(vec![
             page("loose-new", "Kite log", 900),
             in_project(page("tb-old", "Usage rings", 100), "p_tb", "Threadbear"),
@@ -473,27 +456,28 @@ mod tests {
             in_project(page("tb-new", "Answer speed", 700), "p_tb", "Threadbear"),
             in_project(page("home-old", "Garden lights", 200), "p_home", "Home"),
         ]);
-        let g = groups(&pages, "", false);
+        let rows = shown(&pages, "", false);
         assert_eq!(
-            g.iter()
-                .map(|g| (g.title.as_str(), g.pages.len()))
+            rows.iter()
+                .map(|p| (p.title.as_str(), p.subtitle()))
                 .collect::<Vec<_>>(),
-            vec![("Home", 2), ("Threadbear", 2), (NO_PROJECT, 1)]
+            vec![
+                ("Kite log", None),
+                ("BBQ RSVP", Some("Home")),
+                ("Answer speed", Some("Threadbear")),
+                ("Garden lights", Some("Home")),
+                ("Usage rings", Some("Threadbear"))
+            ]
         );
-        assert_eq!(titles(&g[0].pages), vec!["BBQ RSVP", "Garden lights"]);
-        assert_eq!(titles(&g[1].pages), vec!["Answer speed", "Usage rings"]);
-        assert_eq!(g[2].project, None);
     }
 
     #[test]
-    fn a_page_in_several_projects_goes_under_its_latest_threads() {
+    fn a_page_in_several_projects_names_its_latest_threads_project() {
         let mut both = page("both", "Shared page", 500);
         both["projects"] =
             json!([{ "id": "p_new", "title": "Newer" }, { "id": "p_old", "title": "Older" }]);
         let pages = list(vec![both]);
-        let g = groups(&pages, "", false);
-        assert_eq!(g.len(), 1);
-        assert_eq!(g[0].title, "Newer");
+        assert_eq!(pages[0].subtitle(), Some("Newer"));
         // Each project's panel has it all the same.
         assert_eq!(for_projects(&pages, &["p_old"]).len(), 1);
         assert_eq!(for_projects(&pages, &["p_new"]).len(), 1);
@@ -512,13 +496,13 @@ mod tests {
         let left = shown(&pages, "", true);
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].title, "Kept page");
-        // A group left with nothing isn't drawn.
+        // The last match may be a one-off.
         let only_once = list(vec![{
             let mut v = in_project(page("o", "Only once", 1), "p", "Proj");
             v["oneOff"] = json!(true);
             v
         }]);
-        assert!(groups(&only_once, "", true).is_empty());
+        assert!(shown(&only_once, "", true).is_empty());
     }
 
     #[test]
@@ -544,33 +528,19 @@ mod tests {
     }
 
     #[test]
-    fn the_first_row_is_picked_until_one_is_and_a_pick_outlasts_the_search() {
+    fn overview_counts_distinct_projects_and_only_existing_web_links() {
         let pages = list(vec![
-            page("loose", "Kite log", 900),
-            in_project(page("home", "BBQ RSVP", 800), "p_home", "Home"),
+            in_project(page("local", "Local", 200), "a", "Home"),
+            json!({"id":"shared","url":"https://example.org/1","visibility":"public",
+                "projects":[{"id":"a"},{"id":"b"}], "hasTables":true}),
+            json!({"id":"moved","path":"/gone.html","missing":true,"url":"https://example.org/2"}),
+            json!({"id":"gone","missing":true}),
         ]);
-        let all = groups(&pages, "", false);
-        // The first row drawn, which is the first group's, not the newest page.
         assert_eq!(
-            picked(&pages, &all, None).map(|p| p.id.as_str()),
-            Some("home")
+            overview_stats(&pages).map(|stat| stat.value),
+            ["4", "2", "1", "1", "1", "2"]
         );
-        assert_eq!(
-            picked(&pages, &all, Some("loose")).map(|p| p.id.as_str()),
-            Some("loose")
-        );
-        // Typing something else leaves the page being looked at.
-        let narrowed = groups(&pages, "bbq", false);
-        assert_eq!(
-            picked(&pages, &narrowed, Some("loose")).map(|p| p.id.as_str()),
-            Some("loose")
-        );
-        // One taken off the list gives way to the first row.
-        assert_eq!(
-            picked(&pages, &all, Some("gone")).map(|p| p.id.as_str()),
-            Some("home")
-        );
-        assert_eq!(picked(&[], &[], Some("gone")), None);
+        assert!(overview_stats(&[]).iter().all(|stat| stat.value == "0"));
     }
 
     #[test]
