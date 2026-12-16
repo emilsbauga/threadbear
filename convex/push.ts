@@ -42,7 +42,7 @@ const siteUrl = (): string | undefined => env.CONVEX_SITE_URL;
 function findRelayDeploymentUrl(): string | undefined {
   const site = siteUrl();
   if (!site || /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)?\.convex\.site\/?$/i.test(site)) return site;
-  const cloud = process.env.CONVEX_CLOUD_URL ?? '';
+  const cloud = env.CONVEX_CLOUD_URL ?? '';
   const deployment = /^https:\/\/([a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)?)\.convex\.cloud\/?$/i.exec(cloud);
   return deployment ? `https://${deployment[1]}.convex.site` : site;
 }
