@@ -1246,8 +1246,6 @@ pub fn section_of(t: &ThreadSummary, now_ms: i64, wakes: &HashMap<String, Wake>)
         "archived"
     } else if t.backlog.is_some() || t.backlogged == Some(true) {
         "backlog"
-    } else if t.is_coordinator() {
-        "coordinators"
     } else if t.is_starred() {
         "starred"
     } else if let Some(state) = t.wait_state() {
@@ -1355,7 +1353,7 @@ struct SortKeys {
     reason = "baselined when the lint was turned on (20 Nov 2026); take it off when this is next split up"
 )]
 fn sort_sections<T: Borrow<ThreadSummary>>(
-    mut coordinators: Vec<T>,
+    coordinators: Vec<T>,
     mut starred: Vec<T>,
     mut inbox: Vec<T>,
     mut running: Vec<T>,
@@ -1371,12 +1369,6 @@ fn sort_sections<T: Borrow<ThreadSummary>>(
     // Inbox with this on every frame).
     use std::cmp::Reverse;
     let newest_first = |t: &ThreadSummary| (Reverse(keys(t).activity_ms), t.id.clone());
-    coordinators.sort_by(|a, b| {
-        let (a, b) = (summary(a), summary(b));
-        a.coordinator_project_id
-            .cmp(&b.coordinator_project_id)
-            .then_with(|| a.id.cmp(&b.id))
-    });
     starred.sort_by(|a, b| {
         let (a, b) = (summary(a), summary(b));
         a.starred_at
