@@ -114,7 +114,7 @@ function boxReachable(state: unknown): boolean {
 const WATCH_CHECK_MS = 15_000;
 const UNWATCH_AFTER_MS = 2 * 60_000;
 
-export function toIndexRow(t: ThreadSummary, withStartedBy = true, withStars = true, withAsked = true, withKeywords = true, withMode = true, withWaitState = true, withPool = true, withBacklog = true, withBacklogged = true, withRecap = true): IndexRow {
+export function toIndexRow(t: ThreadSummary, withStartedBy = true, withStars = true, withAsked = true, withKeywords = true, withMode = true, withWaitState = true, withPool = true, _retiredCoordinator = true, withBacklog = true, withBacklogged = true, withRecap = true): IndexRow {
   const row: IndexRow = {
     threadId: t.id,
     title: t.title,
@@ -657,7 +657,7 @@ export class ThreadIndex {
 
   private mark(t: ThreadSummary): void {
     const takes = this.takes();
-    const row = toIndexRow(t, takes.startedBy, takes.stars, takes.asked, takes.keywords, takes.mode, takes.waitState, takes.pool, this.deps.takesBacklog?.() ?? true, this.deps.takesBacklogged?.() ?? true, this.deps.takesRecap?.() ?? true);
+    const row = toIndexRow(t, takes.startedBy, takes.stars, takes.asked, takes.keywords, takes.mode, takes.waitState, takes.pool, true, this.deps.takesBacklog?.() ?? true, this.deps.takesBacklogged?.() ?? true, this.deps.takesRecap?.() ?? true);
     const curr = writeKey(row, takes);
     const have = this.sent.get(t.id);
     if (have === curr.entry) {
