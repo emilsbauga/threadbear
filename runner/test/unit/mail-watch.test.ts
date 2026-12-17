@@ -1941,7 +1941,7 @@ test('mailWatch runner: with the hold off, a turn that read an email passes noth
   await until(() => h.runner.get(id).status === 'idle', 'idle');
   assert.equal(h.runner.passMail(id, '---- Email ----\nFrom: Apple', {}), true);
   await until(() => sentTexts(h, id).some((t) => t.includes('From: Apple')), 'the email sent');
-  // What its reports, waits and reviews read as held (turnOutside, coordinators.ts).
+  // What its reports, waits and reviews read as held (turnOutside).
   const st = h.runner['threads'].get(id)!;
   assert.ok(st.rt.turn, 'the email turn runs');
   assert.equal(st.rt.turn.hadOutside, undefined);

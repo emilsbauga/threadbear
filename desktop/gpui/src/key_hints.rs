@@ -191,17 +191,15 @@ impl Threadbear {
         }
         // Open Done card's Archive / Back to Inbox button.
         if let Some(thread) = self.open_thread() {
-            if !thread.is_coordinator() {
-                if let Some(pane) = &self.pane {
-                    let composer = pane.read(cx).composer.read(cx);
-                    if composer.shows_done_archive(cx) {
-                        let label = if thread.is_archived() {
-                            "Back to Inbox"
-                        } else {
-                            "Archive"
-                        };
-                        add(&mut out, label, C::Archive);
-                    }
+            if let Some(pane) = &self.pane {
+                let composer = pane.read(cx).composer.read(cx);
+                if composer.shows_done_archive(cx) {
+                    let label = if thread.is_archived() {
+                        "Back to Inbox"
+                    } else {
+                        "Archive"
+                    };
+                    add(&mut out, label, C::Archive);
                 }
             }
         }

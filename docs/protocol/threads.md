@@ -2,6 +2,20 @@
 
 Part of the runner protocol. [docs/protocol.md](../protocol.md) has the rules for all of it and which file each section is in.
 
+## New threads from a disconnected phone
+
+From backend API 142, a text-only `phone:create` may include `startKey`,
+the first submission time in Unix milliseconds followed by a hyphen and
+a UUID. The phone saves the text, target and settings locally before
+submission. Each retry uses the same key. For this pairing the backend
+returns the existing command id even after the command has finished.
+If there's no matching command it accepts keys up to 20 hours old
+(with 5 minutes of clock skew ahead), shorter than retention after
+completion. This prevents a delayed retry recreating a pruned command.
+After acceptance the phone follows `phone:command` by id. Losing that
+receipt never triggers a fresh create. A phone without a known API 142
+backend keeps the original online flow.
+
 ## Pictures in a message
 
 A message's words can say where its pictures go. `[Picture N]` in the
@@ -31,9 +45,10 @@ picture straight after the first marker that names it (Claude: an image
 block between text blocks; Codex: a `localImage` item between text
 items). The marker stays in the words, so the agent can say "picture 2"
 and mean the one Mike does. A picture no marker names goes before the
-words, as every picture did before (an older app's or phone's). A marker naming no picture, or one already placed, is just
-words. Text left with nothing but spaces between two pictures is left
-out, as the Claude API turns down a text block of only whitespace. A
+words, as every picture did before (an older app's or phone's). Inside a
+backticked absolute path, a marker is part of the filename. A marker naming
+no picture, or one already placed, is just words. The runner omits spaces
+between pictures because Claude rejects whitespace-only text blocks. A
 message of pictures and no words sends `text: ""`, the pictures in their
 order.
 
@@ -421,8 +436,7 @@ Words with a ceiling below Full that its agent may not have read stay held
 after their turn: until a turn of its agent's completes or new work from
 Mike (or a sender with Full) starts one, the runner's own carry-ons (the
 network or a login back, a restart, stopped work, a lapsed card, a shell
-nudge) carry the lowest such ceiling (`carryCeiling`; a coordinator's
-helper goes by its run's instead), and a message a Stop saved for Mike's
+nudge) carry the lowest such ceiling (`carryCeiling`), and a message a Stop saved for Mike's
 next one keeps its own (`interruptedCeilings`), which the combined message
 carries when it's merged in, so a raise meanwhile has them withheld with a
 `system.note` rather than sent at the raised mode. Raised to Full by Mike

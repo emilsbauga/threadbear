@@ -741,8 +741,20 @@ function* checkTransfer(dir: string, sub: string, rest: readonly string[], entri
   };
   const push = sub === 'push';
   let specs: string[];
-  if (sub === 'clone') specs = read.positionals.slice(0, 1);
-  else if (sub === 'fetch' && read.all) specs = yield* remoteNames();
+  if (sub === 'clone') {
+    specs = read.positionals.slice(0, 1);
+    const url = specs[0];
+    if (!url || !read.known) throw refuse("it couldn't determine the clone source.");
+    // --get-url applies the owner's rewrites without contacting the remote.
+    // Clone has no source repository. In particular a folder named
+    // 'origin' must not resolve to the enclosing repo's remote.
+    const cwd = snapshotRoot();
+    const effective = yield { cwd, args: [...LISTING_GIT_CONFIG, 'ls-remote', '--get-url', '--', url], env: { ...env, GIT_CEILING_DIRECTORIES: path.dirname(cwd) }, timeoutMs };
+    const address = effective.stdout.replace(/\r?\n$/, '');
+    if (!effective.ok || !address || /[\r\n]/.test(address)) throw refuse("it couldn't resolve the clone source.");
+    if (localAddress(address) && address !== url) throw refuse('a network clone must stay on HTTPS or SSH and local sources must be named directly. Check your Git URL rewrites.');
+    specs = [address];
+  } else if (sub === 'fetch' && read.all) specs = yield* remoteNames();
   else if (sub === 'fetch' && read.multiple) specs = read.positionals.length ? read.positionals : yield* remoteNames();
   // No repository named: git uses exactly one, the branch's choice
   // (fetch.all is pinned off and remote groups refused, so nothing else can
@@ -1539,11 +1551,9 @@ function* prepare(dir: string, args: readonly string[], opts: UntrustedGitOption
       // switched since the check (git reads HEAD again) or an owner's
       // insteadOf to a local mirror can't make it local, whose server would
       // run without serverCommand (Gemini's third and eighth reviews,
-      // Codex's eighth). Not a clone, whose address is classified before
-      // the owner's url.insteadOf applies and which has no repo config.
-      // And one that may not use the network can't reach anything then
-      // (Gemini's ninth review).
-      if (transport === 'network' && sub !== 'clone') env.GIT_ALLOW_PROTOCOL = opts.network === 'remote' ? 'https:ssh' : 'none';
+      // Codex's eighth). This also holds if the config changes between
+      // ls-remote --get-url and clone.
+      if (transport === 'network') env.GIT_ALLOW_PROTOCOL = opts.network === 'remote' ? 'https:ssh' : 'none';
       config = transport === 'local' ? repoProofConfig(entries.filter((e) => TRUSTED_SCOPES.has(e.scope) || !/^http\./.test(e.key)), 'bundle') : repoProofConfig(entries, opts.network);
     } catch (e) {
       return { result: { ok: false, code: 1, stdout: '', stderr: e instanceof Error ? e.message : String(e) } };

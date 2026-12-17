@@ -196,6 +196,9 @@ const HELP = `tb: talk to the Threadbear runner
   tb runner logins [<runnerId> <provider:email>... | none]
                                   on the main Mac: which logins a runner key's Mac gets this Mac's
                                   usage readings of (only your word counts, not what that Mac says)
+  tb runner memory [<runnerId> on|off]
+                                  on the main Mac: which other runners get this Mac's rules and
+                                  memory notes (off: it gets none and removes its copy)
   tb runner check [--ssh <host>]  whether a Mac with a runner key also has a deploy key or
                                   Convex login (either can do anything to the deployment)
   tb runner rotate-owner [--finish] [--lock-out <runnerId,...>]

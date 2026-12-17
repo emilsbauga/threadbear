@@ -228,7 +228,8 @@ these strings, written from it. Its one state runners don't see is
   can't carry (one with `=`) fails the step rather than running git.
   Files cross as the disk has them, so a git-lfs file goes as its content.
   T clones only from an `https`, `ssh` or `user@host:path` origin, into a
-  new folder it picks (T's plan above).
+  new folder it picks (T's plan above). A Git rewrite to a local path
+  cancels the clone. Git can use only HTTPS or SSH for that clone.
 - **The switch.** `moves:moveClaim` is the one mutation where the thread
   changes hands. It sets the thread row's `runnerId` to T (clearing any
   card on it), hands T its share link,
@@ -240,6 +241,10 @@ these strings, written from it. Its one state runners don't see is
 - **On T.** The thread's folder goes into place with T's `cwd`, `accountId`
   and worktree, the transcript into that login's config folder under the
   new folder's name, and the thread is adopted as a handover adopts one.
+  For Claude, T accepts only the declared session's UUID-named JSONL file
+  and files inside its matching directory. Project memory stays local.
+  If the session already exists here or changed during the move, T leaves
+  local files alone and starts a fresh session with a handoff note.
   It gets a `system.note` ("Moved from M5 to cloud, in <folder>."), plus
   what was left behind; its next turn resumes the same session (Claude;
   Codex starts afresh with the handoff note). The schedules are made again

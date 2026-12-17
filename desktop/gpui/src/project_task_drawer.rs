@@ -1,5 +1,5 @@
 //! Slide-over Linear-style inspector drawer for a selected `ProjectTask`.
-//! Opened beside the project page or coordinator Tasks tab when clicking any
+//! Opened beside the project page or its Tasks workspace when clicking any
 //! task row or board card.
 use crate::app::Threadbear;
 use crate::icons;

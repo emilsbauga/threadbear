@@ -55,6 +55,14 @@ test("a task's threads raise its status", () => {
   assert.equal(statusOf({ ...t, state: 'done' }, () => 'needsYou'), 'done');
 });
 
+test('a question or task on Mike is in progress while its thread runs, and needs him again once it stops', () => {
+  for (const t of [task({ type: 'question', threadIds: ['t1'] }), task({ owner: { kind: 'you' }, threadIds: ['t1'] })]) {
+    assert.equal(statusOf(t, () => 'running'), 'doing');
+    assert.equal(statusOf(t, () => 'idle'), 'needsYou');
+    assert.equal(statusOf({ ...t, threadIds: ['t1', 't2'] }, (id) => (id === 't1' ? 'running' : 'needsYou')), 'needsYou');
+  }
+});
+
 test('a thread row says whether it runs or needs Mike', () => {
   const row = (over: Partial<ThreadRow>): ThreadRow => ({ threadId: 't', title: '', preview: '', cwd: '/', status: 'idle', needsYou: false, unread: false, lastActivityMs: 0, ...over });
   assert.equal(threadLive(row({ waitState: 'card' })), 'needsYou');

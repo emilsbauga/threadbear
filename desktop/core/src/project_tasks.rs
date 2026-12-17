@@ -14,11 +14,43 @@ pub struct ReadyTask {
     pub expires_at: i64,
 }
 
+/// The done card's follow-up row a task was saved from (`offer`, local to
+/// its runner: docs/protocol/task-workspace.md, "Offers on the done card").
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskOffer {
+    pub thread_id: String,
+    pub text: String,
+}
+
+/// One of the user's tasks an agent has finished: it closes when they
+/// archive that thread, unless they untick it on the done card first (`on`).
+/// Local to its runner (docs/protocol/task-workspace.md, "Closing with the
+/// thread").
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskClosing {
+    pub thread_id: String,
+    pub on: bool,
+}
+
+/// A follow-up that offers a task to keep: it starts "Track: ". The rest
+/// is the task, or `None` for any other row.
+pub fn track_offer(row: &str) -> Option<&str> {
+    let head = row.get(..6)?;
+    let rest = row[6..].trim();
+    (head.eq_ignore_ascii_case("track:") && !rest.is_empty()).then_some(rest)
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectTask {
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub ready: Option<ReadyTask>,
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub offer: Option<TaskOffer>,
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub closing: Option<TaskClosing>,
     pub id: String,
     pub number: u32,
     pub project_id: String,
@@ -58,6 +90,9 @@ pub struct ProjectTask {
     pub rev: u64,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub created_at: Option<String>,
+    /// Who added it: "you", "agent" or "librarian".
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub by: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
@@ -289,12 +324,13 @@ impl ProjectTask {
         if lives.contains(&ThreadLive::NeedsYou) {
             return Status::NeedsYou;
         }
-        // A question whose linked thread is actively running is being worked
-        // on, so don't keep nagging the user as NeedsYou until it stops.
-        if self.is_question() && lives.contains(&ThreadLive::Running) {
+        // A question or a task on Mike whose linked thread is running is being
+        // worked on, so it doesn't nag him as NeedsYou until the thread stops.
+        let on_mike = self.is_question() || matches!(self.owner, Some(Owner::You));
+        if on_mike && lives.contains(&ThreadLive::Running) {
             return Status::Doing;
         }
-        if self.is_question() || matches!(self.owner, Some(Owner::You)) {
+        if on_mike {
             return Status::NeedsYou;
         }
         if self.state == State::Doing || lives.contains(&ThreadLive::Running) {
@@ -637,10 +673,29 @@ mod tests {
                 "todo",
                 json!({ "type": "question", "threadIds": ["th_wait"] })
             ),
+            task(
+                "t_yr",
+                9,
+                "todo",
+                json!({ "owner": { "kind": "you" }, "threadIds": ["th_run"] })
+            ),
+            task(
+                "t_yw",
+                10,
+                "todo",
+                json!({ "owner": { "kind": "you" }, "threadIds": ["th_run", "th_wait"] })
+            ),
+            task(
+                "t_yi",
+                11,
+                "todo",
+                json!({ "owner": { "kind": "you" }, "threadIds": ["th_idle"] })
+            ),
         ]));
         let live = |id: &str| match id {
             "th_wait" => Some(ThreadLive::NeedsYou),
             "th_run" => Some(ThreadLive::Running),
+            "th_idle" => Some(ThreadLive::Idle),
             _ => None,
         };
         let statuses: Vec<Status> = list.iter().map(|t| t.status(live)).collect();
@@ -654,6 +709,9 @@ mod tests {
                 Status::Waiting,
                 Status::Done,
                 Status::Doing,
+                Status::NeedsYou,
+                Status::Doing,
+                Status::NeedsYou,
                 Status::NeedsYou,
             ]
         );

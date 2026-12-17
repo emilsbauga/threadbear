@@ -901,8 +901,7 @@ impl Threadbear {
         ));
         // The gear has the accent dot while a Connectors service needs
         // signing in, says which under its name, and opens Settings there.
-        let connectors_need =
-            threadbear_core::connectors::needs_you_line(self.connectors_panel.status.as_ref());
+        let connectors_need = self.connectors_panel.sign_in.clone();
         let mut button = RailButton::new("rail-settings", "gearshape", "Settings", false)
             .named("Settings", names);
         button.tip = self.shortcut_tip("Settings", ShortcutCommand::Settings);
@@ -1180,7 +1179,7 @@ impl Threadbear {
         // The foot's panels, with their dots: `dot` the accent, `quietDot` the grey.
         activity.push(json!({ "title": "Updates", "dot": self.updates_dot(), "quietDot": self.updates_quiet_dot(), "nextVersion": format!("{:?}", self.next_version()).to_lowercase(), "active": self.activity_panel_showing(shell::UPDATES, cx) }));
         // The gear, whose dot is a Connectors service that needs signing in.
-        activity.push(json!({ "title": "Settings", "dot": threadbear_core::connectors::needs_you(self.connectors_panel.status.as_ref()), "quietDot": false, "active": false }));
+        activity.push(json!({ "title": "Settings", "dot": self.connectors_panel.sign_in.is_some(), "quietDot": false, "active": false }));
         let mut right = vec![];
         if let Some(thread) = self.pane_thread() {
             let project_page = self.projects.open.is_some();

@@ -767,6 +767,7 @@ test('the uploader never follows a redirect with the bytes, nor posts them in th
 
 import { BUTTONS_API_VERSION, COMMAND_ATTEMPT_API_VERSION, LOGIN_NOTES_API_VERSION, MESSAGE_CHARS, PLAN_API_VERSION, PLAN_CHARS, toMessageDoc, toolLine, inputSummary, WokeRows, WOKE_BY_API_VERSION, type Command, type MessageDoc } from '../../src/sync.ts';
 import { remoteAllowRefused, remoteCardShowsAll } from '../../src/tools.ts';
+import { useYearTokenHome } from '../../src/year-token.ts';
 import { applyShared, sharedFolders } from '../../src/login-share.ts';
 
 type Fake = { h: ReturnType<typeof makeHarness>; sync: ConvexSync; calls: Call[]; push: (value: unknown) => void; applied: string[]; landed: Call[] };
@@ -777,7 +778,7 @@ type Fake = { h: ReturnType<typeof makeHarness>; sync: ConvexSync; calls: Call[]
 // What the fake deployment's photos were fetched from, across setupFull calls in a test.
 const downloads: string[] = [];
 
-function setupFull(opts: { elsewhereThread?: (threadId: string) => ThreadSummary | undefined; heads?: { threadId: string; lastSeq: number }[]; taken?: Set<string>; failApply?: boolean | 'async'; log?: Logger; apiVersion?: number; hold?: (fn: string, args: Record<string, unknown>) => Promise<void> | undefined; holdDownload?: (url: string) => Promise<void> | undefined; answer?: (fn: string, args: Record<string, unknown>) => unknown; loginsShare?: (logins: { email: unknown; box: unknown }[], sentAt: number) => Promise<unknown> } = {}, h = makeHarness()): Fake {
+function setupFull(opts: { cloudMachineId?: string; elsewhereThread?: (threadId: string) => ThreadSummary | undefined; heads?: { threadId: string; lastSeq: number }[]; taken?: Set<string>; failApply?: boolean | 'async'; log?: Logger; apiVersion?: number; hold?: (fn: string, args: Record<string, unknown>) => Promise<void> | undefined; holdDownload?: (url: string) => Promise<void> | undefined; answer?: (fn: string, args: Record<string, unknown>) => unknown; loginsShare?: (logins: { email: unknown; box: unknown }[], sentAt: number) => Promise<unknown> } = {}, h = makeHarness()): Fake {
   const calls: Call[] = [];
   // In the order they finish, with hold() keeping some back.
   const landed: Call[] = [];
@@ -814,6 +815,7 @@ function setupFull(opts: { elsewhereThread?: (threadId: string) => ThreadSummary
   const sync = new ConvexSync({
     config: { enabled: true, url: 'https://x.convex.cloud', name: 'TestMac', runnerId: 'r1' },
     key: 'k',
+    cloudMachineId: opts.cloudMachineId,
     home: h.cfg.home,
     download: async (url) => {
       downloads.push(url);
@@ -5073,10 +5075,12 @@ test("logins.sealKey and logins.share calls: only the main Mac's reach them, and
 // the next heartbeat asks for #3 again with the same attempt, which the
 // backend answers yes. It ran then and put the logins back, with the main
 // Mac never sending again. Through the real applyShared, made-up tokens.
-test('logins.share: a lost take that runs after a later share landed is refused, and puts no login back', async () => {
+test('logins.share: a lost take that runs after a later share landed is refused, and puts no login back', async (t) => {
+  t.after(() => useYearTokenHome(undefined));
   for (const [label, fourth, left] of [['switched off', [], []], ['one removed, left on', ['b@example.com'], ['b@example.com']]] as const) {
     const dir = tmpDir();
     const layout = { accountsDir: path.join(dir, 'accounts'), claudeMainDir: path.join(dir, '.claude'), claudeMainJson: path.join(dir, '.claude.json') };
+    useYearTokenHome({ home: dir, ...layout });
     const takenBy = new Map<string, unknown>();
     let lose = 's3';
     const { sync, push, calls, h } = setupFull({
@@ -5385,4 +5389,42 @@ test('histories backfills via ids() and skips list() and summary lookups for fil
   assert.deepEqual(peekIds, []);
   assert.deepEqual(getIds, []);
   await sync.stop();
+});
+
+test('cloud idle waits for a take and its receipt, rechecks pending work and fences callbacks on shutdown', async () => {
+  const take = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let pending = true;
+  const { h, sync, calls, push, applied } = setupFull({
+    cloudMachineId: 'fly-1',
+    answer: fn => {
+      if (fn === 'sync:heartbeat') return { apiVersion: BACKEND_API_VERSION, cloudIdle: { machineId: 'fly-1', seconds: 15 } };
+      if (fn === 'sync:pendingCommands') return pending ? [{}] : [];
+      return undefined;
+    },
+    hold: fn => fn === 'sync:takeCommand' ? take.promise : fn === 'sync:finishCommand' ? finish.promise : undefined,
+  });
+  sync.start();
+  await tick(5);
+  const create = { commandId: 'one', kind: 'create', args: { text: 'one', cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }, createdAt: 1 };
+  assert.equal(sync.cloudQuiet()?.delay, 15_000);
+  push([create]);
+  await tick(5);
+  assert.equal(sync.cloudQuiet(), null);
+  assert.equal(applied.length, 0);
+  take.resolve();
+  await tick(8);
+  assert.equal(applied.length, 1);
+  assert.equal(sync.cloudQuiet(), null);
+  finish.resolve();
+  await tick(8);
+  assert.equal(sync.cloudQuiet()?.generation, 1);
+  assert.equal(await sync.prepareCloudSleep(), false);
+  pending = false;
+  assert.equal(await sync.prepareCloudSleep(), true);
+  const closing = sync.stop({ bye: true });
+  push([{ ...create, commandId: 'two' }]);
+  await closing;
+  assert.equal(sync.cloudQuiet(), null);
+  assert.equal(calls.filter(c => c.fn === 'sync:takeCommand').length, 1);
 });

@@ -25,6 +25,7 @@ import { loadConfig } from '../../runner/src/config.ts';
 import { discoverAccounts } from '../../runner/src/accounts.ts';
 import { cliEnv } from '../../runner/src/adapters/claude/adapter.ts';
 import { pickInPool } from '../../runner/src/pools.ts';
+import { useYearTokenHome } from '../../runner/src/year-token.ts';
 import { OPUS } from '../../runner/src/models/index.ts';
 import { outermostBraces } from '../../runner/src/linear-text.ts';
 import type { Account, Pool } from '../../runner/src/protocol.ts';
@@ -86,6 +87,11 @@ Answer with JSON only, no prose: {"differences":[{"surface":"<the app's name as 
 // from the live runner where it answers.
 function logins(): { pool: Pool; accounts: Account[]; claudePath: string } {
   const cfg = loadConfig(process.env, { readOnly: true });
+  // Where the runner keeps each login's year-long token (year-token.ts):
+  // read there, moving nothing. Without it the CLI falls back to the
+  // folder's own sign-in, which runs out after about 28 days (17 Dec: every
+  // login had, and the whole check was skipped).
+  useYearTokenHome(cfg, false);
   const poolId = cfg.models.pool;
   if (!poolId) throw new Error('small model calls are off on this runner (models.pool)');
   let accounts = discoverAccounts(cfg);
@@ -137,7 +143,10 @@ function ask(claudePath: string, account: Account, content: unknown[]): Promise<
       const text = typeof result?.result === 'string' ? result.result : '';
       if (result && !result.is_error && text) return resolve({ ok: true, text });
       const message = (text || err || `claude exited ${code}`).trim().slice(0, 300);
-      resolve({ ok: false, limit: /limit|out of (extra )?usage/i.test(message), message });
+      // "Failed to authenticate: this login reached its time limit" is a
+      // sign-in that ran out, not a usage limit: say so rather than try
+      // the next login and blame the pool's room.
+      resolve({ ok: false, limit: !/authenticat/i.test(message) && /limit|out of (extra )?usage/i.test(message), message });
     });
     child.stdin.on('error', () => {});
     child.stdin.end(JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n');

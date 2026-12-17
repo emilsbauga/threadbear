@@ -101,7 +101,7 @@ export const labReviewPart = {
     const { rec } = st;
     const effectiveOutside = rec.outside ?? (turnOutside ? { source: turnOutside, since: rec.outsideAt ?? '' } : undefined);
     const effectiveRec = effectiveOutside && !rec.outside ? { ...rec, outside: effectiveOutside } : rec;
-    if (rec.reviewOf || rec.archivedAt || this.activeCoordinator(rec.id) || this.hasPendingReview(rec)) return undefined;
+    if (rec.reviewOf || rec.archivedAt || this.hasPendingReview(rec)) return undefined;
     if (!this.cfg.labReview) return undefined;
     if ((rec.labReviews ?? 0) >= LAB_REVIEW_ROUNDS) return undefined;
     const change = this.turnChange(st, turnId, upTo);

@@ -429,8 +429,8 @@ pub mod size {
     pub const HEADER: f32 = 15.;
     pub const COMPOSER: f32 = 15.;
     pub const CHIP: f32 = 13.;
-    /// The send button, and the height of the controls row it sits in.
-    pub const SEND_BUTTON: f32 = 28.;
+    pub const COMPOSER_CONTROLS: f32 = 28.;
+    pub const SEND_BUTTON: f32 = 36.;
     /// A picture's chip among the words (PictureChip.Metrics at 15 pt).
     pub const CHIP_HEIGHT: f32 = 20.;
     /// A picture in the strip over the words (AttachmentThumbnail.size).
@@ -1350,11 +1350,6 @@ pub fn failed_text(cx: &App) -> Hsla {
 }
 
 /// `Theme.needsYou` and NSColor.systemOrange.
-/// The ring round a coordinator's own thread's icon (projects.rs).
-pub fn coordinator_ring(cx: &App) -> Hsla {
-    pick(cx, srgb(0.88, 0.64, 0.35, 1.), srgb(0.72, 0.46, 0.16, 1.))
-}
-
 pub fn needs_you_text(cx: &App) -> Hsla {
     pick(cx, srgb(1., 0.62, 0.04, 1.), srgb(0.7, 0.33, 0., 1.))
 }

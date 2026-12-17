@@ -100,7 +100,10 @@ public enum ProjectTasks {
         default: break
         }
         let lives = t.threadIds.compactMap(thread)
-        if t.type == .question || t.owner?.kind == "you" || lives.contains(.needsYou) { return .needsYou }
+        if lives.contains(.needsYou) { return .needsYou }
+        // A question or task on Mike whose thread is running is in progress
+        // until the thread stops, as on the Mac.
+        if t.type == .question || t.owner?.kind == "you" { return lives.contains(.running) ? .doing : .needsYou }
         if t.state == .doing || lives.contains(.running) { return .doing }
         if t.state == .waiting { return .waiting }
         return .todo

@@ -1033,7 +1033,7 @@ export const hibernationPart = {
     let n = elsewhere;
     for (const st of this.threads.values()) {
       const { rec } = st;
-      if (rec.coordinatorHelperFor || rec.archivedAt || rec.starredAt) continue;
+      if (rec.archivedAt || rec.starredAt) continue;
       const state = st.rt.waitState ?? this.summary(st).waitState;
       if (state && sectionOf(state, false) === 'inbox') n++;
     }

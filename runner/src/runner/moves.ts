@@ -865,7 +865,6 @@ export const movesPart = {
   },
 
   async describeForMove(this: Runner, threadId: string, schedules: number): Promise<MoveInfo | undefined> {
-    if (this.coordinators?.forThread(threadId) || this.coordinators?.helperOwner(threadId)) throw new Error('Project coordinators stay on their owning runner in this experiment.');
     const st = this.threads.get(threadId);
     if (!st) return undefined;
     const { rec } = st;
@@ -920,7 +919,6 @@ export const movesPart = {
   // Releases the CLI and gathers what goes: the thread's folder, its
   // Claude transcript, and its worktree's git work.
   async packForMove(this: Runner, threadId: string, row: MoveRow): Promise<{ entries: PackEntry[]; leftBehind: string[] }> {
-    if (this.coordinators?.forThread(threadId) || this.coordinators?.helperOwner(threadId)) throw new Error('Project coordinators stay on their owning runner in this experiment.');
     const st = this.threads.get(threadId);
     if (!st) throw new Error("The thread isn't here any more.");
     const { rec, rt } = st;
@@ -1204,21 +1202,40 @@ export const movesPart = {
       save();
       const account = this.accounts.list().find((a) => a.id === plan.accountId);
       if (!account) throw new Error(`No login ${plan.accountId} here.`);
-      const sid: string | undefined = rec.nativeSessionId;
-      const hasTranscript = sid && entries.some((e) => e.path === `transcript/${sid}.jsonl`);
-      const oldCwd = rec.cwd as string;
-      const oldAccount = rec.accountId as string;
-      if (account.provider === 'claude' && rec.provider === 'claude' && hasTranscript) {
+      const sid = rec.nativeSessionId;
+      const mine = entries.filter((e) => e.path.startsWith('transcript/'));
+      const carriesClaude = account.provider === 'claude' && rec.provider === 'claude' && mine.length > 0;
+      let imported = false;
+      // A running turn can start or replace its session between description
+      // and packing. A replacement gets the handoff below, never an import.
+      if (carriesClaude && (row.info?.sessionId === undefined || sid === row.info.sessionId)) {
+        // Check the whole set before recording any paths for rollback. The
+        // project directory also contains other sessions and shared memory.
+        if (typeof sid !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sid) || !rec.sessionUsed)
+          throw new Error('The session transcript does not match the move.');
+        const base = 'transcript/' + sid;
+        if (!mine.some((e) => e.path === base + '.jsonl') || mine.some((e) => e.path !== base + '.jsonl' && !e.path.startsWith(base + '/')))
+          throw new Error('The move contains files outside its session transcript.');
         const dir = path.join(account.configDir, 'projects', projectDirName(realpath(placed.cwd)));
-        const mine = entries.filter((e) => e.path.startsWith('transcript/'));
-        placed.transcript = mine.map((e) => path.join(dir, ...e.path.slice('transcript/'.length).split('/')));
-        save();
-        await writeTreeAsync(mine, 'transcript', dir);
-      } else if (rec.sessionUsed) {
-        // No transcript to carry on from: a fresh session with the handoff
-        // note, as a move to another provider is (runner.ts carryTranscript
-        // can't find S's folder or login here, so it falls back).
-        rec.handoff = { fromCwd: oldCwd, fromAccountId: oldAccount };
+        const exists = (name: string) => fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false }) !== undefined;
+        if (!exists(sid + '.jsonl') && !exists(sid)) {
+          // Journal each new path before writing its contents. A restart
+          // can interrupt the copy before placed.json is saved again.
+          const journal = path.join(stage, 'transcript.ndjson');
+          await writeTreeAsync(mine, 'transcript', dir, (file, kind) => {
+            fs.appendFileSync(journal, JSON.stringify({ file, kind }) + '\n', { mode: 0o600 });
+            if (kind === 'file') placed.transcript.push(file);
+          });
+          imported = true;
+        }
+      }
+      if (!imported && (rec.sessionUsed || rec.handoff)) {
+        // A second move before the next turn must not pick up a session
+        // with the same ID from this computer.
+        rec.handoff = { fromCwd: rec.cwd, fromAccountId: rec.accountId, rebuilt: true };
+        delete rec.nativeSessionId;
+        rec.sessionUsed = false;
+        rec.sessionCostTotal = 0;
       }
       if (account.provider !== rec.provider) {
         rec.provider = account.provider;
@@ -1367,7 +1384,26 @@ export const movesPart = {
     const placedFile = path.join(stage, 'placed.json');
     if (fs.existsSync(placedFile) && !this.threads.has(row.threadId)) {
       const placed = JSON.parse(fs.readFileSync(placedFile, 'utf8')) as Placed;
-      for (const f of placed.transcript) fs.rmSync(f, { force: true });
+      const journal = path.join(stage, 'transcript.ndjson');
+      if (fs.existsSync(journal)) {
+        // Last created, first removed. Never recursively remove a session
+        // folder: another process may have added its own files by now.
+        const lines = fs.readFileSync(journal, 'utf8').split('\n');
+        lines.pop(); // empty or interrupted final append
+        for (const line of lines.reverse()) {
+          const { file, kind } = JSON.parse(line) as { file: string; kind: 'file' | 'dir' };
+          if (kind === 'file') fs.rmSync(file, { force: true });
+          else {
+            try {
+              fs.rmdirSync(file);
+            } catch (error) {
+              if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+            }
+          }
+        }
+      } else {
+        for (const f of placed.transcript) fs.rmSync(f, { force: true });
+      }
       if (placed.worktree) await cleanUpWorktree(placed.worktree).catch(() => undefined);
     }
     fs.rmSync(stage, { recursive: true, force: true });

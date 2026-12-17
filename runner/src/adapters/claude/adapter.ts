@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { readYearToken } from '../../year-token.ts';
-import { denySecrets, outsideDenies, protectedRunnerPaths, unsafeSecretsSandbox } from '../../secrets-guard.ts';
+import { denySecrets, listProtectedTokenPaths, outsideDenies, protectedRunnerPaths, unsafeSecretsSandbox } from '../../secrets-guard.ts';
 import { FOLLOW_CHECKOUT_REFUSED, followCheckoutDenies, inProtectedFollowTarget } from '../../main-vouch.ts';
 import { defaultHome } from '../../config.ts';
 import { nativeSandboxProblem } from '../../sandbox-ready.ts';
@@ -30,7 +30,6 @@ import { RUNNER_VERSION } from '../../config.ts';
 import { stripModelSuffix } from '../../accounts.ts';
 import { END_TURN_FULL_NAME, END_TURN_NUDGE, endTurnMessageStands, endTurnWantsReply, needsFromTool, ONE_REPLY_END_TURN_NUDGE, ONE_REPLY_WRITE_NUDGE, missingLinksNudge, owedReplyAfterCompact, replyAsks, replyAsksNudge, WakeRead } from '../../needs.ts';
 import { missingFileLinks } from '../../highlights.ts';
-import { CLAUDE_COORDINATOR_BUILTINS, HELPER_REPORT, coordinatorTool, isHelperQuestionTool } from './coordinator.ts';
 import { shareClaudeHome } from '../../claude-home-share.ts';
 
 // Variables a parent Claude Code session sets for its own children. If the
@@ -156,7 +155,8 @@ export type ClaudeAdapterDeps = {
   log: Logger;
   queryFn?: typeof sdkQuery;
   // In-process MCP servers for a thread's session (the threadbear tools).
-  mcpServersFor?: (threadId: string, opts?: { coordinator?: boolean }) => Record<string, McpServerConfig>;
+  replaceGateway?: (configDir: string, cwd: string) => boolean;
+  mcpServersFor?: (threadId: string) => Record<string, McpServerConfig>;
   // Tools that ask Mike even in a thread with full access.
   alwaysAsk?: Set<string>;
   // Tools that never ask, whatever the mode (NEVER_ASK_TOOLS).
@@ -815,7 +815,6 @@ class ClaudeSession implements AgentSession {
         // mode it ran on is recorded, and where one that writes code is
         // made to ask outside Full access (onEditCall).
         PreToolUse: [
-          ...(opts.coordinator ? [{ hooks: [async (input: HookInput) => this.onCoordinatorTool(input)] }] : []),
           // The folder's own settings that run something came with this
           // session on Full access: switched below it, nothing that could
           // change what they run runs until the next message's CLI, which
@@ -845,12 +844,10 @@ class ClaudeSession implements AgentSession {
       abortController: this.abort,
       spawnClaudeCodeProcess: groupSpawner(deps.registry, deps.log, (line) => this.stderr(line), opts.threadId),
     };
-    // Native Claude Code defaults to Bash for search. Name Grep and Glob
-    // as available tools without pre-approving them via allowedTools.
-    if (opts.coordinator?.role === 'coordinator') options.tools = [...CLAUDE_COORDINATOR_BUILTINS];
-    const servers = deps.mcpServersFor?.(opts.threadId, { coordinator: opts.coordinator?.role === 'coordinator' });
+    const servers = deps.mcpServersFor?.(opts.threadId);
     if (servers && Object.keys(servers).length) options.mcpServers = servers;
-    this.hasEndTurn = opts.coordinator?.role === 'helper' ? false : Object.keys(servers ?? {}).some((k) => END_TURN_FULL_NAME.startsWith(`mcp__${k}__`));
+    if (servers?.threadbear_shared && deps.replaceGateway?.(opts.account.configDir, opts.cwd)) options.disallowedTools = ['mcp__connectors'];
+    this.hasEndTurn = Object.keys(servers ?? {}).some((k) => END_TURN_FULL_NAME.startsWith(`mcp__${k}__`));
     if (opts.model) options.model = opts.model;
     const effort = claudeEffort(opts.effort);
     if (effort) options.effort = effort;
@@ -882,33 +879,6 @@ class ClaudeSession implements AgentSession {
     const name = (input as { tool_name?: unknown }).tool_name;
     if (typeof name === 'string' && (PLAN_FREE_TOOLS.has(name) || HELD_FREE_TOOLS.has(name) || /^mcp__threadbear__(?:end_turn|read_|list_)/.test(name))) return {};
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: PROJECT_COMMANDS_LIVE_REASON } };
-  }
-
-  private onCoordinatorTool(input: HookInput): { hookSpecificOutput?: { hookEventName: 'PreToolUse'; permissionDecision?: 'deny'; permissionDecisionReason?: string; updatedInput?: Record<string, unknown> } } {
-    if (input.hook_event_name !== 'PreToolUse' || !this.opts.coordinator) return {};
-    const args = input.tool_input && typeof input.tool_input === 'object' && !Array.isArray(input.tool_input) ? input.tool_input as Record<string, unknown> : {};
-    const gate = this.coordinatorCheck(input.tool_name, args, input.agent_id, input.tool_use_id);
-    if (gate.reason) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: gate.reason } };
-    return gate.updatedInput ? { hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: gate.updatedInput } } : {};
-  }
-
-  private coordinatorCheck(name: string, input: Record<string, unknown>, agentId?: string, toolUseId?: string): { reason?: string; updatedInput?: Record<string, unknown> } {
-    const host = this.opts.coordinator;
-    if (!host) return {};
-    const isHelper = host.role === 'helper' || Boolean(agentId);
-    const gate = coordinatorTool(name, input, isHelper);
-    const helperId = host.role === 'helper' ? this.opts.threadId : agentId;
-    try {
-      const reason = host.checkTool({ name, input: gate.updatedInput ?? input, agentId: helperId, toolUseId });
-      if (reason) return { reason };
-      if (isHelper && helperId && isHelperQuestionTool(name)) {
-        const qs = normaliseQuestions(input.questions);
-        if (qs.length) host.helperQuestion?.(helperId, qs);
-      }
-      return gate;
-    } catch {
-      return { reason: 'The runner could not verify this coordinator operation. Stop and report the problem; the operation was not allowed.' };
-    }
   }
 
   private async onStop(input: HookInput): Promise<{ decision?: 'block'; reason?: string }> {
@@ -963,7 +933,7 @@ class ClaudeSession implements AgentSession {
   // after a compaction, and what it adds is the first thing the agent reads.
   private onCompact(input: HookInput): { hookSpecificOutput?: { hookEventName: 'SessionStart'; additionalContext: string } } {
     if ((input as { source?: string }).source !== 'compact') return {};
-    const additionalContext = [this.opts.coordinator?.context?.(), this.oneReply && this.owedReply ? owedReplyAfterCompact(this.owedReply) : undefined].filter(Boolean).join('\n\n');
+    const additionalContext = this.oneReply && this.owedReply ? owedReplyAfterCompact(this.owedReply) : undefined;
     return additionalContext ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext } } : {};
   }
 
@@ -1139,7 +1109,7 @@ class ClaudeSession implements AgentSession {
       enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false,
       allowUnsandboxedCommands: false, excludedCommands: [],
       enableWeakerNestedSandbox: false, allowNestedUserNamespaces: false, allowAppleEvents: false,
-      filesystem: { allowWrite: [...new Set([path.parse(this.opts.cwd).root, path.parse(os.homedir()).root, path.parse(os.tmpdir()).root])], denyRead: protectedPaths.secrets, denyWrite: [...protectedPaths.secrets, ...protectedPaths.tools, ...protectedPaths.home, ...this.patchDenies(), ...this.followDenies(), ...outside], disabled: false },
+      filesystem: { allowWrite: [...new Set([path.parse(this.opts.cwd).root, path.parse(os.homedir()).root, path.parse(os.tmpdir()).root])], denyRead: protectedPaths.secrets, denyWrite: [...new Set([...protectedPaths.secrets, ...protectedPaths.tools, ...protectedPaths.home, ...this.patchDenies(), ...this.followDenies(), ...outside])], disabled: false },
       network: { allowedDomains: ['*'], allowAllUnixSockets: true, allowLocalBinding: true },
     };
   }
@@ -1160,7 +1130,9 @@ class ClaudeSession implements AgentSession {
   // its script can appear, while this CLI runs.
   private outsideSent: string[] | undefined;
   private outsideNow(): string[] {
-    return outsideDenies(this.platform, this.opts.env?.THREADBEAR_HOME ?? defaultHome());
+    const home = this.opts.env?.THREADBEAR_HOME ?? defaultHome();
+    // An account added during this session changes both sandbox lists.
+    return [...outsideDenies(this.platform, home), ...listProtectedTokenPaths(home)];
   }
   private outsideDenies(): string[] {
     this.outsideSent ??= this.outsideNow();
@@ -1587,11 +1559,6 @@ class ClaudeSession implements AgentSession {
     input: Record<string, unknown>,
     o: { signal: AbortSignal; suggestions?: PermissionUpdate[]; toolUseID: string; title?: string; suppressAlwaysAllowRule?: boolean; agentID?: string; decisionReason?: string; decisionReasonType?: string },
   ): Promise<PermissionResult> {
-    if (this.opts.coordinator) {
-      const gate = this.coordinatorCheck(name, input, o.agentID, o.toolUseID);
-      if (gate.reason) return { behavior: 'deny', message: gate.reason, toolUseID: o.toolUseID };
-      if (gate.updatedInput) input = gate.updatedInput;
-    }
     // A subagent's tool calls stay inside its Agent call (the normaliser
     // drops them), so there's no tool.call to wait for or point at.
     const sub = Boolean(o.agentID);
@@ -1632,7 +1599,6 @@ class ClaudeSession implements AgentSession {
     const outsideSend = this.outsideSends.delete(o.toolUseID) || (this.outside && outsideAsks(name));
     if (!outsideSend && this.deps.neverAsk?.has(name) && !this.deps.alwaysAsk?.has(name)) return { behavior: 'allow', updatedInput: input, toolUseID: o.toolUseID };
     if (!outsideSend && this.mode === 'full' && !this.deps.alwaysAsk?.has(name)) return { behavior: 'allow', updatedInput: input, toolUseID: o.toolUseID };
-    if (this.opts.coordinator && (sub || this.opts.coordinator.role === 'helper')) return { behavior: 'deny', message: HELPER_REPORT, toolUseID: o.toolUseID };
     // "Plan first": the plan goes to Mike as a plan card, and this call
     // waits on it like any approval. Approving it answers with the mode to
     // leave plan mode for (setMode below), as the CLI's own prompt does.

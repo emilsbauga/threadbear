@@ -348,8 +348,6 @@ export type ThreadSummary = {
   // it's still archived by Threadbear (docs/protocol/threads.md, "Inbox guess").
   quietlyArchived?: { at: string; why: string };
   starredAt?: string; // in the Starred section above the Inbox, unless archived
-  /** This thread coordinates the project; absent for ordinary threads. */
-  coordinatorProjectId?: string;
   preview: string;
   lastSeq: number;
   lastSeenSeq: number;
@@ -1004,8 +1002,6 @@ export type EventBody =
       errorKind?: TurnErrorKind;
       needs?: NeedsWho;
       asks?: OpenAsk[];
-      // The earlier card this coordinator wake carried forward, with its ticks.
-      carriedAsks?: { seq: number; ticked?: number[] };
       // With needs "nothing": end_turn's suggested follow-ups.
       next?: string[];
       // "one" when the follow-ups are mutually exclusive directions to choose between; absent means "any" (multi-pick).
@@ -1074,7 +1070,7 @@ export type NeedsWho = 'you' | 'nothing';
 // (suggested, an index into options) marked; he can always write his own.
 // optionNotes: with one reply, what each option does if Mike picks it, in
 // the options' order ("" for none); the card draws them under the labels.
-export type Ask = { action: string; taskId?: string; where?: string; reply?: string; why?: string; options?: string[]; optionNotes?: string[]; suggested?: number; links?: AskLink[] };
+export type Ask = { action: string; where?: string; reply?: string; why?: string; options?: string[]; optionNotes?: string[]; suggested?: number; links?: AskLink[] };
 // Somewhere to go to do or judge an ask: a web page, or a file or folder
 // on this Mac (an absolute or ~ path). The app shows each as a button.
 export type AskLink = { title: string; url: string };

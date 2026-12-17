@@ -367,7 +367,6 @@ export const newThreadsPart = {
     creatorMode?: PermissionMode;
     fromThread?: true;
     detached?: boolean;
-    coordinatorHelperFor?: string;
     id?: string;
     // Trusted runner-only initial record. No RPC accepts this field.
     initial?: Pick<ThreadRecord, 'id'> & Partial<Pick<ThreadRecord, 'intake' | 'backlog' | 'highlights' | 'highlightsAt'>>;
@@ -395,7 +394,7 @@ export const newThreadsPart = {
     this.threads.set(rec.id, st);
     // What Mike picked last is what the next thread starts on, so a
     // schedule's own login or pool (a 9:00 standup's) doesn't move it.
-    if (params.keepPick || params.origin === 'schedule' || params.coordinatorHelperFor) {
+    if (params.keepPick || params.origin === 'schedule') {
       /* keep the last pick */
     } else if (!poolId) this.rememberAccount(account.id);
     else if (params.poolId !== undefined) this.rememberPool(poolId);
@@ -426,7 +425,6 @@ export const newThreadsPart = {
     creatorMode?: PermissionMode;
     fromThread?: true;
     detached?: boolean;
-    coordinatorHelperFor?: string;
     id?: string;
     // Trusted runner-only initial record. No RPC accepts this field.
     initial?: Pick<ThreadRecord, 'id'> & Partial<Pick<ThreadRecord, 'intake' | 'backlog' | 'highlights' | 'highlightsAt'>>;
@@ -511,7 +509,6 @@ export const newThreadsPart = {
       queue: [],
       pendingApprovals: [],
       ...params.initial,
-      ...(params.coordinatorHelperFor ? { coordinatorHelperFor: params.coordinatorHelperFor } : {}),
     };
     const selectedModel = usesFallback ? model : model || this.defaultModelFor(account.provider);
     const checked = this.checkSettings(account, selectedModel, params.effort ?? this.defaultEffortFor(account.provider));

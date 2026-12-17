@@ -217,7 +217,9 @@ schedule on it, and mint phone tokens. Now there are two kinds of key, and
   Mac (`sync:setRunnerLogins`, the `runnerLogins` table; `none` clears),
   and `tb runner logins` lists each keyed runner's list beside the logins
   its rows name, which are only what it says it has. A new key, or one
-  revoked or replaced, starts with none. Then `sync:sharedUsage`: rows
+  revoked or replaced, starts with none, and with none of the main Mac's
+  memory either until it's switched on again (settings.md, "Shared
+  memory", "Which runners get it"). Then `sync:sharedUsage`: rows
   under a runner id that has never had a key of its own are the owner
   key's (only it can write them) and go to anyone they concern, marked
   `byOwnerKey`, except a reading no honest runner writes (read after now,
@@ -445,10 +447,12 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `savePools` | owner only | pools reach the main Mac's logins and folders |
 | `adoptPools` | owner only | as `savePools`; a runner key's runner keeps its own until the main Mac sets them |
 | `putMemory` | owner only | shared memory briefs every agent on every runner, so only the main Mac writes it |
-| `memorySince` | any runner | the main Mac's shared memory, which every runner copies down |
-| `offerMemory` | its own | a runner key's own agents' saves, offered to the main Mac as data |
+| `memorySince` | its own | the main Mac's shared memory, only for a runner the owner has switched on (`setRunnerMemoryAccess`); any other runner key gets no rows, and whether it was switched off or never chosen |
+| `offerMemory` | its own | a runner key's own agents' saves, offered to the main Mac as data; refused until the owner has switched its memory on |
 | `memoryOffers` | owner only | other runners' offers are the main Mac's to read |
 | `takeMemoryOffers` | owner only | as `memoryOffers` |
+| `setRunnerMemoryAccess` | owner only | which runners get the main Mac's memory: a runner key that could set it could give itself all of it |
+| `listRunnerMemoryAccess` | owner only | every keyed runner's switch, with its id and name |
 | `setSchedules` | owner only | mirrored rows, for a runner on a pre-API 9 schedules.json: no runner key's runner needs it, and it could shadow another runner's ids (its runner stops mirroring, quietly) |
 | `schedules` | its own | lists only its runner's schedules; the owner sees all |
 | `schedulesSince` | its own | as `schedules`, and hears of only its own runner's rows and ids gone |

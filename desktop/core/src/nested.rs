@@ -67,7 +67,7 @@ pub fn top_starter<'a>(
         }
     }
     top.filter(|s| {
-        !s.is_archived() && !s.is_coordinator() && s.backlog.is_none() && s.backlogged != Some(true)
+        !s.is_archived() && s.backlog.is_none() && s.backlogged != Some(true)
     })
 }
 
@@ -889,29 +889,5 @@ mod tests {
         assert_eq!(t.detached, Some(true));
         let t: ThreadSummary = serde_json::from_value(json!({ "id": "a" })).unwrap();
         assert_eq!(t.detached, None);
-    }
-
-    #[test]
-    fn threads_started_by_a_coordinator_stay_independent_rather_than_nesting() {
-        let all = [
-            thread(
-                "coord",
-                json!({ "title": "SF trip coordinator", "coordinatorProjectId": "p_sf", "waitState": "hibernating" }),
-            ),
-            child(
-                "c1",
-                "coord",
-                json!({ "status": "running", "waitState": "working" }),
-            ),
-            child(
-                "c2",
-                "coord",
-                json!({ "needsYou": true, "waitState": "needsYou" }),
-            ),
-        ];
-        let n = build(&all);
-        assert!(n.group("coord").is_none());
-        assert!(!n.is_nested("c1"));
-        assert!(!n.is_nested("c2"));
     }
 }

@@ -415,6 +415,13 @@ export const appSchema = defineSchema({
     // A sign-in's owner tokens, oldest first: a few a page and a few dozen
     // in all live at once, dropped when it's revoked (Daybreak 247).
     .index('by_tokenId_expiresAt', ['tokenId', 'expiresAt']),
+  // Private, completed intervals from Fly's event history. A gap is unknown.
+  cloudIntervals: defineTable({
+    machineId: v.string(),
+    from: v.number(),
+    until: v.number(),
+    running: v.boolean(),
+  }).index('by_machine_until', ['machineId', 'until']),
   // One row per runner (the Mac, Tinker Desk later), written every minute.
   // A phone treats one not seen for 3 minutes as offline.
   runners: defineTable({
@@ -464,6 +471,11 @@ export const appSchema = defineSchema({
     // machine: hidden from the Runs-on menu and Settings' machine list. Set
     // when the box is made; a heartbeat keeps it.
     box: v.optional(v.object({ serviceId: v.id('runnerServices') })),
+    // Whether this runner gets the main Mac's memory (API 144, memorySync.ts):
+    // the owner's word alone (sync:setRunnerMemoryAccess), never the
+    // runner's. Absent: never chosen, which gets nothing. A heartbeat keeps
+    // it; a new or revoked key of its own clears it.
+    memoryAccess: v.optional(v.union(v.literal('on'), v.literal('off'))),
   }).index('by_runnerId', ['runnerId']),
 
   // External intake is opt-in and cannot start work. Client identity survives
@@ -1063,6 +1075,8 @@ export const appSchema = defineSchema({
   // pending ones for its runnerId (or "any"), applies them through the
   // same code the Mac app uses, and marks them done or failed.
   commands: defineTable({
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- Only mobile text starts supply this immutable retry key. It survives every state, including completion.
+    startKey: v.optional(v.string()), // phone:create retries, even once args have been dropped
     runnerId: v.string(), // or "any"
     threadId: v.optional(v.string()),
     // interrupt and call (API 44) come only from the main Mac's runner (relay.ts queueCommand).
@@ -1110,6 +1124,7 @@ export const appSchema = defineSchema({
     // phone:waiting (API 57): a thread's messages its runner hasn't taken yet.
     .index('by_thread_state', ['threadId', 'state'])
     // sync:dropSenderCommands: what a revoked phone or browser left waiting (Daybreak 242).
+    .index('by_issuer_start', ['issuerTokenId', 'startKey'])
     .index('by_issuer_state', ['issuerTokenId', 'state'])
     // pruneOld: finished ones by when they finished.
     .index('by_state_done', ['state', 'doneAt'])

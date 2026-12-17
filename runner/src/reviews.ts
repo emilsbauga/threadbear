@@ -3,6 +3,7 @@
 // final option leaves no card.
 import fs from 'node:fs';
 import path from 'node:path';
+import { rewritePictureMarkers } from './pictures.ts';
 import { expandHome } from './config.ts';
 import { readAudioInfo, readImageInfo, readVideoInfo } from './media.ts';
 import type { AgentMark, DesignReview, ImageRef, MarkBox, ReviewDraft, ReviewUserMark } from './protocol.ts';
@@ -559,7 +560,7 @@ export function keepPictureMarkers(text: string, keep: boolean[]): string {
   const numbers: (number | undefined)[] = [];
   let next = 0;
   for (const k of keep) numbers.push(k ? ++next : undefined);
-  return text.replace(/\[Picture (\d{1,3})\]/g, (marker, n) => {
+  return rewritePictureMarkers(text, (marker, n) => {
     const i = Number(n) - 1;
     if (i < 0 || i >= keep.length) return marker;
     return numbers[i] ? `[Picture ${numbers[i]}]` : `[Picture ${n} unavailable]`;

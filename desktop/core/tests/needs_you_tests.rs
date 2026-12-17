@@ -51,7 +51,7 @@ fn ticks(values: &[i64]) -> BTreeSet<i64> {
 }
 
 #[test]
-fn testCoordinatorKeepsItsOpenCardOnABackgroundWake() {
+fn testCarriedAsksKeepTheOpenCardOnABackgroundWake() {
     let asks = json!([{"action": "Which room?", "taskId": "room", "options": ["Blue", "Red"]}]);
     let carried = event_turn(
         6,

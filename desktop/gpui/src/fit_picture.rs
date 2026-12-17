@@ -481,6 +481,59 @@ fn peak(bytes: &[u8]) -> u64 {
     }
 }
 
+static SVG_TURN: futures::lock::Mutex<()> = futures::lock::Mutex::new(());
+
+/// Stage a private PNG for the usual media.import. Keep the lease and the
+/// staged file owned even if the composer stops waiting during the draw.
+pub(crate) async fn svg_attachment(
+    path: PathBuf,
+    cx: &mut AsyncApp,
+) -> Result<crate::composer_media::PreparedPictures, String> {
+    // A slow source mustn't hold up unrelated drawings.
+    let max = image_budget::SVG_MAX_BYTES as u64;
+    let room = reader(Reads::Here, max, cx).await;
+    let (bytes, mut room) = cx
+        .background_executor()
+        .spawn(async move {
+            let (file, len) = open_file(&path).ok()?;
+            if len > max {
+                return None;
+            }
+            Some((read_file(file, len).ok()?, room))
+        })
+        .await
+        .ok_or_else(|| {
+            "Can't read this SVG preview. You can still send the file path.".to_owned()
+        })?;
+    room.read(bytes.len() as u64);
+    let room = room.move_to(Reads::Svg).ok_or_else(|| {
+        "Too many SVG previews waiting. You can still send the file path.".to_owned()
+    })?;
+    let turn = SVG_TURN.lock().await;
+    let lease = reserve(crate::svg_worker::held_for(bytes.len() as u64), cx)
+        .await
+        .map_err(|_| "Not enough room for an SVG preview".to_owned())?;
+    drop(room);
+    cx.background_executor()
+        .spawn(async move {
+            let _turn = turn;
+            let _lease = lease;
+            let png = crate::svg_worker::preview(&bytes)?;
+            let staged = crate::composer::stage_private(
+                &crate::composer::paste_base(),
+                "preview.png",
+                &png,
+            )?;
+            Some(crate::composer_media::PreparedPictures {
+                paths: vec![staged],
+            })
+        })
+        .await
+        .ok_or_else(|| {
+            "This SVG preview is unavailable. You can still send the file path.".to_owned()
+        })
+}
+
 /// A raster picture decoded within `image_budget`'s limits, or an SVG
 /// drawn within them. With `fit`, a raster one is shrunk to at most that
 /// many pixels a side by averaging, as a small icon is drawn: the GPU
@@ -540,7 +593,6 @@ pub(crate) async fn decode_kept(
     // An SVG is drawn one at a time (svg_worker.rs), so one waits for its
     // turn before it takes the room its drawing needs, not while holding it,
     // and waits in room of its own: none there now, and it's tried later.
-    static SVG_TURN: futures::lock::Mutex<()> = futures::lock::Mutex::new(());
     let (_turn, reader) = if image_budget::is_svg((*bytes).as_ref()) {
         let reader = reader.move_to(Reads::Svg).ok_or(Refused::Busy)?;
         (Some(SVG_TURN.lock().await), reader)

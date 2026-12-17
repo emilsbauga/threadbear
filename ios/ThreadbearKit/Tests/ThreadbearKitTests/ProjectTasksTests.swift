@@ -31,6 +31,16 @@ struct ProjectTasksTests {
         #expect(ProjectTasks.status(t) { _ in .needsYou } == .needsYou)
     }
 
+    @Test func aQuestionOrTaskOnYouIsDoingWhileItsThreadRuns() {
+        let question = PhoneTask(id: "t_aaaaaa1", number: 1, projectId: "p", type: .question, title: "q", threadIds: ["th", "th2"])
+        let mine = PhoneTask(id: "t_aaaaaa2", number: 2, projectId: "p", title: "x", owner: .init(kind: "you"), threadIds: ["th", "th2"])
+        for t in [question, mine] {
+            #expect(ProjectTasks.status(t) { _ in .running } == .doing)
+            #expect(ProjectTasks.status(t) { _ in nil } == .needsYou)
+            #expect(ProjectTasks.status(t) { $0 == "th" ? .running : .needsYou } == .needsYou)
+        }
+    }
+
     @Test func readsTheBackendsRowsAndSkipsOnesItCannot() throws {
         let json = """
         [{"id":"t_aaaaaa1","number":1,"projectId":"p","type":"task","title":"A","state":"todo","threadIds":[],"order":1,"by":"agent","rev":3,"createdAt":"c","updatedAt":"u","owner":{"kind":"person","name":"Sam"}},

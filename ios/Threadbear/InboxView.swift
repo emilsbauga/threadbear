@@ -41,7 +41,7 @@ struct InboxView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    if let offline = model.offlineText {
+                    if model.connected, let offline = model.offlineText {
                         Section {
                             Label(offline, systemImage: "moon.zzz")
                                 .font(.subheadline)
@@ -94,7 +94,11 @@ struct InboxView: View {
                         }
                     }
                     if query.trimmingCharacters(in: .whitespaces).isEmpty, !model.starting.isEmpty {
-                        Section { ForEach(model.starting) { startingRow($0) } }
+                        Section {
+                            ForEach(model.starting) { startingRow($0) }
+                        } header: {
+                            if model.starting.contains(where: { $0.isQueued(in: model) }) { Text("Queued") }
+                        }
                     }
                     let sections = model.sections
                     if !query.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -437,7 +441,7 @@ struct InboxView: View {
     private func startingRow(_ row: StartingThread) -> some View {
         Button { if row.failed != nil { model.retryStarting(row) } } label: { StartingRow(row: row) }
             .buttonStyle(.plain)
-            .disabled(row.failed == nil)
+            .allowsHitTesting(row.failed != nil)
             .listRowInsets(ThreadRow.insets)
             .listRowSeparator(.hidden)
             .swipeActions(edge: .trailing) {
@@ -557,24 +561,41 @@ private struct BringBackSwipe: ViewModifier {
 /// A thread row's look for a new thread on its way: what was asked, and
 /// "Starting" with a spinner where a working row's time goes, until the
 /// runner has made it and its own row takes over.
+private extension StartingThread {
+    @MainActor func target(in model: AppModel) -> PhoneRunner? {
+        if let id = draft.runnerId { return model.startTargets.first { $0.runnerId == id } }
+        return model.startTargets.count == 1 ? model.startTargets.first : nil
+    }
+
+    @MainActor func isQueued(in model: AppModel) -> Bool {
+        failed == nil && (onPhone || !model.connected || target(in: model)?.isOnline(at: model.now) == false)
+    }
+}
+
 private struct StartingRow: View {
     @Environment(AppModel.self) private var model
     var row: StartingThread
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
-            ProjectTiles(projects: [], runnerId: "")
+            if row.isQueued(in: model) {
+                Image(systemName: row.onPhone ? "icloud.and.arrow.up" : "clock")
+                    .frame(width: 36, height: 36)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+            } else {
+                ProjectTiles(projects: [], runnerId: "")
+            }
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.body)
                     .foregroundStyle(row.failed == nil ? .secondary : .primary)
                     .lineLimit(1)
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(line2).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    Text(line2).font(.subheadline).foregroundStyle(row.isQueued(in: model) ? Color.orange : Color.secondary).lineLimit(2)
                     Spacer(minLength: 6)
                     if row.failed != nil {
                         Text("Failed").font(.footnote.weight(.medium)).foregroundStyle(Look.failed)
-                    } else {
+                    } else if !row.isQueued(in: model) {
                         HStack(alignment: .firstTextBaseline, spacing: 5) {
                             ProgressView()
                                 .controlSize(.mini)
@@ -602,11 +623,10 @@ private struct StartingRow: View {
 
     private var line2: String {
         if let failed = row.failed { return "Tap to try again · \(failed)" }
-        // Its Mac asleep: it starts when it's back, maybe much later.
-        // No runner picked: the backend's, which with one runner is that one.
-        let picked = row.draft.runnerId.flatMap { id in model.runners.first { $0.runnerId == id } }
-        guard let runner = picked ?? (model.runners.count == 1 ? model.runners.first : nil) else { return model.offlineText ?? "On its way" }
-        guard runner.isOnline(at: model.now) else { return "\(runner.name) offline, starts when it's back" }
+        let target = row.target(in: model)
+        if row.onPhone { return "On this phone · Will send to \(target?.name ?? "your runner")" }
+        guard let runner = target else { return "Queued" }
+        if row.isQueued(in: model) { return "Waiting for \(runner.name) · You can close the app" }
         return runner.name
     }
 }

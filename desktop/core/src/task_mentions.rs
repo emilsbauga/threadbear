@@ -103,7 +103,7 @@ fn mentions(
 }
 
 // "PR #67", "pull request #67" and "issue #67" are GitHub's numbers.
-fn named_otherwise(before: &str) -> bool {
+pub(crate) fn named_otherwise(before: &str) -> bool {
     let tail: String = before
         .trim_end()
         .chars()

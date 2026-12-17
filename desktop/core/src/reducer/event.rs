@@ -1655,7 +1655,9 @@ pub struct TurnCompletion {
     /// or None when it said neither.
     pub needs: Option<String>,
     pub asks: Vec<Ask>,
-    /// A coordinator repeated the same decision while doing background work.
+    /// The turn repeated a decision an earlier card already asks, while doing
+    /// background work (`carriedAsks`, from the retired project coordinators;
+    /// older transcripts still hold them).
     pub carried_asks: Option<(i64, Vec<i64>)>,
     /// With needs "nothing": follow-ups the agent suggested.
     pub next: Vec<String>,

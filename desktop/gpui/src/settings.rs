@@ -47,7 +47,7 @@ pub struct Saved {
     /// and Archived start folded, as `storedCollapsedSections` makes them).
     pub collapsed_sections: Option<Vec<String>>,
     /// `sectionOrder`: the Threads sidebar's section keys in Mike's chosen
-    /// order. None is the default (Starred above Coordinators, then Inbox,
+    /// order. None is the default (Starred, then Inbox,
     /// Running, Hibernating and Archived).
     pub section_order: Option<Vec<String>>,
     /// `collapsedScheduleSections`: the Scheduled list's headings folded
@@ -58,6 +58,15 @@ pub struct Saved {
     pub inbox_order: Option<String>,
     pub task_project_sort: Option<crate::task_workspace::ProjectSort>,
     pub task_project_filter: Option<crate::task_workspace::ProjectFilter>,
+    /// The Tasks page's sort. None is newest added first.
+    pub task_sort: Option<threadbear_core::task_view::TaskSort>,
+    /// The Tasks page's grouping. None groups nothing.
+    pub task_group: Option<threadbear_core::task_view::TaskGroup>,
+    /// The Tasks page's filter switches: done and dropped tasks shown,
+    /// subtasks as rows of their own, and tasks agents added hidden.
+    pub task_show_closed: Option<bool>,
+    pub task_subtask_rows: Option<bool>,
+    pub task_hide_agent_added: Option<bool>,
     /// `inboxGroup`: `InboxGroup`'s name. None groups nothing.
     pub inbox_group: Option<String>,
     /// `expandedInboxGroups`: the Inbox's groups opened up, by group

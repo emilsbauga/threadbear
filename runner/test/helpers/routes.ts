@@ -30,7 +30,6 @@ const END_TURN = 'mcp__threadbear__end_turn';
 
 // What a person sees of a thread, on any of the three: its card and its messages.
 export type View = {
-  coordinatorProjectId?: string;
   unread: boolean;
   needs?: string;
   asks: Ask[];
@@ -58,10 +57,7 @@ export type View = {
 };
 
 export type Play = {
-  /** Supply the coordinator summary hint; its service lifecycle has tests of its own. */
-  coordinate(projectId: string): void;
-  compactWhileIdle(): void;
-  /** Reading a coordinator settles unread, while its open questions remain. */
+  /** The user reads the thread: unread settles, open questions remain. */
   read(): void;
   /** The agent writes text. */
   say(text: string): void;
@@ -70,7 +66,7 @@ export type Play = {
    * puts on the card the turn ends with as an Add or Skip ask (rule-cards.ts). */
   proposeRule(line: string): void;
   /** The agent calls end_turn with these args, and the turn ends. */
-  endTurn(input: Record<string, unknown>, answerAll?: true, carriesPreviousAsk?: true): void;
+  endTurn(input: Record<string, unknown>, answerAll?: true): void;
   /** Alex sends a message, with pictures (paths of real files) if any. */
   send(text: string, images?: ImageRef[]): void;
   /** The librarian writes its note on the thread (with the recap box on). */
@@ -97,7 +93,7 @@ export type Play = {
   /** The CLI stops by itself mid-turn with this error (an ACP stall stop),
    * naming the messages sent into the turn it never read. */
   stalled(error: string): void;
-  /** The runner stops this turn while handing a coordinator to a new release. */
+  /** The runner stops this turn while handing the thread to a new release. */
   stopForHandover(): Promise<void>;
   /** The thread's login ran out and the runner moved it to another (runner/pools.ts moveLogin). */
   loginMoved(): void;
@@ -173,7 +169,7 @@ export async function threeWays(play: (p: Play) => void | Promise<void>) {
     const t = h.runner.get(id);
     const events = h.runner.events(id, {}).events as Record<string, any>[];
     const end = events.filter((e) => e.type === 'turn.completed').at(-1);
-    return { coordinatorProjectId: t.coordinatorProjectId, unread: t.lastSeq > t.lastSeenSeq, needs: t.needs, recap: t.recap, asks: (t.asks ?? []) as Ask[], next: lastNext(events), nextPick: end?.nextPick, nextSuggested: end?.nextSuggested, looseEnds: (t.looseEnds?.ends ?? []).map((e) => e.text), review: end?.review, plans: plansOf(events), messages: messagesOf(events), notes: loginNotes(events), failed: lastFailed(events), waitState: t.waitState };
+    return { unread: t.lastSeq > t.lastSeenSeq, needs: t.needs, recap: t.recap, asks: (t.asks ?? []) as Ask[], next: lastNext(events), nextPick: end?.nextPick, nextSuggested: end?.nextSuggested, looseEnds: (t.looseEnds?.ends ?? []).map((e) => e.text), review: end?.review, plans: plansOf(events), messages: messagesOf(events), notes: loginNotes(events), failed: lastFailed(events), waitState: t.waitState };
   };
   let relayEvents: Record<string, any>[] = [];
   const viaRelay = async (): Promise<View> => {
@@ -189,13 +185,13 @@ export async function threeWays(play: (p: Play) => void | Promise<void>) {
     const listed = relay.overlay(remote()).threads.find((t) => t.threadId === id) as { looseEnds?: { seq: number; ends: { text: string }[] } } | undefined;
     const ends = listed?.looseEnds && end && listed.looseEnds.seq === end.seq ? listed.looseEnds.ends.map((e) => e.text) : [];
     // The state as another Mac's sidebar has it: the thread's index row.
-    const indexed = ((await b.ctx.db.query('threadIndex').collect()) as unknown as { threadId: string; waitState?: string; coordinatorProjectId?: string; unread?: boolean }[]).find((r) => r.threadId === id);
-    return { coordinatorProjectId: indexed?.coordinatorProjectId, unread: indexed?.unread ?? false, needs: end?.needs, recap: rows.find(r => r.threadId === id)?.recap, asks: (end?.asks ?? []) as Ask[], next: (end?.next ?? []) as string[], nextPick: end?.nextPick, nextSuggested: end?.nextSuggested, looseEnds: ends, review: end?.review, plans: plansOf(events), messages: messagesOf(events), notes: loginNotes(events), failed: lastFailed(events), waitState: indexed?.waitState };
+    const indexed = ((await b.ctx.db.query('threadIndex').collect()) as unknown as { threadId: string; waitState?: string; unread?: boolean }[]).find((r) => r.threadId === id);
+    return { unread: indexed?.unread ?? false, needs: end?.needs, recap: rows.find(r => r.threadId === id)?.recap, asks: (end?.asks ?? []) as Ask[], next: (end?.next ?? []) as string[], nextPick: end?.nextPick, nextSuggested: end?.nextSuggested, looseEnds: ends, review: end?.review, plans: plansOf(events), messages: messagesOf(events), notes: loginNotes(events), failed: lastFailed(events), waitState: indexed?.waitState };
   };
   const viaPhone = async (): Promise<View> => {
     const r = (await call(b.ctx, mods.phone.thread!, { token: TOKEN, threadId: id })) as { thread: Record<string, any>; messages: { role: 'user' | 'assistant'; text: string; origin?: string }[] };
     const page = await call(b.ctx, mods.phone.messages!, { token: TOKEN, threadId: id, notes: true }) as { messages: { role: string; text: string; plan?: boolean; planDecision?: string }[] };
-    return { coordinatorProjectId: r.thread.coordinatorProjectId, unread: r.thread.unread, needs: r.thread.needs, recap: r.thread.recap, asks: (r.thread.asks ?? []) as Ask[], next: (r.thread.next ?? []) as string[], nextPick: r.thread.nextPick, nextSuggested: r.thread.nextSuggested, looseEnds: ((r.thread.looseEnds ?? []) as { text: string }[]).map((e) => e.text), review: r.thread.review, plans: page.messages.filter((m) => m.plan).map((m) => `${m.text.split('\n')[0]} (${m.planDecision ?? 'waiting'})`), messages: r.messages.map((m) => ({ role: m.role, text: m.text, pictures: 0, ...(m.origin ? { origin: m.origin } : {}) })), notes: page.messages.filter(m => m.role === 'note').map(m => m.text), failed: r.thread.status === 'error', waitState: r.thread.waitState };
+    return { unread: r.thread.unread, needs: r.thread.needs, recap: r.thread.recap, asks: (r.thread.asks ?? []) as Ask[], next: (r.thread.next ?? []) as string[], nextPick: r.thread.nextPick, nextSuggested: r.thread.nextSuggested, looseEnds: ((r.thread.looseEnds ?? []) as { text: string }[]).map((e) => e.text), review: r.thread.review, plans: page.messages.filter((m) => m.plan).map((m) => `${m.text.split('\n')[0]} (${m.planDecision ?? 'waiting'})`), messages: r.messages.map((m) => ({ role: m.role, text: m.text, pictures: 0, ...(m.origin ? { origin: m.origin } : {}) })), notes: page.messages.filter(m => m.role === 'note').map(m => m.text), failed: r.thread.status === 'error', waitState: r.thread.waitState };
   };
   const views = { here: here(), relay: await viaRelay(), phone: await viaPhone() };
   await sync.stop();
@@ -242,17 +238,6 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
           sources: [{ kind: 'email', from: 'alex@example.org', mailThreadId: 'review', label: 'Review' }],
         });
       },
-      coordinate: (projectId) => {
-        const summarize = h.runner.summary.bind(h.runner);
-        h.runner.summary = (st) => {
-          const summary = summarize(st);
-          return summary.id === thread.id ? { ...summary, coordinatorProjectId: projectId } : summary;
-        };
-      },
-      compactWhileIdle: () => {
-        h.runner.send(thread.id, '/compact Keep the project charter.', [], { origin: 'runner', wakeReason: 'Coordinator update', queue: true });
-        h.adapter.last.result('completed');
-      },
       read: () => { h.runner.markSeen(thread.id, h.runner.get(thread.id).lastSeq); },
       proposeRule: (line) => {
         const id = `${String(rules.size + 1).padStart(12, '0')}-global__RULES.md.append`;
@@ -273,21 +258,12 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
         h.runner.approvePlan({ threadId: thread.id, itemId: lastPlan });
         h.adapter.last.init();
       },
-      endTurn: (input, answerAll, carriesPreviousAsk) => {
+      endTurn: (input, answerAll) => {
         const id = `e${++n}`;
         s.out({ kind: 'event', event: { type: 'tool.call', itemId: id, name: END_TURN, kind: 'mcp', title: 'threadbear: end_turn', input } });
         s.out({ kind: 'event', event: { type: 'tool.result', itemId: id, ok: true, text: 'ok', truncated: false, images: [] } });
         const answered = [...(h.runner.mustGet(thread.id).rt.turn?.messages ?? [])];
-        // Coordinator lifecycle is covered in coordinators.test.ts. Let the
-        // route test replay what the real coordinator adds to this event.
-        const emit = h.runner.emit.bind(h.runner);
-        const seq = carriesPreviousAsk ? h.runner.get(thread.id).asksSeq : undefined;
-        if (seq) h.runner.emit = (st, body, turnId) => {
-          if (st.rec.id === thread.id && body.type === 'turn.completed') body.carriedAsks = { seq };
-          return emit(st, body, turnId);
-        };
-        try { s.result('completed', undefined, undefined, answerAll ? { answered } : {}); }
-        finally { if (seq) h.runner.emit = emit; }
+        s.result('completed', undefined, undefined, answerAll ? { answered } : {});
       },
       fail: (error) => s.result('failed', undefined, error),
       earlyStop: () => {

@@ -19,11 +19,42 @@ import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASK
 import { PROJECT_TASK_METADATA_API_VERSION, TASK_WORKSPACE_API_VERSION } from './sync.ts';
 
 export { TASK_KINDS, TASK_PRIORITIES, TASK_TITLE_MAX };
-export const TASK_GUIDANCE = 'Track substantial features, projects and independent follow-ups. Skip routine steps, work you expect to finish this turn and duplicate Needs you asks. Always save what the user explicitly requests. Suggest optional ideas in end_turn.next.';
+// Who adds what (docs/protocol/task-workspace.md): the top level of the list is
+// the user's, agents work underneath it. update_tasks enforces the parts a
+// check can (threadbear-mcp.ts); this is the rest.
+export const TASK_GUIDANCE = 'Add milestones and research as subtasks of an existing task, with why in details. No tasks for steps or finished work. A top-level task only when the user asks for one (quote them in asked): otherwise offer it in end_turn.next as "Track: …". A check-back is a schedule.';
+// A task offer on the done card: a `next` row that starts "Track: "
+// (docs/protocol/task-workspace.md, "Offers on the done card"). Never one
+// of a pick-one set, which are directions, not things to keep.
+const TRACK = /^track:\s*/i;
+export const isTrackOffer = (row: string): boolean => TRACK.test(row) && row.replace(TRACK, '').trim().length > 0;
+// Where a task the user saved from an offer came from: kept on this runner
+// only, like a ready hint, and shown on the task so the card can say Added.
+export type TaskOffer = { threadId: string; text: string };
+// One of the user's tasks an agent has finished: it closes when they archive
+// that thread, unless they untick it on the done card first (`on`). Kept on
+// this runner only, like an offer (docs/protocol/task-workspace.md, "Closing
+// with the thread").
+export type TaskClosing = { threadId: string; on: boolean };
+// update_tasks' asked: the user's own words, found in what they said this
+// turn. Long enough to be a request, compared without case or spacing.
+const ASKED_MIN = 8;
+const squash = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+// tasks.create's offer: the thread and the follow-up row it was saved from.
+function taskOffer(v: unknown): TaskOffer | undefined {
+  if (v === undefined || v === null) return undefined;
+  const o = v as { threadId?: unknown; text?: unknown };
+  if (typeof o !== 'object' || typeof o.threadId !== 'string' || typeof o.text !== 'string' || !o.threadId || !isTrackOffer(o.text) || o.text.length > 500) throw bad('offer is { threadId, text }, text a "Track: " follow-up.');
+  return { threadId: o.threadId, text: o.text };
+}
+export function quotesUser(asked: string | undefined, said: string[]): boolean {
+  const quote = squash(asked ?? '');
+  return quote.length >= ASKED_MIN && said.some((text) => squash(text).includes(quote));
+}
 export const TASK_TYPES = ['task', 'question'] as const;
 export const TASK_STATES = ['todo', 'doing', 'waiting', 'done', 'dropped'] as const;
 type TaskType = (typeof TASK_TYPES)[number];
-export type TaskState = (typeof TASK_STATES)[number];
+type TaskState = (typeof TASK_STATES)[number];
 type TaskPriority = (typeof TASK_PRIORITIES)[number];
 type TaskKind = (typeof TASK_KINDS)[number];
 type TaskLink = { title?: string; url: string };
@@ -77,6 +108,7 @@ export type NewTask = WorkspaceFields & {
   kind?: TaskKind | null;
   links?: TaskLink[] | null;
   threadId?: string;
+  offer?: TaskOffer;
   by: TaskBy;
 };
 
@@ -130,6 +162,8 @@ type PutResult = { id: string; rev?: number; conflict?: ProjectTask; full?: bool
 
 export class ProjectTaskStore {
   private ready = new Map<string, ReadyEntry>();
+  private offers = new Map<string, TaskOffer>();
+  private closing = new Map<string, TaskClosing>();
   private file: string;
   private items = new Map<string, ProjectTask>();
   // Changed here and not yet in Convex: the rev Convex had when the change
@@ -155,9 +189,11 @@ export class ProjectTaskStore {
   constructor(deps: ProjectTaskDeps) {
     this.deps = deps;
     this.file = path.join(deps.home, 'tasks.json');
-    const saved = readJsonSync<{ ready?: [string, ReadyEntry][]; tasks?: ProjectTask[]; activity?: TaskActivity[]; pending?: [string, number | null][]; adopted?: boolean; uploaded?: string[] }>(this.file);
+    const saved = readJsonSync<{ ready?: [string, ReadyEntry][]; offers?: [string, TaskOffer][]; closing?: [string, TaskClosing][]; tasks?: ProjectTask[]; activity?: TaskActivity[]; pending?: [string, number | null][]; adopted?: boolean; uploaded?: string[] }>(this.file);
     for (const t of saved?.tasks ?? []) if (t && typeof t.id === 'string') this.items.set(t.id, { ...t, threadIds: t.threadIds ?? [] });
     for (const [id, entry] of saved?.ready ?? []) if (this.items.has(id)) this.ready.set(id, entry);
+    for (const [id, offer] of saved?.offers ?? []) if (this.items.has(id) && typeof offer?.threadId === 'string' && typeof offer.text === 'string') this.offers.set(id, offer);
+    for (const [id, c] of saved?.closing ?? []) if (this.items.has(id) && typeof c?.threadId === 'string') this.closing.set(id, { threadId: c.threadId, on: c.on !== false });
     for (const [id, base] of saved?.pending ?? []) if (this.items.has(id)) this.pending.set(id, base ?? undefined);
     for (const item of saved?.activity ?? []) this.queueActivity(item);
     this.adopted = saved?.adopted === true;
@@ -225,10 +261,78 @@ export class ProjectTaskStore {
     return !entry || entry.snapshot !== getTaskSnapshot(task) || hasExpired(entry, this.deps.clock.now());
   }
 
-  forDisplay(task: ProjectTask): ProjectTask & { ready?: ReadyHint } {
+  forDisplay(task: ProjectTask): ProjectTask & { ready?: ReadyHint; offer?: TaskOffer; closing?: TaskClosing } {
+    const offer = this.offers.get(task.id);
+    const closing = isClosed(task) ? undefined : this.closing.get(task.id);
+    const shown = offer || closing ? { ...task, ...(offer ? { offer } : {}), ...(closing ? { closing } : {}) } : task;
     const entry = this.ready.get(task.id);
-    if (entry?.state !== 'ready' || !this.readyOn() || !isConditionalTask(task) || this.canSuggest(task)) return task;
-    return { ...task, ready: entry.hint };
+    if (entry?.state !== 'ready' || !this.readyOn() || !isConditionalTask(task) || this.canSuggest(task)) return shown;
+    return { ...shown, ready: entry.hint };
+  }
+
+  // The offers among a done card's follow-ups that the user hasn't saved:
+  // while one is open the thread stays in their inbox (inbox-guess.ts). A
+  // task saved and since dropped still answered its offer.
+  openOffers(threadId: string, next: readonly string[]): string[] {
+    if (!this.workspace()) return [];
+    const saved = new Set([...this.offers.values()].filter((o) => o.threadId === threadId).map((o) => o.text));
+    return next.filter((row) => isTrackOffer(row) && !saved.has(row));
+  }
+
+  // The task an offer was saved as, so a second tick finds it, not a copy.
+  offerTask(offer: TaskOffer): ProjectTask | undefined {
+    for (const [id, o] of this.offers) if (o.threadId === offer.threadId && o.text === offer.text && this.items.has(id)) return this.items.get(id);
+    return undefined;
+  }
+
+  // The top level of the list is the user's, and so is anything they added:
+  // an agent that finishes one doesn't close it. It closes when the user
+  // archives the thread that finished it, where the done card shows it ticked.
+  private closesWithThread(task: ProjectTask): boolean {
+    return this.workspace() && task.type === 'task' && !isClosed(task) && (task.by === 'you' || !task.parentId);
+  }
+
+  // The tasks waiting to close with this thread, ticked ones only.
+  pendingCloses(threadId: string): ProjectTask[] {
+    const out: ProjectTask[] = [];
+    for (const [id, c] of this.closing) {
+      const t = this.items.get(id);
+      if (c.on && c.threadId === threadId && t && !isClosed(t)) out.push(t);
+    }
+    return out.sort((a, b) => a.number - b.number);
+  }
+
+  // The user's tick on the done card's Close row.
+  setClosing(id: string, on: boolean): ProjectTask {
+    const t = this.items.get(id);
+    const c = this.closing.get(id);
+    if (!t || !c || isClosed(t)) throw bad("That task isn't waiting to close with a thread.");
+    if (c.on !== on) {
+      this.closing.set(id, { ...c, on });
+      this.save();
+      this.publish([t.projectId]);
+    }
+    return t;
+  }
+
+  // The user archived a thread: what was waiting on that is done, as theirs
+  // to close. Whoever else archives it leaves the tasks waiting.
+  closeWith(threadId: string): ProjectTask[] {
+    if (!this.workspace()) return [];
+    const closed: ProjectTask[] = [];
+    for (const t of this.pendingCloses(threadId)) closed.push(this.update(t.id, { state: 'done', by: 'you' }));
+    let dropped = false;
+    for (const [id, c] of this.closing) if (c.threadId === threadId) dropped = this.closing.delete(id) || dropped;
+    if (dropped) this.save();
+    return closed;
+  }
+
+  // What keeps a finished thread in the inbox: a decision about a task that
+  // is the user's to make there (inbox-guess.ts).
+  waitingWhy(threadId: string, next: readonly string[]): string | undefined {
+    if (!this.workspace()) return undefined;
+    if (this.pendingCloses(threadId).length) return 'A task of his closes when he archives this.';
+    return this.openOffers(threadId, next).length ? 'A task is offered for him to add.' : undefined;
   }
 
   markReady(shown: ProjectTask, match: TaskMatch): void {
@@ -310,7 +414,7 @@ export class ProjectTaskStore {
 
   threadBrief(threadId: string): string | undefined {
     const open = this.list().filter((t) => !isClosed(t) && t.threadIds.includes(threadId));
-    const refs = open.slice(0, 10).map((t) => t.id + ' (' + t.state + ')');
+    const refs = open.slice(0, 10).map((t) => t.id + ' (' + (this.closing.get(t.id)?.on ? 'closes when the user archives its thread' : t.state) + ')');
     const context = refs.length
       ? 'Linked open tasks: ' + refs.join(', ') + '. A link never asks you to start work. '
       : '';
@@ -378,6 +482,7 @@ export class ProjectTaskStore {
     this.check(task);
     this.checkRoom([task]);
     this.items.set(task.id, task);
+    if (p.offer && this.workspace()) this.offers.set(task.id, p.offer);
     if (this.workspace()) for (const item of createActivity(task, undefined, { by:p.by, addThread:p.threadId })) this.queueActivity(item);
     this.pending.set(task.id, undefined);
     this.changed([task.projectId]);
@@ -388,6 +493,10 @@ export class ProjectTaskStore {
     this.writable();
     const old = this.items.get(id);
     if (!old) throw bad(`No task ${id}.`);
+    // An agent's done on one of the user's tasks waits for the user: the
+    // rest of the edit goes through, and the task closes with the thread.
+    const withThread = e.state === 'done' && e.by === 'agent' && e.addThread && this.closesWithThread(old) ? e.addThread : undefined;
+    if (withThread) e = { ...e, state: undefined };
     if (e.rev !== undefined && e.rev !== old.rev) throw new RpcError(ErrorCode.other, `Task #${old.number} changed meanwhile. Load it again.`);
     const task: ProjectTask = structuredClone(old);
     if (e.title !== undefined) task.title = cleanTitle(e.title);
@@ -428,7 +537,18 @@ export class ProjectTaskStore {
       }
     }
     this.check(task);
-    if (!e.comment && JSON.stringify({ ...task, rev: 0, updatedAt: '' }) === JSON.stringify({ ...old, rev: 0, updatedAt: '' })) return old;
+    // Any other state anyone sets settles it: closed, or back to work.
+    let noted = Boolean(withThread);
+    if (withThread) this.closing.set(id, { threadId: withThread, on: true });
+    else if (e.state) for (const t of changes) noted = this.closing.delete(t.id) || noted;
+    if (!e.comment && JSON.stringify({ ...task, rev: 0, updatedAt: '' }) === JSON.stringify({ ...old, rev: 0, updatedAt: '' })) {
+      // Only the note changed: nothing for Convex, but the card should know.
+      if (noted) {
+        this.save();
+        this.publish([old.projectId]);
+      }
+      return old;
+    }
     task.updatedAt = now;
     task.rev = old.rev + 1;
     // Each as it will go up (a later rev can be a digit longer, a dropped
@@ -731,7 +851,7 @@ export class ProjectTaskStore {
 
   private save(): void {
     try {
-      atomicWriteFileSync(this.file, JSON.stringify({ ...(this.ready.size ? { ready: [...this.ready] } : {}), adopted: this.adopted, ...(this.activityQueue.size ? {activity:[...this.activityQueue.values()].flat()} : {}), pending: [...this.pending].map(([id, base]) => [id, base ?? null]), ...(this.uploaded.size ? { uploaded: [...this.uploaded] } : {}), tasks: [...this.items.values()] }, null, 2));
+      atomicWriteFileSync(this.file, JSON.stringify({ ...(this.ready.size ? { ready: [...this.ready] } : {}), ...(this.offers.size ? { offers: [...this.offers].filter(([id]) => this.items.has(id)) } : {}), ...(this.closing.size ? { closing: [...this.closing].filter(([id]) => this.items.has(id)) } : {}), adopted: this.adopted, ...(this.activityQueue.size ? {activity:[...this.activityQueue.values()].flat()} : {}), pending: [...this.pending].map(([id, base]) => [id, base ?? null]), ...(this.uploaded.size ? { uploaded: [...this.uploaded] } : {}), tasks: [...this.items.values()] }, null, 2));
     } catch (e) {
       this.deps.log.error('tasks.json not saved', { error: String(e) });
     }
@@ -907,15 +1027,24 @@ export function taskMethods(store: ProjectTaskStore): Record<string, (p: Record<
       const title = str(p.title, 'title');
       if (!projectId || title === undefined) throw bad('projectId and title are needed.');
       const e = taskEdit(p);
+      const offer = taskOffer(p.offer);
+      const had = offer && store.workspace() ? store.offerTask(offer) : undefined;
+      if (had) return { task: store.forDisplay(had) };
+      // With its local hints, as tasks.updated sends it: the app keeps
+      // whichever copy came last.
       return {
-        task: store.create({ projectId, title, projectIds:e.projectIds, tags:e.tags, type: e.type, state: e.state, owner: e.owner, parentId: e.parentId, details: e.details, options: e.options, due: e.due, list: e.list ?? (store.workspace() && !e.parentId && !e.state && !p.projectId ? 'Backlog' : undefined), priority: e.priority, kind: e.kind, links: e.links, threadId: str(p.threadId, 'threadId'), by: 'you' }),
+        task: store.forDisplay(store.create({ projectId, title, projectIds:e.projectIds, tags:e.tags, type: e.type, state: e.state, owner: e.owner, parentId: e.parentId, details: e.details, options: e.options, due: e.due, list: e.list ?? (store.workspace() && !e.parentId && !e.state && !p.projectId ? 'Backlog' : undefined), priority: e.priority, kind: e.kind, links: e.links, threadId: str(p.threadId, 'threadId'), offer, by: 'you' })),
       };
     },
     'tasks.update': (p) => {
       const taskId = str(p.taskId, 'taskId');
       if (!taskId) throw bad('taskId is needed.');
       if (p.dismissReady !== undefined) return { task: store.dismissReady(taskId, str(p.dismissReady, 'dismissReady') ?? '') };
-      return { task: store.update(taskId, taskEdit(p)) };
+      if (p.closing !== undefined) {
+        if (typeof p.closing !== 'boolean') throw bad('closing is true or false.');
+        return { task: store.forDisplay(store.setClosing(taskId, p.closing)) };
+      }
+      return { task: store.forDisplay(store.update(taskId, taskEdit(p))) };
     },
   };
 }

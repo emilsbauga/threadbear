@@ -45,16 +45,13 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   require a nonblank label and a description of what picking it does.
   Missing descriptions fail every call, including retries from a session
   with a stale schema. A rejected call missing descriptions cannot become
-  the fallback card if the model stops there. The same check covers choices
-  a coordinator inherits from a saved question. The coordinator adds a
-  description to its own “Not now” answer.
+  the fallback card if the model stops there.
   For ordinary threads the runner checks each direct approval question
   ("Merge PR #407?", "Should I send it?") on every call. It asks the agent
   to supply at least two answers on that question, even if it links to a PR
   or another question already has answers. A refused card with missing
   choices cannot become the fallback. Free-form questions and steps can
   omit options. A comparison can carry the choices in its review window.
-  Coordinators check their own choices, including answers from saved tasks.
   `suggested` is the index of the
   agent's own pick (dropped unless it points at an option). `links` (up
   to three) are where to go to do it or judge it, `{ title, url }`: a web
@@ -870,11 +867,9 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   the summary's `asks` (each with `ticked?: true`) and `asksSeq`. Any
   later turn closes it (a completed one that says `you` opens the next),
   and older cards keep the ticks their last `asks.ticked` gave them.
-  [Coordinator cards](coordinators.md#project-coordinators) stay open across
-  unchanged background repeats. `turn.completed` carries
-  `carriedAsks: { seq, ticked? }` with the original sequence and current
-  ticks alongside the regular `asks`. The Mac keeps the original card and drafts.
-  Answers and postponements still use the latest completion sequence.
+  A transcript from before project coordinators were removed (16 Dec 2026)
+  can have a `turn.completed` with `carriedAsks: { seq, ticked? }` and asks
+  with a `taskId`. The runner writes neither now; a client may ignore them.
   Ticking never sends anything: a reply is Mike's to write, and one reply
   often answers several asks.
 - **Answering.** The app shows the open card's asks under the agent's
@@ -933,7 +928,7 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   each option would do. An ask he settled only part of there stays open, and the thread gets a quiet
   cross-thread note of what is under way, once for each card and thread. The check runs a few seconds after he writes in a thread (messages sent within those seconds
   are read together), and when a turn ends with a card (one its CLI opened by itself too), against threads he wrote in
-  during the last day. A thread's opening prompt counts as his only when nothing else started the thread. Not for ticked asks, rule asks or a coordinator's card.
+  during the last day. A thread's opening prompt counts as his only when nothing else started the thread. Not for ticked asks or rule asks.
   Mike, 9 Dec 2026: he picked a fix in one thread and started a job in another, and a third thread's card, written
   before either, still asked whether to start both. More in docs/guide.md, "Between related threads".
 
@@ -997,8 +992,8 @@ that isn't archived):
 
 | `waitState` | Section | What it means |
 |---|---|---|
-| `working` | Running | A turn is running or starting, or a message from Mike (or another thread) waits in the runner's queue and will start one by itself: not on a card or out of usage, no hold on its turns, not a paused coordinator, no deferred schedule at the front of the queue, and no failed start since its last turn opened (`Runner.queueStarts`). |
-| `job` | Running | No turn, a background job or (for a project coordinator) a helper still going, and nothing asked of Mike that it isn't still working on. |
+| `working` | Running | A turn is running or starting, or a message from Mike (or another thread) waits in the runner's queue and will start one by itself: not on a card or out of usage, no hold on its turns, no deferred schedule at the front of the queue, and no failed start since its last turn opened (`Runner.queueStarts`). |
+| `job` | Running | No turn, a background job still going, and nothing asked of Mike that it isn't still working on. |
 | `onThreads` | Running | Its agent put it away to hear back from other threads (`waitingOn`). |
 | `landing` | Running | Its agent put it away until something it watches for, with commits not on main, or until GitHub workflow runs finish (`awaitingRuns`). |
 | `appRestart` | Running | Its agent put it away until the app restarts onto what it landed (`awaitingAppRestart`). |
@@ -1009,7 +1004,7 @@ that isn't archived):
 | `limit` | Inbox | Out of usage (`waitingForRoom`); carries on at the reset, but counts as wanting him. |
 | `done` | Inbox | Finished with nothing for him. |
 | `scheduled` | Hibernating | Idle, nothing for him, and a schedule will message it. |
-| `hibernating` | Hibernating | Snoozed and not waiting on its own work, or a quiet project coordinator idle with nothing for him. |
+| `hibernating` | Hibernating | Snoozed and not waiting on its own work. |
 | `archived` | Archived | Archived. |
 
 The moves between them are listed once, in `WAIT_MOVES`; a move it doesn't

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { z } from 'zod';
 import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
 import { checkSummary } from '../helpers/protocol-check.ts';
 import { Projects, drainProjectMethods, projectMethods, applyNoteEdits, BRIEF_MAX, NOTES_LONG, type ProjectHost } from '../../src/projects.ts';
@@ -780,6 +781,54 @@ test('the librarian waits without a pool, skips private folders, can be paused, 
 });
 
 // ---------------------------------------------------------- agent tools
+
+// Project coordinators were removed on 16 Dec 2026. A session resumed from
+// before keeps the tool definitions it loaded and still sends `coordinator`.
+test('agent tools: a coordinator argument from an older session is taken, ignored and said so', async () => {
+  const { h, repo, projects, create } = setup();
+  const { thread } = create();
+  const text = (said: unknown) => {
+    const r = said as { content: { text: string }[]; isError?: boolean };
+    return { text: r.content.map((c) => c.text).join(''), error: Boolean(r.isError) };
+  };
+  const gone = /Project coordinators were removed from Threadbear, so the coordinator argument was ignored and nothing was started\./;
+  const claude = buildThreadbearTools(h.runner, thread.id, Date.now, undefined, projects);
+  const call = async (name: string, args: Record<string, unknown>) => text(await claude.find((x) => x.name === name)!.handler(args as never, {} as never));
+  for (const name of ['create_project', 'update_project']) {
+    const t = claude.find((x) => x.name === name)!;
+    assert.doesNotMatch(`${t.description} ${JSON.stringify(z.toJSONSchema(t.inputSchema as never))}`, /coordinator/i, `${name} no longer offers it`);
+  }
+  const made = await call('create_project', { title: 'App', folders: [repo('dev/app')], coordinator: { charter: 'Keep it moving' } });
+  assert.equal(made.error, false, made.text);
+  assert.match(made.text, /^Made the project "App"/);
+  assert.match(made.text, gone);
+  const p = projects.list()[0];
+  const both = await call('update_project', { project: p.id, state: 'Half done', coordinator: { start: true } });
+  assert.match(both.text, /^Updated "App"/);
+  assert.match(both.text, gone);
+  assert.equal(projects.get(p.id).project.state, 'Half done');
+  const only = await call('update_project', { project: p.id, coordinator: { pause: true } });
+  assert.equal(only.error, false);
+  assert.match(only.text, gone);
+  assert.match(only.text, /Nothing changed\.$/);
+  // Without it, nothing is said, and a bad argument is still refused.
+  assert.doesNotMatch((await call('update_project', { project: p.id, state: 'Done' })).text, /coordinator/i);
+  assert.equal((await call('update_project', { project: p.id, state: 7, coordinator: {} })).error, true);
+
+  // Codex and ACP check the call against the schema themselves, which drops
+  // the argument, so the handler is picked from the call as it came.
+  const codex = buildThreadbearTools(h.runner, thread.id, Date.now, undefined, projects, undefined, { provider: 'codex' }) as unknown as { name: string; inputSchema: z.ZodRawShape; handler: (a: unknown, e: unknown) => Promise<{ content: { text: string }[]; isError?: boolean }>; formFor?: (a: unknown) => { inputSchema: z.ZodRawShape; handler: (a: unknown, e: unknown) => Promise<{ content: { text: string }[]; isError?: boolean }> } }[];
+  const update = codex.find((x) => x.name === 'update_project')!;
+  const raw = { project: p.id, state: 'Shipped', coordinator: { start: true } };
+  const form = update.formFor!(raw);
+  const parsed = z.object(form.inputSchema).parse(raw);
+  assert.equal('coordinator' in parsed, false);
+  const told = text(await form.handler(parsed, {}));
+  assert.match(told.text, /^Updated "App"/);
+  assert.match(told.text, gone);
+  assert.equal(projects.get(p.id).project.state, 'Shipped');
+  assert.equal(update.formFor!({ project: p.id, state: 'x' }), update, 'an ordinary call is the tool as it is');
+});
 
 test('agent tools: make, read, update, join and leave projects', async () => {
   const { h, repo, projects, create } = setup();
@@ -2696,6 +2745,30 @@ test('retired Notion boards: a saved notion is dropped on load, and projects.upd
   assert.equal('notion' in projects.record('p_board')!, false);
 });
 
+// With the Tasks page on, tasks aren't questions and the top level of the
+// list is the user's (docs/protocol/task-workspace.md, "Who adds what").
+test('with Tasks on, the librarian adds no questions but still ticks off an open one', async () => {
+  let answer: unknown = {};
+  let store!: ProjectTaskStore;
+  const s = setup({
+    models: () => reply(answer),
+    tasks: (projects, home) => (store = new ProjectTaskStore({ home, clock: new FakeClock(), log: nullLogger, on: () => true, workspace: () => true, publish: () => {}, source: () => undefined, projectExists: (id) => Boolean(projects.find(id)) })),
+  });
+  const { h, repo, create, finish, projects } = s;
+  const app = repo('dev/app');
+  const p = projects.create({ title: 'App', folders: [app], by: 'mike' });
+  const { thread } = create('Where should the app go next?');
+  answer = { projects: [p.id], reasons: { [p.id]: 'Plans the app' } };
+  h.clock.advance(FIRST_MESSAGE_MS);
+  await tick(8);
+  const open = store.create({ projectId: p.id, title: 'Ship on Android?', type: 'question', by: 'librarian' });
+  answer = { projects: [p.id], reasons: { [p.id]: 'Plans the app' }, questions: { [p.id]: [{ title: 'Charge for the app?' }] }, solved: { [open.id]: 'Yes, after iPhone' } };
+  await finish(thread.id, [path.join(app, 'plan.md')]);
+  h.clock.advance(SETTLE_MS);
+  await tick(8);
+  assert.deepEqual(store.list({ projectId: p.id, all: true }).map((q) => [q.title, q.state]), [['Ship on Android?', 'done']]);
+});
+
 test('with project tasks on, the librarian adds open questions and ticks them off with the user\'s answer', async () => {
   let answer: unknown = {};
   let store!: ProjectTaskStore;
@@ -3111,12 +3184,15 @@ test('Tasks keeps ideas saved for later out of stale cleanup and attributes othe
   const saved = store.create({ projectId: p.id, list: 'Backlog', title: 'Try kayaking', by: 'you' });
   const next = store.create({ projectId: p.id, list: 'Up next', title: 'Pack shoes', by: 'you' });
   const old = store.create({ projectId: p.id, state: 'doing', title: 'Book a room', by: 'agent' });
-  close = Object.fromEntries([saved, next, old].map((t) => [t.id, { state: 'done', why: 'Room is booked' }]));
+  // His own task is his to close, however long it sits and whatever list.
+  const own = store.create({ projectId: p.id, state: 'doing', title: 'Renew passport', by: 'you' });
+  close = Object.fromEntries([saved, next, old, own].map((t) => [t.id, { state: 'done', why: 'Room is booked' }]));
   s.h.clock.advance(STALE_MS + TASKS_FIRST_MS);
   await tick(8);
   await s.librarian.keepTasks();
   assert.match(prompts.join(' '), /Book a room/);
-  assert.doesNotMatch(prompts.join(' '), /Try kayaking|Pack shoes/);
+  assert.doesNotMatch(prompts.join(' '), /Try kayaking|Pack shoes|Renew passport/);
+  assert.equal(store.get(own.id)?.state, 'doing');
   assert.equal(store.get(saved.id)?.state, 'todo');
   assert.equal(store.get(next.id)?.state, 'todo');
   assert.equal(store.get(old.id)?.state, 'done');

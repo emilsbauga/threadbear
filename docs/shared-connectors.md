@@ -1,6 +1,6 @@
 # Shared connections
 
-Open **Settings > Connectors > Add service**. Pick a service, click **Connect**
+Open **Settings > Connectors**. Click **Add** beside a service, then **Connect**
 if it asks you to sign in, then **Refresh**. DeepWiki works without a login.
 A new thread can now use that service on this runner. If you change providers
 in a thread, Threadbear automatically shares the services the host allows
@@ -8,6 +8,10 @@ for the new provider, if it accepts HTTP MCP servers. A running session may
 keep its old tool list until it restarts.
 **Remove** stops serving that connection. To sign out as well, use **Manage**
 before removing it.
+
+Your accounts appear first. Choose **Show** to see services you can add
+on this device. An account available through a host already works here.
+Adding the same service locally sets up a separate connection.
 
 The setup list and the Updates panel offer this once. **Skip** dismisses both.
 An existing PlugBear gateway keeps its connections and policy. Threadbear
@@ -102,7 +106,49 @@ version supports an existing private Tailscale network. Keep the host online.
 
 Open a new thread on the client and ask which connectors are available.
 The host checks each session grant for up to 12 hours. Start a new session
-to renew it. Remote approvals open on the host's private approval page.
+to renew it. Settings lists the services this runner can use. **Connect**
+opens a sign-in page on the host. With older hosts you may see only the address.
+
+By default, remote approvals open on the host's private approval page.
+After upgrading both runners, add `"approvals":true` to an entry in the host's
+`runners.json` to let that runner show and answer its own requests in the
+originating thread. Only do this for a machine you trust to make these
+decisions. A pending request can include the entire message and recipient.
+When the card cannot show the full request on a remote device, use the
+private approval link in the thread to review it on the host.
+
+
 Local duplicate detection currently covers Gmail's List labels on Codex.
 Different accounts, uncertain matches, other providers and remotely
 shared tools stay as they are.
+
+## Upgrade an existing PlugBear host
+
+This optional setup keeps the same private address, service folder, clients
+and call history. The host must have its own settings, upstreams, agents and
+policy JSON files in `config/`, use HTTP or built-in Google services, and
+have the same action rules for all clients. A rule scoped to particular
+agent IDs needs a separate review before switching. Threadbear sessions
+have their own IDs. Keep the old service available for rollback.
+
+1. Set Threadbear's provider limits as above. Check those limits against
+   each existing client's access. Keep the old host's settings and port.
+2. Stop the standalone service and its automatic startup. In Threadbear's
+   private `choices.json`, set `existingHost` to the absolute path of the
+   existing data folder and `services` to every enabled service ID. For example,
+   `{"existingHost":"/path/to/host","services":["mail","calendar"]}`.
+   The runner uses the folder in place. It never searches for a profile.
+   Manage that list in the host configuration to keep independent clients
+   working. Update both lists together.
+3. From an owner terminal, run `tb rpc connectors.configure '{"action":"reload"}'`
+   to apply the files without restarting the runner. Check the service list
+   and a read-only call from each client. If needed, restore the previous
+   Threadbear files, reload, then start the old service again. Never run two
+   services on the same profile.
+4. For other runners, follow the enrollment steps above. On machines with
+   the old `connectors` registration for this host, set `"replaceGateway":true`
+   in Threadbear's private `choices.json` and reload. Start a fresh thread.
+   This hides the old tools in Claude and disables the matching Codex server
+   just for the session. Grok keeps its configured server and the host's
+   approval page while that registration exists. Standalone clients keep
+   their settings. Check background jobs before retiring any registration.

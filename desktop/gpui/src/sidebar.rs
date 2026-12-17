@@ -470,7 +470,6 @@ impl MenuRow {
 #[derive(Clone, Debug)]
 pub(crate) enum MenuAction {
     Star(bool),
-    ToggleCoordinatorPause,
     Archive,
     Unarchive,
     Backlog(bool),
@@ -1224,9 +1223,6 @@ impl Threadbear {
     }
 
     pub(crate) fn archive_row(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.guard_active_coordinator_archive(&id, cx) {
-            return;
-        }
         let next = self.neighbour_of(&id, cx, now_ms());
         let from_inbox = self.in_inbox(&id, cx);
         // The open thread's page drops into the Archived heading, before the
@@ -1424,9 +1420,6 @@ impl Threadbear {
     /// A row button's tip, as drawn and as `dump` lists it. A greyed-out
     /// Delete on another runner's thread names the Mac to delete it on.
     pub(crate) fn row_action_tip(&self, action: RowAction, t: &ThreadSummary) -> String {
-        if self.is_active_coordinator_thread(&t.id) && action == RowAction::Archive {
-            return "Pause this project's coordinator to archive".to_owned();
-        }
         let on_box = self.on_box(t);
         match t.runner_id.as_deref() {
             Some(runner) if !action.enabled_on(t, on_box) => {
@@ -1620,11 +1613,6 @@ impl Threadbear {
     ) {
         match action {
             MenuAction::Star(on) => self.star_row(&id, on, cx),
-            MenuAction::ToggleCoordinatorPause => {
-                if let Some(coordinator) = self.coordinator_for_thread(&id).cloned() {
-                    self.pause_coordinator(&coordinator, cx);
-                }
-            }
             MenuAction::Archive => self.archive_row_sliding(id, window, cx),
             MenuAction::Unarchive => self.unarchive_row(&id, cx),
             MenuAction::Backlog(later) => {
@@ -1701,9 +1689,6 @@ impl Threadbear {
 
     /// `ThreadMenu`: the row's right-click menu.
     pub(crate) fn thread_menu_rows(&self, t: &ThreadSummary, cx: &App) -> Vec<MenuRow> {
-        let coordinator = self.coordinator_for_thread(&t.id);
-        let active_coordinator =
-            coordinator.is_some_and(|c| c.state == threadbear_core::coordinators::State::Active);
         // So several threads can be open at once (thread_panels.rs): beside
         // the main panel, or as a tab in its group.
         let mut rows = if self.has_thread_panel(&t.id, cx) {
@@ -1735,35 +1720,6 @@ impl Threadbear {
                 MenuRow::item("Star", "star", MenuAction::Star(true))
             },
         ]);
-        if let Some(c) = coordinator {
-            let pause_busy = self
-                .coordinators
-                .busy
-                .contains(&format!("pause:{}", c.project_id));
-            if c.state == threadbear_core::coordinators::State::Paused {
-                let item = MenuRow::item(
-                    if pause_busy {
-                        "Resuming Coordinator…"
-                    } else {
-                        "Resume Coordinator"
-                    },
-                    "play",
-                    MenuAction::ToggleCoordinatorPause,
-                );
-                rows.push(if pause_busy { item.disabled() } else { item });
-            } else {
-                let item = MenuRow::item(
-                    if pause_busy {
-                        "Pausing Coordinator…"
-                    } else {
-                        "Pause Coordinator"
-                    },
-                    "pause.circle",
-                    MenuAction::ToggleCoordinatorPause,
-                );
-                rows.push(if pause_busy { item.disabled() } else { item });
-            }
-        }
         rows.push(MenuRow::submenu(
             "Hibernate",
             "moon.zzz",
@@ -1801,11 +1757,6 @@ impl Threadbear {
                 ),
                 None => rows.push(MenuRow::item("Delete…", "trash", MenuAction::Delete)),
             }
-        } else if active_coordinator {
-            rows.push(
-                MenuRow::item("Archive (pause first)", "archivebox", MenuAction::Archive)
-                    .disabled(),
-            );
         } else {
             rows.push(
                 MenuRow::item("Archive", "archivebox", MenuAction::Archive).with_shortcut(
@@ -3792,21 +3743,14 @@ impl Threadbear {
             .as_deref()
             .filter(|_| t.projects.as_ref().is_none_or(|ps| ps.is_empty()))
             .map(|id| (self.runner_icon_symbol(Some(id)), self.runner_place_of(id)));
-        // A project's coordinator wears the Projects list's ring, so it
-        // reads apart from the project's other threads when it reaches Inbox.
-        let coordinator = self
-            .coordinator_for_thread(&t.id)
-            .map(|c| c.state == threadbear_core::coordinators::State::Paused);
         let tile = render_tile(
             t,
             &look,
             behind,
             project_icon,
             runner_tile,
-            coordinator,
             if nested_row { NEST_TILE } else { TILE },
             p,
-            cx,
         );
         let offline = t
             .runner_id
@@ -4287,51 +4231,34 @@ impl Threadbear {
                         .into_any_element()
                 }
                 RowAction::Archive => {
-                    if self.is_active_coordinator_thread(&t.id) {
-                        tipped!(
-                            div()
-                                .flex_none()
-                                .size(px(22.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .opacity(0.35),
-                            key,
-                            self.row_action_tip(*action, t)
-                        )
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(icon(symbol, 13., p.secondary))
-                        .into_any_element()
-                    } else {
-                        let id = id.clone();
-                        let archive_key = self
-                            .shortcut_display(threadbear_core::shortcuts::ShortcutCommand::Archive);
-                        let archive_tip = match &archive_key {
-                            Some(k) => format!("{tip} ({k})"),
-                            None => tip.to_owned(),
-                        };
-                        let listener = cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            let confirmed_id = id.clone();
-                            this.confirm_if_busy(&id, true, window, cx, move |this, window, cx| {
-                                this.archive_row_sliding(confirmed_id.clone(), window, cx)
-                            });
+                    let id = id.clone();
+                    let archive_key =
+                        self.shortcut_display(threadbear_core::shortcuts::ShortcutCommand::Archive);
+                    let archive_tip = match &archive_key {
+                        Some(k) => format!("{tip} ({k})"),
+                        None => tip.to_owned(),
+                    };
+                    let listener = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        let confirmed_id = id.clone();
+                        this.confirm_if_busy(&id, true, window, cx, move |this, window, cx| {
+                            this.archive_row_sliding(confirmed_id.clone(), window, cx)
                         });
-                        div()
-                            .relative()
-                            .flex_none()
-                            .child(icon_button(
-                                key,
-                                icon(symbol, 13., p.secondary),
-                                archive_tip,
-                                &p,
-                                listener,
-                            ))
-                            .children(crate::key_hints::hint(
-                                archive_key,
-                                crate::key_hints::Placement::Above,
-                            ))
-                            .into_any_element()
-                    }
+                    });
+                    div()
+                        .relative()
+                        .flex_none()
+                        .child(icon_button(
+                            key,
+                            icon(symbol, 13., p.secondary),
+                            archive_tip,
+                            &p,
+                            listener,
+                        ))
+                        .children(crate::key_hints::hint(
+                            archive_key,
+                            crate::key_hints::Placement::Above,
+                        ))
+                        .into_any_element()
                 }
                 RowAction::Unsnooze => {
                     let id = id.clone();
@@ -4586,8 +4513,6 @@ impl Threadbear {
                 "mark": mark,
                 "trailing": tail.text,
                 "tile": tile,
-                // The ring round a coordinator's own tile, and whether it's grey.
-                "ring": self.coordinator_for_thread(&t.id).map(|c| if c.state == threadbear_core::coordinators::State::Paused { "paused" } else { "active" }),
                 "hoverButtons": hovered.then(|| mode.actions().iter().map(|a| self.row_action_tip(*a, t)).collect::<Vec<_>>()),
                 "runner": t.runner_id.as_deref().map(|id| self.runner_place_of(id)),
                 // Laid out within the part of the list that's showing (null
@@ -4809,22 +4734,14 @@ impl Threadbear {
 /// reads as Swift's cut-out does. `runner_tile`: another runner's thread with
 /// no project draws its machine's icon (a little larger, as a Mac mini is a
 /// flat box) in place of the folder, and names it in the tooltip.
-/// `coordinator`: a project coordinator's own thread, `Some(paused)`, gets
-/// the ring round its tile that the Projects list gives its project.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one call site, each argument a separate part of the row's look"
-)]
 fn render_tile(
     t: &ThreadSummary,
     look: &RowLook,
     behind: Hsla,
     project_icon: Option<&ProjectIcon>,
     runner_tile: Option<(&'static str, String)>,
-    coordinator: Option<bool>,
     tile_size: f32,
     p: &Palette,
-    cx: &App,
 ) -> impl IntoElement {
     // A nested thread's tile is smaller than its starter's (mockup sub-A).
     let scaled = move |n: f32| n * tile_size / TILE;
@@ -4832,11 +4749,6 @@ fn render_tile(
     let help = match &runner_tile {
         Some((_, place)) => format!("{place}, in {}", abbreviate_home(&t.cwd)),
         None => rows::tile_help(t),
-    };
-    let help = match coordinator {
-        Some(true) => format!("{help}'s coordinator, paused"),
-        Some(false) => format!("{help}'s coordinator"),
-        None => help,
     };
     let size = px(tile_size);
     let tinted = |content: AnyElement| {
@@ -4991,18 +4903,7 @@ fn render_tile(
                     .bg(behind),
             )
         })
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .bottom_0()
-                .child(match coordinator {
-                    Some(paused) => {
-                        crate::projects::coordinator_ringed(face, tile_size, 2., paused, cx)
-                    }
-                    None => face,
-                }),
-        )
+        .child(div().absolute().left_0().bottom_0().child(face))
         .when_some(mark, |s, m| s.child(m))
 }
 

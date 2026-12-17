@@ -439,7 +439,8 @@ export function readRunnerJson(home: string): RunnerJson {
   const file = path.join(home, 'runner.json');
   let text: string;
   try {
-    text = fs.readFileSync(file, 'utf8');
+    // TextDecoder skips the UTF-8 BOM some Windows editors write.
+    text = new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(file));
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') {
@@ -455,6 +456,7 @@ export function readRunnerJson(home: string): RunnerJson {
       if (link) throw new RunnerJsonError(file, "it's a link to a file that isn't there");
       return {};
     }
+    if (code === 'ERR_ENCODING_INVALID_ENCODED_DATA') throw new RunnerJsonError(file, 'the file contains invalid UTF-8');
     throw new RunnerJsonError(file, `it can't be read (${code ?? 'error'})`);
   }
   let json: unknown;

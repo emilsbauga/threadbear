@@ -162,9 +162,12 @@ Daybreak 233). Only writes that go through count. The rates are counted in
 the component's `writeLimits` table, pruned hourly. Convex's cloud edge sets
 `X-Forwarded-For` to the caller's address itself, so a visitor can't make up
 sources; an IPv6 caller counts by its /56, and a source also has a limit
-across all pages. A self-hosted backend needs a proxy in front that does the
-same: without one a client's header passes through, and with no forwarded
-address at all every visitor counts as one source.
+across all pages. Self-hosted deployments count all visitors as one source
+by default. Set `ARTIFACT_TRUST_PROXY=1` only if every request passes
+through a proxy that replaces `X-Forwarded-For` with the caller's address.
+A missing address always counts against the shared limit. This also
+applies to signed-in page loads and access requests. Visitors sharing
+an address share one pending request per private page.
 
 ## Sharing
 

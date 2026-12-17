@@ -653,4 +653,15 @@
 //    for the desktop viewer. Earlier backends still offer Open on web.
 // 141: Tasks workspace. A heartbeat opts in to capture from the phone and
 // browser. Tasks can have several projects, tags and an activity history.
-export const API_VERSION = 141;
+// API 142: phone:create accepts a retry key for queued text threads.
+// API 143: the other-runner lists can say when a personal cloud runner can be woken.
+// 144: which runners get the main Mac's memory is the owner's word, one
+//    runner at a time (runners.memoryAccess; sync:setRunnerMemoryAccess and
+//    sync:listRunnerMemoryAccess, owner only). sync:memorySince answers a
+//    runner key not switched on with no rows, `seq` 0 and `access` ("off" or
+//    "unset"; "on" with its rows otherwise), and sync:offerMemory refuses it.
+//    Never chosen counts as not on, so every runner with a key of its own
+//    stops getting memory until the main Mac switches it on. A runner from
+//    before reads the answer as nothing new and keeps what it has; a backend
+//    from before gives no `access`, which a runner takes as on.
+export const API_VERSION = 144;

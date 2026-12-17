@@ -88,6 +88,7 @@ Feature: The open card in the composer
   @card.done
   Scenario: Scrolling past the open done card shows a sticky bar with Jump, Archive and picked follow-ups
     When I open the thread "Morning brief"
+    And I click "Highlights" in the right rail
     And the agent there finishes a long reply that is done with follow-ups
     Then the open decision card is on screen with no sticky bar
     When I tick follow-up 1 on the card
@@ -218,6 +219,18 @@ Feature: The open card in the composer
     Then ask 2 on the card is answered with 1 picture
     When I send my picks
     Then the transcript shows my message "2. Check who gets the beta" with the chip "picture: Picture 1"
+
+  # A page out of sight isn't drawn, so the cursor left in its box took
+  # keys and Voice Type's paste nowhere (16 Dec 2026).
+  @card.somethingelse
+  Scenario: Paging on from a Something else box takes the cursor to the next ask's box
+    When I open the thread "Ship the beta to TestFlight"
+    And I write "Done" as my own answer to ask 1
+    And I pick answer 0 of ask 2 on the card
+    And I press "page:1" on the card
+    And I type "Later" where the cursor is
+    Then ask 2 on the card is answered "something else: \"Later\""
+    And ask 1 on the card is answered "something else: \"Done\""
 
   # Through the answer's own row, which moves a paged card on to the
   # next ask, so Return finds the one still open already in front.

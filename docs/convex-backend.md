@@ -195,15 +195,10 @@ all meet. So:
   says "Update it on the Mac" when the backend is below
   `BackendCompatibility.minimumAPIVersion` (ThreadbearKit).
 
-Project coordinators (API 102) add optional `coordinatorProjectId` to the
-phone thread and sidebar index rows so desktop knows which project home to open.
-Quiet coordinators sort through the ordinary sections (Hibernating when idle,
-Inbox when they need you, Running while working, Starred when starred). Older
-backends receive ordinary thread rows without the field; older apps still move
-idle coordinators to Hibernating via `waitState: "hibernating"` and
-`view: "hibernating"`. The phones and website can read and message a coordinator
-and answer its questions. The experiment's project home, editable project state
-and setup controls are initially in the Mac app.
+From API 102 the backend takes an optional `coordinatorProjectId` on thread
+and sidebar index rows. It was for project coordinators, removed on 16 Dec
+2026: runners no longer send it, and a row that still has one is an ordinary
+thread.
 
 ## 6. The phone's API
 

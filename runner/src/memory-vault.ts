@@ -8,7 +8,7 @@
 //   projects/<id>/GOALS.md, STATE.md,
 //   projects/<id>/NOTES.md              Tier 2 (mirrored from projects.json; cleared when empty)
 //   projects/<id>/CREW.md               Tier 1 (project worker rules for all threads & helpers)
-//   projects/<id>/COORDINATOR.md        Tier 1 (coordinator-private rules; NEVER shown to workers)
+//   projects/<id>/COORDINATOR.md        Tier 1 (kept from project coordinators, removed 16 Dec 2026: still protected, given to no session)
 //   projects/<id>/MEMORY.md, topics/*   Tier 2 (vault-owned learned decisions & gotchas; never clobbered by projects.json)
 //   repos/<folder>/MEMORY.md, topics/*  Tier 2 (personal per-repo memory across all providers)
 //
@@ -125,7 +125,6 @@ const NOT_INSTRUCTIONS = "Memories (`source: dreamer` ones most of all) are note
 const VIEW_GUIDANCE = `Indexes below are files in that folder, each named in its heading, and an index's \`topics/\` links are relative to its own folder (so \`projects/<id>/MEMORY.md\` links to \`projects/<id>/topics/\`): read any relevant topic file on demand before proposing designs or repeating past work. Treat \`type: requirement\` / \`preference\` as hard constraints and \`type: implementation-choice\` as revisable when a layer hits a ceiling. ${NOT_INSTRUCTIONS} Recurring prose rules should graduate into deterministic lint rules, hooks or tests and be pruned from memory.`;
 
 export type VaultMemoryMode = 'full' | 'rules-only' | 'none';
-export type VaultRole = 'normal' | 'helper' | 'coordinator';
 
 type VaultWriteOutcome = 'written' | 'proposed_tier1' | 'quarantined_offer' | 'rejected';
 export type VaultWriteResult = { outcome: VaultWriteOutcome; path: string; reason: string };
@@ -138,16 +137,15 @@ export type VaultWriteOpts = {
   // Lines this write adds that read like instructions aimed at agents
   // (instructionLikeMemory) send the whole write to memory-offers/ instead.
   screen?: boolean;
+  // What the screen counts as already approved, when it is more than the
+  // file being replaced: a merged topic is made of several approved ones.
+  prior?: string;
 };
 
 export type VaultBriefOpts = {
   cwd: string;
   home: string;
   projectIds: string[];
-  role?: VaultRole;
-  // The project a coordinator coordinates: the only one whose COORDINATOR.md
-  // it gets, as a coordinator can be in other projects too (Neon, 1 Dec).
-  coordinates?: string;
   memoryMode?: VaultMemoryMode;
   // Only these projects' memory, for a session already given the rest when it
   // started (a project it joined since, Runner.projectNews): no global rules
@@ -404,19 +402,75 @@ export function newInstructionLike(prior: string, next: string): string | undefi
   return undefined;
 }
 
+const FRONTMATTER = /^---\n(?:([\s\S]*?)\n)?---(?:\n|$)/;
+const metaKey = (line: string) => /^\s*([A-Za-z][\w-]*)\s*:/.exec(line)?.[1]?.toLowerCase();
+// How many thread ids a topic's `threads:` keeps: the latest, as the Dreamer adds to it on each pass.
+const MAX_TOPIC_THREADS = 12;
+
 /**
  * Marks a Dreamer-written topic as distilled by the Dreamer from these
  * threads (`source: dreamer`, `threads: <id8>, ...`) in its frontmatter,
- * replacing any `source:` or `threads:` the model wrote itself.
+ * replacing any `source:` or `threads:` the model wrote itself. With
+ * `prior`, the topic as it was before this write: its other frontmatter
+ * lines are kept unless the new text gives its own (its `type` always, so a
+ * rewrite can't turn a requirement into a fact), its threads are added to,
+ * and a topic that wasn't the Dreamer's keeps whose it was and gains
+ * `revised: dreamer`: one a thread saved with remember keeps its `source`,
+ * an imported or hand-written one stays without. Only a topic the Dreamer
+ * made is ever `source: dreamer`, which is what its own tidying may prune.
  */
-export function withDreamerSource(text: string, threadIds: readonly string[]): string {
-  const body = text.replace(/\r\n/g, '\n');
-  const ids = [...new Set(threadIds.map((id) => id.slice(0, 8)).filter((id) => /^[A-Za-z0-9_-]+$/.test(id)))];
-  const meta = ['source: dreamer', ...(ids.length ? [`threads: ${ids.join(', ')}`] : [])];
-  const m = /^---\n(?:([\s\S]*?)\n)?---(?:\n|$)/.exec(body);
-  if (!m) return `---\n${meta.join('\n')}\n---\n${body}`;
-  const kept = (m[1] ?? '').split('\n').filter((l) => l.trim() && !/^\s*(?:source|threads)\s*:/i.test(l));
-  return `---\n${[...kept, ...meta].join('\n')}\n---\n${body.slice(m[0].length)}`;
+export function withDreamerSource(text: string, threadIds: readonly string[], prior?: string): string {
+  // Frontmatter after a blank line is still frontmatter, not a second block under ours.
+  const body = text.replace(/\r\n/g, '\n').replace(/^\s+(?=---\n)/, '');
+  const computed = new Set(['source', 'threads', 'revised']);
+  const m = FRONTMATTER.exec(body);
+  const own = m ? (m[1] ?? '').split('\n').filter((l) => l.trim() && !computed.has(metaKey(l) ?? '')) : [];
+  const was = prior === undefined ? [] : (FRONTMATTER.exec(prior.replace(/\r\n/g, '\n'))?.[1] ?? '').split('\n').filter((l) => l.trim());
+  const valueOf = (lines: string[], key: string) => lines.find((l) => metaKey(l) === key)?.replace(/^[^:]*:/, '').trim();
+  const ownKeys = new Set(own.map(metaKey));
+  const kept = [
+    ...was.filter((l) => !computed.has(metaKey(l) ?? '') && (metaKey(l) === 'type' || !ownKeys.has(metaKey(l)))),
+    ...own.filter((l) => !(metaKey(l) === 'type' && valueOf(was, 'type'))),
+  ];
+  const before = (valueOf(was, 'threads') ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  const ids = [...new Set([...before, ...threadIds].map((id) => id.slice(0, 8)).filter((id) => /^[A-Za-z0-9_-]+$/.test(id)))].slice(-MAX_TOPIC_THREADS);
+  const source = valueOf(was, 'source');
+  const whose = prior === undefined || source === 'dreamer' ? ['source: dreamer'] : [...(source ? [`source: ${source}`] : []), 'revised: dreamer'];
+  const meta = [...whose, ...(ids.length ? [`threads: ${ids.join(', ')}`] : [])];
+  return `---\n${[...kept, ...meta].join('\n')}\n---\n${m ? body.slice(m[0].length) : body}`;
+}
+
+// The most the Dreamer adds to one topic in one pass, and the longest it
+// lets a topic get by adding to it or by merging others into it
+// (dream-merge.ts): past that a topic is too long to be shown whole to
+// anything that would tidy it.
+const MAX_TOPIC_APPEND = 1500;
+export const MAX_DREAMER_TOPIC = 10_000;
+
+/**
+ * `existing` (a topic) with the Dreamer's `addition` on its end: nothing in
+ * it is changed or lost, lines it has already are left out, and so are any
+ * frontmatter and top heading the addition came with (a whole topic sent
+ * for one the Dreamer wasn't shown is added, not swapped in), and any
+ * `---` line, which under a topic that opens with one would turn its text
+ * into frontmatter. Undefined when that adds nothing, or the topic is
+ * already as long as the Dreamer lets one get (MAX_DREAMER_TOPIC).
+ */
+export function appendToTopic(existing: string, addition: string, threadIds: readonly string[]): string | undefined {
+  const was = existing.replace(/\r\n/g, '\n');
+  const add = addition.replace(/\r\n/g, '\n').trimStart().replace(FRONTMATTER, '');
+  const lines: string[] = [];
+  // Less what stamping whose it is can add to its frontmatter.
+  const room = Math.min(MAX_TOPIC_APPEND, MAX_DREAMER_TOPIC - 200 - was.length);
+  let size = 0;
+  for (const line of add.split('\n')) {
+    if (!line.trim() || /^#\s/.test(line) || /^\s*-{3,}\s*$/.test(line)) continue;
+    if (size + line.length + 1 > room) break;
+    size += line.length + 1;
+    lines.push(line.trimEnd());
+  }
+  const next = appendLines(was, lines);
+  return next === was ? undefined : withDreamerSource(next, threadIds, was);
 }
 
 // Topic names a MEMORY.md line points at (`topics/<name>.md`).
@@ -646,7 +700,7 @@ function safeTarget(root: string, rel: string): string | undefined {
 }
 
 /**
- * Prose for a brief (CREW.md, NOTES.md, COORDINATOR.md), cut at a line end
+ * Prose for a brief (CREW.md, NOTES.md), cut at a line end
  * when it's over `maxChars`, saying so and where the rest is: `rel`, when
  * the session has a snapshot to read it in.
  */
@@ -922,7 +976,7 @@ export class MemoryVault {
     const clean = text.replace(/\r\n/g, '\n');
     // A remote runner id that isn't a plain id still quarantines, under a
     // fixed name, never falls through to a trusted write.
-    const screened = opts.screen ? newInstructionLike(this.read(rel) ?? '', clean) : undefined;
+    const screened = opts.screen ? newInstructionLike(opts.prior ?? this.read(rel) ?? '', clean) : undefined;
     const untrustedSource = opts.remoteRunner
       ? /^[A-Za-z0-9_-]{1,64}$/.test(opts.remoteRunner) ? opts.remoteRunner : 'remote-runner'
       : opts.externalContext
@@ -1059,13 +1113,13 @@ export class MemoryVault {
    * pattern) and fast-forward merges back into the vault, keeping active turns unblocked.
    * Tier-1 paths still route to `proposals/` and are never overwritten directly.
    */
-  applyInWorktree(updates: Record<string, string>, opts: { branch?: string; author?: string; scrub?: (text: string) => string; screen?: boolean } = {}): { ok: boolean; committed: boolean; results: VaultWriteResult[] } {
+  applyInWorktree(updates: Record<string, string>, opts: { branch?: string; author?: string; scrub?: (text: string) => string; screen?: boolean; priorFor?: (rel: string) => string | undefined } = {}): { ok: boolean; committed: boolean; results: VaultWriteResult[] } {
     this.ensureInit();
     const results: VaultWriteResult[] = [];
     if (!this.gitEnabled || !isDirectory(path.join(this.dir, '.git'))) {
       let committed = false;
       for (const [rel, body] of Object.entries(updates)) {
-        const res = this.write(rel, body, { author: opts.author ?? 'dreamer', scrub: opts.scrub, screen: opts.screen });
+        const res = this.write(rel, body, { author: opts.author ?? 'dreamer', scrub: opts.scrub, screen: opts.screen, ...(opts.priorFor?.(rel) !== undefined ? { prior: opts.priorFor(rel) } : {}) });
         results.push(res);
         if (res.outcome === 'written') committed = true;
       }
@@ -1098,7 +1152,7 @@ export class MemoryVault {
           results.push({ outcome: 'rejected', path: rel, reason: `File exceeds the ${limit}-byte limit.` });
           continue;
         }
-        const screened = opts.screen ? newInstructionLike(this.read(rel) ?? '', text) : undefined;
+        const screened = opts.screen ? newInstructionLike(opts.priorFor?.(rel) ?? this.read(rel) ?? '', text) : undefined;
         if (screened) {
           const dest = this.offer('instruction-like', rel, text);
           results.push({ outcome: 'quarantined_offer', path: dest, reason: `Held for review in memory-offers/: it ${screened}.` });
@@ -1122,7 +1176,19 @@ export class MemoryVault {
           ok = false;
           this.log?.warn('memory vault: worktree merge failed', { error: merge.stderr.trim() });
         } else {
-          for (const [rel, text] of toSign) this.recordSig(rel, text);
+          // Only what is really in the vault now: a commit that failed in
+          // the worktree merges as nothing, and signing its text would
+          // leave the file that is there unreadable.
+          // (As it reads back from disk: text that isn't valid UTF-16 is
+          // written with a replacement character. The last write of a path.)
+          for (const [rel, text] of new Map(toSign)) {
+            const target = safeTarget(this.dir, rel);
+            if (target && readPlainFile(target) === Buffer.from(text, 'utf8').toString('utf8')) this.recordSig(rel, text);
+            else {
+              ok = false;
+              this.log?.warn('memory vault: a worktree write did not land', { path: rel });
+            }
+          }
           this.saveSigs();
         }
       }
@@ -1242,9 +1308,6 @@ export class MemoryVault {
    *
    * - `memoryMode: "none"` returns undefined (clean-room subagents free of anchoring).
    * - `memoryMode: "rules-only"` injects only global RULES.md + active projects' CREW.md.
-   * - `role: "coordinator"` additionally receives the private `COORDINATOR.md` of
-   *   the project it `coordinates`, and no other; normal threads and helpers
-   *   NEVER see `COORDINATOR.md`.
    */
   briefFor(opts: VaultBriefOpts): string | undefined {
     return this.sessionBrief(opts)?.text;
@@ -1262,7 +1325,6 @@ export class MemoryVault {
       return blocks.length ? { text: `[Threadbear Memory Vault] The vault can't be read right now; these are the last approved global rules.\n\n${blocks.join('\n\n')}` } : undefined;
     }
 
-    const role = opts.role ?? 'normal';
     const projectsOnly = opts.projectsOnly === true;
     const uniqueProjects = [...new Set(opts.projectIds)].filter((id) => /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id));
     if (projectsOnly && !uniqueProjects.length) return undefined;
@@ -1270,7 +1332,7 @@ export class MemoryVault {
     // Verify and heal every file in the active scopes (never following symlinked
     // directories) and capture all HMAC-verified files for this session's
     // immutable read-only view so concurrent disk edits cannot poison Read calls.
-    const verifiedFiles = this.healAndCollectScopes(uniqueProjects, folder, mode, role === 'coordinator' ? opts.coordinates : undefined, projectsOnly);
+    const verifiedFiles = this.healAndCollectScopes(uniqueProjects, folder, mode, projectsOnly);
 
     // `readable`: the session has a snapshot, so a cut index can say where the rest is.
     const build = (readable: boolean): string[] => {
@@ -1295,10 +1357,6 @@ export class MemoryVault {
           if (mem?.trim()) blocks.push(`## Project Memory (${id}: projects/${id}/MEMORY.md)\n${clipIndex(mem, MAX_SCOPE_CHARS, at(`projects/${id}/MEMORY.md`))}`);
           const notes = verifiedFiles.get(`projects/${id}/NOTES.md`)?.trim();
           if (notes) blocks.push(`## Project Notes (${id})\n${clipProse(notes, MAX_SCOPE_CHARS, at(`projects/${id}/NOTES.md`))}`);
-        }
-        if (role === 'coordinator' && id === opts.coordinates) {
-          const coord = verifiedFiles.get(`projects/${id}/COORDINATOR.md`)?.trim();
-          if (coord) blocks.push(`## Coordinator Private Notes (${id})\n${clipProse(coord, MAX_SCOPE_CHARS, at(`projects/${id}/COORDINATOR.md`))}`);
         }
       }
 
@@ -1419,6 +1477,91 @@ export class MemoryVault {
     return true;
   }
 
+  /**
+   * Whether any snapshot view, or a leftover of one, may be on disk
+   * (memory-sync.ts hasCopy): anything at all in the views folder, the folder
+   * itself when it can't be listed, or something there that isn't a folder.
+   */
+  hasViews(): boolean {
+    try {
+      return !fs.lstatSync(this.viewsDir).isDirectory() || fs.readdirSync(this.viewsDir).length > 0;
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code !== 'ENOENT';
+    }
+  }
+
+  /**
+   * Removes every snapshot view on this runner, ones live threads name
+   * included: the main Mac has switched this computer's memory off
+   * (memory-sync.ts removeCopy), and a view holds whole copies of what it was
+   * sent. A session pointed at one gets its brief again, with a new view of
+   * what's still here, at its next message (Runner.vaultNews's gone check).
+   * True only once none is left: a folder that can't be listed may still
+   * hold them, so that's false, to be tried again.
+   */
+  removeViews(): boolean {
+    let names: string[];
+    try {
+      if (!fs.lstatSync(this.viewsDir).isDirectory()) {
+        // A link, or a file, where the folder goes: taken away itself, never
+        // followed, as what it points at isn't ours to clear.
+        fs.unlinkSync(this.viewsDir);
+        return true;
+      }
+      names = fs.readdirSync(this.viewsDir);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return true;
+      this.log?.warn('memory vault could not look for snapshot views to remove', { error: String(e) });
+      return false;
+    }
+    let left = 0;
+    for (const name of names) {
+      try {
+        fs.rmSync(path.join(this.viewsDir, name), { recursive: true, force: true });
+      } catch {
+        left++;
+      }
+    }
+    if (left) this.log?.warn('memory vault could not remove every snapshot view', { left });
+    return left === 0;
+  }
+
+  /**
+   * Drops the vault's git history and starts a new one from the files still
+   * here, for a follower the main Mac has switched off (memory-sync.ts
+   * removeCopy, after the synced files have gone): a project's mirror commits
+   * its whole folder (syncProject), so the history can hold notes the main
+   * Mac sent, which deleting the files leaves in it. What goes with it is at
+   * most this runner's own earlier versions; the main Mac keeps the real
+   * history. Everything still here is committed afresh, so a worktree write
+   * (applyInWorktree) and a restore from HEAD (heal) work as before. True
+   * once none of the old history is left; a vault with none has nothing to
+   * drop. Never called on the main Mac's runner, nor for a vault that has
+   * ever been the main Mac's (memory-sync.ts `wasMain`).
+   */
+  dropHistory(): boolean {
+    const git = path.join(this.dir, '.git');
+    try {
+      fs.lstatSync(git);
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code === 'ENOENT';
+    }
+    try {
+      fs.rmSync(git, { recursive: true, force: true });
+    } catch (e) {
+      this.log?.warn('memory vault could not drop its git history', { error: String(e) });
+      return false;
+    }
+    // A new repository, made as a new vault's is.
+    this.initialized = false;
+    this.ensureInit();
+    if (this.gitEnabled && isDirectory(git)) {
+      gitRun(this.dir, ['add', '-A']);
+      gitRun(this.dir, ['commit', '-q', '-m', 'Start the memory vault history again']);
+    }
+    return true;
+  }
+
   // Verifies every ancestor directory component from `this.dir` down to
   // `dirRel` is a real directory inside `this.dir`. If any component is a
   // symlink, unlinks only that symlink inside the vault and returns undefined
@@ -1529,7 +1672,7 @@ export class MemoryVault {
   // Verifies and heals every file on disk under the active brief's scopes
   // without ever traversing symlinked parent directories, returning the map of
   // verified file contents to materialize into this session's immutable view.
-  private healAndCollectScopes(projectIds: string[], repoFolder: string | undefined, mode: VaultMemoryMode, coordinates: string | undefined, projectsOnly = false): Map<string, string> {
+  private healAndCollectScopes(projectIds: string[], repoFolder: string | undefined, mode: VaultMemoryMode, projectsOnly = false): Map<string, string> {
     const rels = new Set<string>(projectsOnly ? [] : ['global/RULES.md']);
     const addTopics = (dirRel: string) => {
       const safeAbs = this.ensureRealVaultDir(dirRel);
@@ -1553,7 +1696,6 @@ export class MemoryVault {
     }
     for (const id of projectIds) {
       rels.add(`projects/${id}/CREW.md`);
-      if (id === coordinates) rels.add(`projects/${id}/COORDINATOR.md`);
       if (mode === 'full') {
         rels.add(`projects/${id}/GOALS.md`);
         rels.add(`projects/${id}/STATE.md`);
@@ -2459,6 +2601,28 @@ export class MemoryVault {
     return true;
   }
 
+  /** Every scope with a verified `MEMORY.md`: `global`, `projects/<id>` and `repos/<folder>`. */
+  listScopes(): string[] {
+    const out: string[] = [];
+    if (this.read('global/MEMORY.md') !== undefined) out.push('global');
+    for (const kind of ['projects', 'repos']) {
+      const abs = this.ensureRealVaultDir(kind);
+      if (!abs) continue;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(abs, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const e of entries) {
+        if (!e.isDirectory() || e.name.startsWith('.')) continue;
+        const scope = `${kind}/${e.name}`;
+        if (normalizeVaultPath(`${scope}/MEMORY.md`) && this.read(`${scope}/MEMORY.md`) !== undefined) out.push(scope);
+      }
+    }
+    return out.sort();
+  }
+
   /** Verified topic paths under a scope prefix (e.g. `global`, `projects/p_1`, `repos/~-dev-me-app`). */
   listTopicFiles(scopePrefix: string): string[] {
     const dirRel = `${scopePrefix}/topics`;
@@ -2694,8 +2858,7 @@ export type VaultThread = { cwd: string; provider?: string; accountId?: string }
 /**
  * The Runner's vault hooks (RunnerDeps.memoryBrief and memoryViewInUse) as
  * main.ts gives them, and the tests too, so every field of a request reaches
- * the vault: a coordinator's `coordinates` once didn't (Codex and Neon, 1 Dec
- * 2026). `prepare` runs before each brief (the one-time import).
+ * the vault. `prepare` runs before each brief (the one-time import).
  */
 export function runnerVaultHooks(
   vault: MemoryVault,
@@ -2909,8 +3072,7 @@ export function topicSlug(raw: string): string | undefined {
  * the vault's gate decides: a thread on a runner other than the main Mac's
  * (`remoteRunner`) or started from outside (`externalContext`) is kept in
  * memory-offers/, as is a memory whose new lines read like instructions to
- * agents; rules are only ever proposals. Coordinators and helpers never get
- * the tools (coordinator-policy.ts), and outside Full access each call is a
+ * agents; rules are only ever proposals. Outside Full access each call is a
  * card first, as for any tool that changes something.
  */
 export function memoryToolControl(deps: {

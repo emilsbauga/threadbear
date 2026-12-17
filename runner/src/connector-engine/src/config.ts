@@ -113,7 +113,7 @@ const agentSchema = z.strictObject({
 
 // Only the runner can supply a per-session visibility choice. It does
 // not alter the policy for a direct call or a pending approval.
-export type AgentConfig = z.infer<typeof agentSchema> & { omitFromList?: string };
+export type AgentConfig = z.infer<typeof agentSchema> & { omitFromList?: string; inThread?: boolean };
 
 const actionSchema = z.enum(["allow", "ask", "deny"]);
 export type PolicyAction = z.infer<typeof actionSchema>;

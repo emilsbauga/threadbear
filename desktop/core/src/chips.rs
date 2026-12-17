@@ -19,9 +19,29 @@ pub fn picture_markers(text: &str, image_count: usize) -> Vec<(Range<usize>, usi
     if image_count == 0 || !text.contains(OPEN) {
         return found;
     }
-    let mut placed = vec![false; image_count];
+    let mut placed = std::collections::HashSet::new();
     let mut from = 0;
-    while let Some(at) = text[from..].find(OPEN).map(|n| from + n) {
+    while let Some(at) = text[from..].find(['`', '[']).map(|n| from + n) {
+        from = at + 1;
+        if text.as_bytes()[at] == b'`' {
+            // Skip absolute paths before looking for markers, as in pictures.ts.
+            let rest = &text[from..];
+            let drive = matches!(
+                rest.as_bytes(),
+                [b'a'..=b'z' | b'A'..=b'Z', b':', b'/' | b'\\', ..]
+            );
+            if drive || rest.starts_with('/') || rest.starts_with("~/") || rest.starts_with(r"\\") {
+                if let Some(end) = rest.find(['`', '\n']) {
+                    if rest.as_bytes()[end] == b'`' {
+                        from += end + 1;
+                    }
+                }
+            }
+            continue;
+        }
+        if !text[at..].starts_with(OPEN) {
+            continue;
+        }
         let digits_at = at + OPEN.len();
         let digits = text[digits_at..]
             .bytes()
@@ -36,10 +56,9 @@ pub fn picture_markers(text: &str, image_count: usize) -> Vec<(Range<usize>, usi
         };
         let end = digits_at + digits + 1;
         from = end;
-        if number == 0 || number > image_count || placed[number - 1] {
+        if number == 0 || number > image_count || !placed.insert(number) {
             continue;
         }
-        placed[number - 1] = true;
         found.push((at..end, number - 1));
     }
     found
@@ -53,6 +72,7 @@ pub enum MentionKind {
     Card,
     /// Another thread, as a `thread:<id>` link, which opens in the app.
     Thread,
+    Task,
     /// A file on the runner's Mac that isn't a picture (a video, a PDF, a
     /// folder), as its full path in backticks: it isn't uploaded, the agent
     /// opens it where it is (`find_files`).
@@ -90,7 +110,7 @@ impl Mention {
 /// starts, so notion.so.example.com is no card. Each character is looked at
 /// a few times at most.
 pub fn find_mentions(text: &str) -> Vec<Mention> {
-    if !text.contains("notion.") && !text.contains("](thread:") {
+    if !text.contains("notion.") && !text.contains("](thread:") && !text.contains("](task:") {
         return Vec::new();
     }
     let chars: Vec<char> = text.chars().collect();
@@ -158,6 +178,8 @@ pub fn find_mentions(text: &str) -> Vec<Mention> {
                 let url: String = chars[url].iter().collect();
                 let kind = if url.starts_with("thread:") {
                     MentionKind::Thread
+                } else if url.starts_with("task:") {
+                    MentionKind::Task
                 } else {
                     MentionKind::Card
                 };
@@ -189,8 +211,13 @@ fn destination(u: &[char], at: usize, stop: &[usize]) -> Option<(Range<usize>, u
             .all(|(o, c)| u.get(index + o) == Some(&c))
     };
     let mut k;
-    if has("thread:", begin) {
-        k = begin + "thread:".len();
+    if has("thread:", begin) || has("task:", begin) {
+        k = begin
+            + if has("thread:", begin) {
+                "thread:".len()
+            } else {
+                "task:".len()
+            };
         let id_start = k;
         while k < n && is_id_char(u[k]) {
             k += 1;
@@ -697,6 +724,21 @@ mod tests {
             "threadbear · Needs you"
         );
         assert_eq!(thread_detail("", Some(""), "Archived"), "Archived");
+    }
+
+    #[test]
+    fn markers_inside_paths_stay_in_the_filename() {
+        for file in ["/tmp/logo [Picture 1].svg", r"C:\art\logo [Picture 1].svg"] {
+            let text = format!("`{file}` then [Picture 1]");
+            assert_eq!(
+                picture_markers(&text, 1),
+                vec![(text.len() - 11..text.len(), 0)]
+            );
+            assert_eq!(
+                crate::composer::edit_draft(&text, 1).0,
+                format!("`{file}` then \u{FFFC}")
+            );
+        }
     }
 
     #[test]

@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { listLegacyTokenPaths, TOKEN_FILE } from './year-token.ts';
 import { peekRunnerJson } from './config.ts';
 import { canonicalPath } from './code-writes.ts';
 
@@ -121,12 +122,21 @@ function commandSpellings(command: string): string[] {
   return [...new Set([command.replace(/\\(.)/g, '$1').replace(/["']/g, ''), unquoted, escapes, local(escapes)].flatMap((c) => [c, c.replace(/\\/g, '/')]))];
 }
 
+export function listProtectedTokenPaths(home: string): string[] {
+  return [...new Set(listLegacyTokenPaths(home).flatMap((file) => [file, resolved(file)]))];
+}
+
 export function protectedRunnerPaths(home: string): { secrets: string[]; tools: string[]; home: string[] } {
   const forms = (name: string) => [...new Set([path.resolve(home, name), resolved(path.join(home, name))])];
   // The copies of repositories' git config untrusted git reads
   // (safe-git.ts snapshotGit) count as secrets too: no thread reads them,
   // whatever a swapped folder got copied in (Daybreak 228 break-it reviews).
-  return { secrets: [...forms('secrets'), ...forms(path.join('runner', 'git-snapshots'))], tools: forms('tools'), home: [...new Set([path.resolve(home), resolved(home)])] };
+  const roots = [...forms('secrets'), ...forms(path.join('runner', 'git-snapshots'))];
+  return {
+    // guardRunnerPaths retains this object while logins can change.
+    get secrets() { return [...roots, ...listProtectedTokenPaths(home)]; },
+    tools: forms('tools'), home: [...new Set([path.resolve(home), resolved(home)])],
+  };
 }
 
 // A shell command's words, as a shell splits them: quotes taken off, and a
@@ -941,7 +951,7 @@ export function denySecrets(tool: string, input: Record<string, unknown>, home: 
       // NFC and lower-casing both turn the Kelvin sign (K, U+212A) into a K,
       // and `runner-tokenK` (which a shell's ${x%K} cuts back to the file's
       // name) lost its word boundary that way (cross-lab review, 11 Nov 2026).
-      if (/\brunner-token\b/i.test(c)) return REASON;
+      if (/\brunner-token\b|claude-year-[a-f0-9]{64}\.json/i.test(c) || slashed(c).includes(TOKEN_FILE)) return REASON;
     }
     // Then the ways a shell writes the same folder: `/./` and `//`, an accent
     // as one character or two, and in any letters (see `same`). Checked as
@@ -1003,6 +1013,11 @@ export function denySecrets(tool: string, input: Record<string, unknown>, home: 
     const token = inSecrets ? /(?:^|[\s/=])runner~\d/ : /(?:^|[\s/=])(?:secrets|secret~\d+)\/runner~\d/;
     if (spellings.some((c) => short.test(c) || token.test(c))) return REASON;
     const wild = /[*?[]/.test(command);
+    if (wild && listLegacyTokenPaths(home).length) {
+      const dirs = listLegacyTokenPaths(home).flatMap((file) => asPaths(path.dirname(file))).map(slashed);
+      if (spellings.some((c) => c.includes('claude_config_dir') || dirs.some((d) => c.includes(d + '/')))) return REASON;
+    }
+    if (path.sep === '\\' && spellings.some((c) => /\bthread~\d+\.jso\b/.test(c))) return REASON;
     // The data dir named with a wildcard after it reaches the same files
     // without those words (secr*/*).
     const dataDir = [...asPaths(home), ...given, 'Application Support/Threadbear', 'AppData/Local/Threadbear', 'AppData/Roaming/Threadbear', '%LOCALAPPDATA%/Threadbear', '$env:LOCALAPPDATA/Threadbear', '%APPDATA%/Threadbear', '$env:APPDATA/Threadbear'].map(slashed);
@@ -1026,6 +1041,7 @@ export function denySecrets(tool: string, input: Record<string, unknown>, home: 
   // file tool reads them either.
   const copies = path.join(home, 'runner', 'git-snapshots');
   const copiesTarget = resolved(copies);
+  const tokens = listProtectedTokenPaths(home);
   for (const k of PATH_KEYS) {
     const v = input[k];
     if (typeof v !== 'string' || !v) continue;
@@ -1034,6 +1050,8 @@ export function denySecrets(tool: string, input: Record<string, unknown>, home: 
     // \\\\192.168.1.77\\... waited on the network for seconds (CI, 18 Nov).
     if (path.sep === '\\' && plain(written).startsWith('\\\\')) return SHARE_REASON;
     const real = resolved(v, cwd);
+    if ([real, written, offDataVolume(canonicalPath(written))].some((file) => fold(plain(path.basename(file))).includes(TOKEN_FILE))) return REASON;
+    if (tokens.some((file) => inside(real, file) || inside(written, file))) return REASON;
     if (inside(real, target) || inside(written, secrets) || inside(real, copiesTarget) || inside(written, copies)) return REASON;
     // On Windows, a share (\\host\share\...) can be any folder of this PC's
     // by a name of its own (C:\Users\me shared as Profile), and a mapped
@@ -1056,6 +1074,10 @@ export function denySecrets(tool: string, input: Record<string, unknown>, home: 
     const dir = resolved(base, cwd);
     if (path.sep === '\\' && plain(dir).startsWith('\\\\')) return SHARE_REASON;
     const pattern = typeof input.pattern === 'string' ? input.pattern : '';
+    // From a higher ancestor, a flat Glob can only list names at that level.
+    const recursive = tool === 'Grep' || /[\\/]/.test(pattern) || pattern.includes('**');
+    if (fold(pattern).includes(TOKEN_FILE) || fold(String(input.glob ?? '')).includes(TOKEN_FILE)) return GREP_REASON;
+    if (tokens.some((file) => inside(dir, file) || same(dir, path.dirname(file)) || (recursive && (inside(file, dir) || inside(file, abs(base, cwd)))))) return GREP_REASON;
     if (same(dir, resolved(home))) return REASON;
     if (inside(target, dir) && (tool === 'Grep' || /\bsecrets\b|runner-token/i.test(pattern))) return GREP_REASON;
     if (tool === 'Grep' && (inside(copiesTarget, dir) || inside(dir, copiesTarget))) return GREP_REASON;

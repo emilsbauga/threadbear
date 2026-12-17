@@ -68,7 +68,7 @@ desktop app confirms first via an alert dialog before sending it):
   for the call till its result comes (`holdPasses`), and on a thread whose
   own pick is Full the tool's own card for the same call ("Raising access",
   threadbear-mcp.ts), which only the hold made it ask, goes through on it
-  with a note saying what it allowed (`takeHoldPass`), used up once. Passes end with the turn, the hold's lift, or a new hold, and come only from an Allow on the Mac (the tool's card is Mac-only). A pass never stands in for a card that shows what the hold's card couldn't (`holdPassable`): one with a shell check to run as Mike (added, or carried to a new folder), a project's brief (`update_project` with a review, a coordinator hand-off, `join_project`), or `move_thread`. Those still ask. On a
+  with a note saying what it allowed (`takeHoldPass`), used up once. Passes end with the turn, the hold's lift, or a new hold, and come only from an Allow on the Mac (the tool's card is Mac-only). A pass never stands in for a card that shows what the hold's card couldn't (`holdPassable`): one with a shell check to run as Mike (added, or carried to a new folder), a project's brief (`update_project` with a review, `join_project`), or `move_thread`. Those still ask. On a
   thread he keeps below Full that card still asks, as it asks for more than
   his own pick (the nightly retro, 11 Dec 2026: every held schedule change
   asked twice). Ones that read, or
@@ -110,14 +110,13 @@ desktop app confirms first via an alert dialog before sending it):
   starts the thread free, as before), and its `send_message`, `tb send`,
   `move_thread`'s `then`, reports to the thread that started it, last reply
   to a thread waiting on it (`waitFor`, a review), a topic wake sent to read
-  it, a coordinator's briefs to its helpers and the reports of its helpers
-  and the threads it started, and the replies of a thread it started on
+  it, and the replies of a thread it started on
   another runner (or one an email reaches there since: a reply from a turn
   held back there, by that runner's mirrored notes, `holdOfNote`, read on
   from the last one seen, and held back while unread, or after rows the
   backend let go since the last one read, until Mike's next message there) hold back the
   thread they reach (`outside` on the message,
-  kept with a held report, a finished wait, a coordinator's report and a
+  kept with a held report, a finished wait and a
   far-runner watch). Any message signed with a held-back thread's line
   (`[Sent by the agent in the thread "…" (id8)]`) holds back the thread it
   reaches, whichever way it came. A schedule or reply button a held-back
@@ -162,8 +161,7 @@ now with a note (`OUTSIDE_LIFTED_BY_SETTING`, `dropOutsideHolds`, also run as
 the runner starts, for a hand edit to runner.json, and as it adopts a thread
 held on another runner). A thread whose own pick is Full goes as Mike's Full
 pick would (`Runner.update` with `liftNote`): the cards only the hold asked
-are allowed and its agent hears it's on Full (`modeNews`); a helper that
-can't go past its coordinator's ceiling stays held till Mike writes. Below
+are allowed and its agent hears it's on Full (`modeNews`). Below
 Full, the hold changed nothing it may do, so it goes as his message would
 lift it, with its cards left for him. Threads that start on
 Auto by their own rule (the twice-daily list, one acting on a standing

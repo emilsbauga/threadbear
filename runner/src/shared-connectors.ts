@@ -1,5 +1,6 @@
 // Session-only MCP sharing. The runner owns the service and never edits a CLI's
 // config. A new session replaces that thread's grant, not its pending decisions.
+import { RemotePanel, servePanel, type Held } from './shared-panel.ts';
 import { providerAccess, remoteConnection, remoteAgent } from './shared-runners.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -17,11 +18,17 @@ import { silentLogger } from './connector-engine/src/log.ts';
 type Options = {
   home: string;
   canUse?: (threadId: string) => boolean;
-  ask?: (threadId: string, record: ApprovalRecord, signal: AbortSignal) => Promise<'allow' | 'deny' | 'expired'>;
+  active?: (threadId: string) => boolean;
+  ask?: (threadId: string, record: Held, signal: AbortSignal) => Promise<'allow' | 'deny' | 'expired'>;
   open?: (url: string) => Promise<void>;
   port?: number;
 };
 const preferences = z.object({
+  replaceGateway: z.boolean().optional(),
+  existingHost: z
+    .string()
+    .refine((v) => path.isAbsolute(v))
+    .optional(),
   dismissed: z.boolean().default(false),
   services: z.array(z.string()).default([]),
   hidden: z.array(z.string()).default([]),
@@ -42,7 +49,11 @@ const labelsSchema = z.array(z.object({ id: z.string().min(1), name: z.string().
 export function findLabelMatch(a: unknown, b: unknown): number | undefined {
   const normalized = (labels: unknown) => {
     const parsed = labelsSchema.safeParse(labels);
-    if (!parsed.success || parsed.data.filter((l) => l.type === 'user').length < 3 || new Set(parsed.data.map((l) => l.id)).size !== parsed.data.length)
+    if (
+      !parsed.success ||
+      parsed.data.filter((l) => l.type === 'user').length < 3 ||
+      new Set(parsed.data.map((l) => l.id)).size !== parsed.data.length
+    )
       return;
     return parsed.data.map((l) => JSON.stringify([l.id, l.name, l.type])).sort();
   };
@@ -66,6 +77,7 @@ export class SharedConnectors {
   private file: string;
   private host: Host = { state: 'available' };
   private prefs: Preferences;
+  private remote?: RemotePanel;
   private grants = new Map<string, Grant>();
   private byThread = new Map<string, Grant>();
   private showing = new Map<string, AbortController>();
@@ -79,15 +91,27 @@ export class SharedConnectors {
     this.root = path.join(opts.home, 'secrets', 'shared-connectors');
     this.file = path.join(this.root, 'choices.json');
     try {
-      this.prefs = preferences.parse(fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, 'utf8')) : {});
+      this.prefs = this.readPreferences();
     } catch {
       this.prefs = preferences.parse({ dismissed: true });
       this.host = { state: 'error', error: 'Could not read shared connector choices.' };
     }
   }
 
+  private readPreferences() {
+    return preferences.parse(fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, 'utf8')) : {});
+  }
+
   private layout() {
-    return makeLayout({ root: this.root, configDir: path.join(this.root, 'config') });
+    const root = this.prefs.existingHost ?? this.root;
+    const configDir = path.join(root, 'config');
+    if (this.prefs.existingHost) {
+      // A missing file must never silently select a bundled example when
+      // upgrading an existing installation with independent clients.
+      for (const name of ['settings', 'agents', 'policy', 'upstreams'])
+        if (!fs.statSync(path.join(configDir, name + '.json')).isFile()) throw new Error('Incomplete connector profile.');
+    }
+    return makeLayout({ root, configDir });
   }
 
   private catalog() {
@@ -108,10 +132,12 @@ export class SharedConnectors {
     let services;
     try {
       const live = this.host.state === 'running' ? Object.values(this.host.server.manager.statuses()) : [];
-      services = this.catalog().upstreams.map(({ id, title }) => {
-        const s = live.find((c) => c.id === id);
-        return { id, title, state: s?.state ?? 'disabled', enabled: this.prefs.services.includes(id), message: s?.message, tools: s?.tools };
-      });
+      services = this.catalog()
+        .upstreams.filter((s) => !this.prefs.existingHost || s.enabled)
+        .map(({ id, title }) => {
+          const s = live.find((c) => c.id === id);
+          return { id, title, state: s?.state ?? 'disabled', enabled: this.prefs.services.includes(id), message: s?.message, tools: s?.tools };
+        });
       // Keep Remove available even if the next start can't load provider rules.
       if (this.host.state !== 'running') providerAccess(this.root);
     } catch {
@@ -119,6 +145,8 @@ export class SharedConnectors {
     }
     return {
       state: this.host.state,
+      managed: !!this.prefs.existingHost,
+      origin: this.host.state === 'running' && this.host.server.settings.mode === 'tailscale' ? this.host.server.settings.publicUrl : undefined,
       offered: !this.prefs.dismissed && !this.prefs.services.length,
       services,
       error: this.host.state === 'error' ? this.host.error : undefined,
@@ -133,17 +161,71 @@ export class SharedConnectors {
     };
   }
 
+  approvalPage(id: string) {
+    const origin =
+      this.host.state === 'remote'
+        ? this.host.client.origin
+        : this.host.state === 'running' && this.host.server.settings.mode === 'tailscale'
+          ? this.host.server.settings.publicUrl
+          : undefined;
+    return origin ? origin + '/approvals/' + encodeURIComponent(id) : undefined;
+  }
+
+  get replacingGateway() {
+    return this.prefs.replaceGateway === true;
+  }
+
+  replacesGateway(origin?: string) {
+    if (!origin || !this.prefs.replaceGateway) return false;
+    if (this.host.state === 'remote') return this.host.client.origin === origin;
+    return this.host.state === 'running' && this.host.server.settings.publicUrl === origin;
+  }
+
+  async fetchStatus() {
+    if (this.host.state !== 'remote' || !this.remote) return this.status();
+    const status = this.status();
+    try {
+      return { ...status, services: await this.remote.services() };
+    } catch {
+      return { ...status, error: 'Could not check the shared host. Check the connection and refresh.' };
+    }
+  }
+
   private save(next: Preferences) {
     atomicWriteFileSync(this.file, JSON.stringify(next) + '\n', 0o600);
     this.prefs = next;
   }
 
   async configure(p: Record<string, unknown>) {
-    if (this.host.state === 'remote') throw new Error('Manage services on the shared host.');
     if (this.changing || this.host.state === 'starting' || this.stopped) throw new Error('Connectors are changing. Try again in a moment.');
     this.changing = true;
     try {
+      if (p.action === 'reload') {
+        const next = this.readPreferences();
+        if (this.remote?.busy() || (this.host.state === 'running' && this.host.server.gateway.callsInFlight()))
+          throw new Error('Finish pending connector calls before reloading.');
+        if (this.host.state === 'remote') {
+          const client = remoteConnection(this.root);
+          if (client?.origin === this.host.client.origin && client.publicKey === this.host.client.publicKey) {
+            // Preserve existing thread registrations between turns.
+            this.prefs = next;
+            this.host = { state: 'remote', client };
+            return await this.fetchStatus();
+          }
+        }
+        await this.closeHost();
+        this.prefs = next;
+        await this.start();
+        return await this.fetchStatus();
+      }
       const id = typeof p.id === 'string' ? p.id : '';
+      if (this.host.state === 'remote') {
+        if (p.action !== 'open' || !this.remote || !this.opts.open) throw new Error('Manage services on the shared host.');
+        const status = await this.fetchStatus();
+        if (!status.services.some((s) => s.id === id)) throw new Error('Refresh the shared connection first.');
+        await this.opts.open(this.host.client.origin + '/admin/connect/' + encodeURIComponent(id));
+        return status;
+      }
       const current = this.prefs;
       switch (p.action) {
         case 'dismiss':
@@ -180,6 +262,7 @@ export class SharedConnectors {
         }
         case 'enable':
         case 'disable': {
+          if (current.existingHost) throw new Error('This service is managed in the existing host profile.');
           if (!this.catalog().upstreams.some((s) => s.id === id)) throw new Error('Unknown service.');
           if (p.action === 'enable') providerAccess(this.root);
           const services = new Set(current.services);
@@ -207,10 +290,12 @@ export class SharedConnectors {
     try {
       const client = remoteConnection(this.root);
       if (client) {
+        if (this.prefs.existingHost) throw new Error('Select either a local profile or a remote host.');
+        this.remote = new RemotePanel(client, this.opts);
         this.host = { state: 'remote', client };
         return;
       }
-      if (!this.prefs.services.length) {
+      if (!this.prefs.services.length && !this.prefs.existingHost) {
         this.host = { state: 'available' };
         return;
       }
@@ -218,6 +303,20 @@ export class SharedConnectors {
       const layout = this.layout(),
         config = this.catalog();
       const scope = providerAccess(this.root);
+      if (this.prefs.existingHost) {
+        // Changing identities would skip rules for specific legacy agents.
+        // This upgrade supports only policies shared by all agents.
+        const enabled = config.upstreams.filter((s) => s.enabled).map((s) => s.id);
+        if (
+          !scope ||
+          this.opts.port !== undefined ||
+          config.policy.rules.some((rule) => rule.agents) ||
+          !enabled.length ||
+          enabled.some((id) => !this.prefs.services.includes(id)) ||
+          this.prefs.services.some((id) => !enabled.includes(id))
+        )
+          throw new Error('Check the existing host and provider rules.');
+      }
       config.upstreams = config.upstreams.filter((s) => this.prefs.services.includes(s.id)).map((s) => ({ ...s, enabled: true }));
       const settings = loadSettings(
         layout.settingsFile,
@@ -234,6 +333,7 @@ export class SharedConnectors {
         settings,
         log: silentLogger,
         holdMs: 45_000,
+        panel: servePanel(this.root, settings.publicUrl, scope),
         localAgent: (key) => {
           if (settings.mode === 'tailscale' && key.startsWith('tb1.')) return remoteAgent(this.root, settings.publicUrl, key, scope);
           const g = this.grants.get(key);
@@ -291,7 +391,9 @@ export class SharedConnectors {
     if (this.stopped || !threadId || this.opts.canUse?.(threadId) === false) return {};
     if (this.host.state === 'remote') {
       const client = this.host.client;
-      const key = client.sign('thread-' + digest(threadId).slice(0, 24), provider === 'grok' ? '_' : '__', provider);
+      const thread = 'thread-' + digest(threadId).slice(0, 24);
+      this.remote?.track(threadId, thread, provider);
+      const key = client.sign(thread, provider === 'grok' ? '_' : '__', provider);
       return { threadbear_shared: { kind: 'http', url: client.origin + '/mcp', headers: { Authorization: 'Bearer ' + key } } };
     }
     if (this.host.state !== 'running') return {};
@@ -324,6 +426,8 @@ export class SharedConnectors {
   }
 
   private async closeHost() {
+    this.remote?.stop();
+    this.remote = undefined;
     const prior = this.host;
     this.host = { state: 'available' };
     for (const c of this.showing.values()) c.abort();
@@ -332,6 +436,11 @@ export class SharedConnectors {
     this.byThread.clear();
     this.matches.clear();
     if (prior.state === 'running') await prior.server.close();
+  }
+
+  async handover() {
+    // Remote approvals still belong to the old runner's draining turns.
+    if (this.host.state !== 'remote') await this.stop();
   }
 
   async stop() {
@@ -363,7 +472,9 @@ export class SharedConnectors {
       const apps = z
         .object({ apps: z.array(z.object({ id: z.string(), runtimeName: z.string().nullish(), callable: z.boolean(), enabled: z.boolean() })) })
         .parse(await request('app/installed', {}));
-      const candidates = apps.apps.filter((a) => a.runtimeName?.toLowerCase() === 'gmail' && a.callable && a.enabled && /^[a-zA-Z0-9_-]+$/.test(a.id));
+      const candidates = apps.apps.filter(
+        (a) => a.runtimeName?.toLowerCase() === 'gmail' && a.callable && a.enabled && /^[a-zA-Z0-9_-]+$/.test(a.id),
+      );
       if (candidates.length !== 1) return;
       const app = candidates[0].id;
       const native = async (tool: string) => readResult(await request('mcpServer/tool/call', { server: 'codex_apps', tool, arguments: {} }));

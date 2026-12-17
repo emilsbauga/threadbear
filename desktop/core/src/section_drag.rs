@@ -1,5 +1,5 @@
 // Reordering the Threads sidebar's sections by dragging their headings:
-// the default order (Starred above Coordinators), normalising a saved order,
+// the default order (Starred at the top), normalising a saved order,
 // moving one section among the visible ones while keeping hidden ones in
 // place, and tracking which compact slot the pointer targets during a drag
 // without a jump when tall sections above fold shut on pickup.

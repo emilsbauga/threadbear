@@ -8,6 +8,7 @@ import { boundedReviewResult } from './reviewResult';
 import { ConvexError, v, type GenericValidator } from 'convex/values';
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import type { Doc, Id } from './_generated/dataModel';
+import { readGrant, type CloudGrant } from './cloudControl';
 import { internal } from './_generated/api';
 import { messageButton, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
 import { API_VERSION } from './version';
@@ -24,7 +25,7 @@ import { dropHead, seedHeads, syncHead, syncHeads } from './projectHeads';
 import { dropNotes, putNotes, syncNotes } from './projectNotes';
 import { badRunnerStats, cutBytes, docBytes, fitUsage, holdReviewNumbers, holdThreadTimes, impossibleUsage, isIsoTime, LOGIN_EMAIL, LOGIN_PROVIDER, loginKey, isThreadId, mayClaim, NAME_CHARS, mayFinish, mayTake, mayTouch, mayUseStorage, mayWrite, nameSkeleton, webLinksOnly, normalName, ownThreadOnly, SCHEDULE_ID, utf8Bytes, wholeIn, type Caller, type UsageDoc } from './runnerAccess';
 import { dropWake, seedWakes, syncWake } from './wakes';
-import { badMemoryFile, batchBytes, bumpOfferCount, MAX_BATCH_BYTES, MAX_MEMORY_BATCH, MAX_OFFERS_PER_RUNNER, memoryAfter, offerCount, OFFER_PAGE, putMemoryFiles } from './memorySync';
+import { badMemoryFile, batchBytes, bumpOfferCount, clearMemoryAccess, findMemoryAccess, MAX_BATCH_BYTES, MAX_MEMORY_BATCH, MAX_OFFERS_PER_RUNNER, memoryAfter, offerCount, OFFER_PAGE, putMemoryFiles } from './memorySync';
 import { pushFailing, pushOff } from './pushHealth';
 import { archiveSoon } from './boxHooks';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
@@ -1925,6 +1926,7 @@ export const heartbeat = mutation({
     // box stopped by its save waits on (`awake`) before it runs again
     // (runner/src/box-save.ts SaveHold).
     box: v.optional(v.object({ state: v.string() })),
+    cloudIdle: v.optional(v.object({ machineId: v.string(), seconds: v.number() })),
   }),
   handler: async (ctx, { key, runner, held }) => {
     const caller = await runnerAuth(ctx, key, 'heartbeat', { housekeeping: held === true });
@@ -1992,13 +1994,31 @@ export const heartbeat = mutation({
     }
     const box = boxRow ? { box: { serviceId: boxRow.serviceId } } : existing?.box ? { box: existing.box } : {};
     const row = { ...runner, name, lastSeenAt: Date.now(), ...(caller.owner ? { byOwner: true } : {}), ...box };
+    const grant = readGrant();
+    const seconds = Number(process.env.CLOUD_RUNNER_IDLE_SECONDS);
+    // The authenticated runner can still idle when Fly access expires.
+    const cloudIdle = !caller.owner && !caller.box && grant?.runnerId === runner.runnerId && caller.keyId === grant.keyId
+      ? { machineId: grant.machineId, seconds: Number.isInteger(seconds) && seconds >= 10 && seconds <= 7200 ? seconds : 300 }
+      : undefined;
+    if (grant && cloudIdle && grant.expiresAt > row.lastSeenAt) {
+      const identity = { machineId: grant.machineId, keyId: grant.keyId };
+      const boot = !existing?.lastSeenAt || existing.startedAt !== runner.startedAt;
+      if (boot) await ctx.scheduler.runAfter(0, internal.cloudRunner.sample, identity);
+      // Leave one later read for an unannounced crash or a slow exit.
+      // Only a live runner schedules another, once per quarter hour.
+      const interval = 15 * 60_000;
+      if (boot || Math.floor(existing.lastSeenAt / interval) !== Math.floor(row.lastSeenAt / interval)) {
+        await ctx.scheduler.runAfter(interval + 90_000, internal.cloudRunner.sample, identity);
+      }
+    }
     if (!!existing?.taskWorkspace !== !!runner.taskWorkspace) {
       const optIn = await ctx.db.query('taskWorkspaces').withIndex('by_runnerId', (q) => q.eq('runnerId', runner.runnerId)).unique();
       if (runner.taskWorkspace && !optIn) await ctx.db.insert('taskWorkspaces', { runnerId: runner.runnerId });
       if (!runner.taskWorkspace && optIn) await ctx.db.delete('taskWorkspaces', optIn._id);
     }
-    // Presence is setPresence's to change; a heartbeat keeps it.
-    if (existing) await ctx.db.replace(existing._id, { ...row, wakesSeeded: true, ...(existing.atMac !== undefined ? { atMac: existing.atMac, atMacAt: existing.atMacAt } : {}) });
+    // Presence is setPresence's to change, and whether it gets the main Mac's
+    // memory the owner's (setRunnerMemoryAccess); a heartbeat keeps both.
+    if (existing) await ctx.db.replace(existing._id, { ...row, wakesSeeded: true, ...(existing.atMac !== undefined ? { atMac: existing.atMac, atMacAt: existing.atMacAt } : {}), ...(existing.memoryAccess !== undefined ? { memoryAccess: existing.memoryAccess } : {}) });
     else await ctx.db.insert('runners', { ...row, wakesSeeded: true });
     // API 45: once per runner, its schedules from before scheduleWakes.
     if (!existing?.wakesSeeded) await seedWakes(ctx, runner.runnerId);
@@ -2040,7 +2060,7 @@ export const heartbeat = mutation({
       }
     }
     const failing = caller.owner ? pushFailing(await ctx.db.query('pushHealth').first(), Date.now()) : null;
-    return { apiVersion: API_VERSION, ...(existing ? {} : { firstSeen: true }), ...(caller.owner && process.env.RUNNER_KEY_NEXT ? { ownerKeyRotating: true } : {}), ...(caller.owner && pushOff(process.env) ? { pushOff: true } : {}), ...(failing ? { pushFailing: failing } : {}), ...(boxRow ? { box: { state: boxRow.boxState.kind } } : {}) };
+    return { apiVersion: API_VERSION, ...(cloudIdle ? { cloudIdle } : {}), ...(existing ? {} : { firstSeen: true }), ...(caller.owner && process.env.RUNNER_KEY_NEXT ? { ownerKeyRotating: true } : {}), ...(caller.owner && pushOff(process.env) ? { pushOff: true } : {}), ...(failing ? { pushFailing: failing } : {}), ...(boxRow ? { box: { state: boxRow.boxState.kind } } : {}) };
   },
 });
 
@@ -2152,6 +2172,11 @@ export const bye = mutation({
       .query('runners')
       .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))
       .unique();
+    const grant = readGrant();
+    if (existing?.lastSeenAt && !caller.owner && grant?.runnerId === runnerId && grant.keyId === caller.keyId && await canWake(ctx, grant)) {
+      // The runner still has to exit before Fly reports the stop.
+      await ctx.scheduler.runAfter(20_000, internal.cloudRunner.sample, { machineId: grant.machineId, keyId: grant.keyId });
+    }
     if (existing) await ctx.db.patch(existing._id, { lastSeenAt: 0 });
     return null;
   },
@@ -3640,9 +3665,11 @@ async function writePools(ctx: { db: MutationCtx['db'] }, runnerId: string, pool
 // only the owner key writes. It gets no runner id (runnersList is the
 // owner's alone).
 // ------------------------------------------------------------ shared memory
-// memorySync.ts says what these are. The main Mac puts its files up, every
-// runner reads them down, and a runner key's own saves come back as offers
-// only the main Mac reads.
+// memorySync.ts says what these are. The main Mac puts its files up, the
+// runners it has switched on read them down, and a runner key's own saves
+// come back as offers only the main Mac reads.
+
+const memoryAccess = v.union(v.literal('on'), v.literal('off'), v.literal('unset'));
 
 const memoryPut = v.object({ path: v.string(), hash: v.string(), text: v.optional(v.string()), gone: v.optional(v.boolean()) });
 
@@ -3674,16 +3701,23 @@ export const putMemory = mutation({
 
 // The files changed after `after` (0 for all of them), a page at a time.
 // `seq` is the newest there is, so a runner knows when it has caught up.
+// Only for a runner the main Mac has switched on (API 144): any other runner
+// key gets no rows and no seq, and `access` says whether it was switched off
+// (it removes its copy) or never chosen (it leaves what it has). A runner
+// from before reads that as nothing new.
 export const memorySince = query({
   args: { key: v.string(), after: v.number() },
   returns: v.object({
     rows: v.array(v.object({ path: v.string(), hash: v.string(), text: v.string(), gone: v.optional(v.literal(true)), seq: v.number() })),
     more: v.boolean(),
     seq: v.number(),
+    access: v.optional(memoryAccess),
   }),
   handler: async (ctx, { key, after }) => {
-    await runnerAuth(ctx, key, 'memorySince');
-    return await memoryAfter(ctx, Number.isFinite(after) && after > 0 ? after : 0);
+    const caller = await runnerAuth(ctx, key, 'memorySince');
+    const access = caller.owner ? 'on' : await findMemoryAccess(ctx, caller.runnerId);
+    if (access !== 'on') return { rows: [], more: false, seq: 0, access };
+    return { ...(await memoryAfter(ctx, Number.isFinite(after) && after > 0 ? after : 0)), access };
   },
 });
 
@@ -3698,6 +3732,9 @@ export const offerMemory = mutation({
     const caller = await runnerAuth(ctx, key, 'offerMemory');
     await actAs(ctx, caller, runnerId);
     if (caller.owner) throw new ConvexError({ kind: 'badArgs', message: "the main Mac's memory is put up with putMemory" });
+    // A runner that reads no memory has nothing of it to send back, and one
+    // nobody chose shouldn't fill the main Mac's offers folder (API 144).
+    if ((await findMemoryAccess(ctx, runnerId)) !== 'on') throw forbidden('offer memory until the main Mac switches its memory on');
     checkMemoryBatch(files, true);
     const now = Date.now();
     let count = await offerCount(ctx, runnerId);
@@ -3741,6 +3778,43 @@ export const takeMemoryOffers = mutation({
       }
     }
     return null;
+  },
+});
+
+// API 144: whether a runner gets the main Mac's memory. The main Mac's key
+// only, and only for a runner with a live key of its own that has checked in
+// (the state is on its runners row): one on the main key is the main Mac's
+// own, and a box reads no memory at all (runnerAccess.ts BOX_CALLS).
+export const setRunnerMemoryAccess = mutation({
+  args: { key: v.string(), runnerId: v.string(), access: v.union(v.literal('on'), v.literal('off')) },
+  returns: memoryAccess,
+  handler: async (ctx, { key, runnerId, access }) => {
+    await runnerAuth(ctx, key, 'setRunnerMemoryAccess');
+    checkRunnerId(runnerId);
+    if (!(await hasLiveKey(ctx, runnerId))) throw new ConvexError({ kind: 'badArgs', message: `Runner ${runnerId} has no key of its own (tb runner list shows them), so there's no memory switch for it.` });
+    const row = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
+    if (!row) throw new ConvexError({ kind: 'badArgs', message: `Runner ${runnerId} hasn't connected yet: set this once it has.` });
+    if (row.box) throw new ConvexError({ kind: 'badArgs', message: "A virtual runner's box takes no shared memory." });
+    if (row.memoryAccess !== access) await ctx.db.patch('runners', row._id, { memoryAccess: access });
+    return access;
+  },
+});
+
+// Each runner the switch is for (a live key of its own, checked in, not a
+// box) and what the main Mac has said about it.
+export const listRunnerMemoryAccess = query({
+  args: { key: v.string() },
+  returns: v.array(v.object({ runnerId: v.string(), name: v.string(), access: memoryAccess })),
+  handler: async (ctx, { key }) => {
+    await runnerAuth(ctx, key, 'listRunnerMemoryAccess');
+    const keyed = new Set<string>();
+    for await (const k of ctx.db.query('runnerKeys')) if (!k.revokedAt) keyed.add(k.runnerId);
+    const out = [];
+    for await (const r of ctx.db.query('runners')) {
+      if (r.box || !keyed.has(r.runnerId)) continue;
+      out.push({ runnerId: r.runnerId, name: r.name, access: r.memoryAccess ?? ('unset' as const) });
+    }
+    return out;
   },
 });
 
@@ -3918,10 +3992,21 @@ const ATTEMPT = /^[A-Za-z0-9_-]{8,64}$/;
 // a finished one's. False if the machine refused (it isn't pending now).
 export async function failUntaken(ctx: MutationCtx, c: Doc<'commands'>, type: 'THREAD_ELSEWHERE' | 'SENDER_GONE', note: string): Promise<boolean> {
   if ((await command.send(ctx, c._id, { type })).status !== 'done') return false;
+  await cleanUntaken(ctx, c, note);
+  return true;
+}
+
+export async function cleanUntaken(ctx: MutationCtx, c: Doc<'commands'>, note: string): Promise<void> {
   await ctx.db.patch('commands', c._id, { args: finishedArgs(c.args), note });
   await endCommandFiles(ctx, c._id);
   for (const storageId of new Set(commandStorageIds(c.args))) await deleteIfUnused(ctx, storageId);
-  return true;
+}
+
+export async function canWake(ctx: QueryCtx, grant: CloudGrant): Promise<boolean> {
+  if (grant.expiresAt <= Date.now()) return false;
+  const id = ctx.db.normalizeId('runnerKeys', grant.keyId);
+  const key = id ? await ctx.db.get('runnerKeys', id) : null;
+  return key?.runnerId === grant.runnerId && key.revokedAt === undefined;
 }
 
 export const pendingCommands = query({
@@ -4939,9 +5024,10 @@ export const setThreadIndex = mutation({
 // the runner counts it reachable while it sleeps or starts (decision 6), and
 // `waiting` while a message wants it woken but its virtual runner has
 // maxBoxes up (boxes.ts wakeFor).
-const remoteRunner = v.object({ runnerId: v.string(), name: v.string(), icon: v.optional(v.string()), screen: v.optional(screenKept), lastSeenAt: v.number(), rpcUrl: v.optional(v.string()), followProblem: v.optional(v.string()), updateFailed: v.optional(updateFailedValidator), box: v.optional(v.object({ state: v.string(), waiting: v.optional(v.boolean()), unreachable: v.optional(v.boolean()), unsure: v.optional(v.boolean()), service: v.optional(v.string()), token: v.optional(v.union(v.literal('none'), v.literal('dead'))), login: v.optional(v.string()) })) });
+const remoteRunner = v.object({ runnerId: v.string(), wakeUntil: v.optional(v.number()), name: v.string(), icon: v.optional(v.string()), screen: v.optional(screenKept), lastSeenAt: v.number(), rpcUrl: v.optional(v.string()), followProblem: v.optional(v.string()), updateFailed: v.optional(updateFailedValidator), box: v.optional(v.object({ state: v.string(), waiting: v.optional(v.boolean()), unreachable: v.optional(v.boolean()), unsure: v.optional(v.boolean()), service: v.optional(v.string()), token: v.optional(v.union(v.literal('none'), v.literal('dead'))), login: v.optional(v.string()) })) });
 
 async function otherRunners(ctx: QueryCtx, runnerId: string) {
+  const grant = readGrant();
   const runners = [];
   for await (const r of ctx.db.query('runners')) {
     if (r.runnerId === runnerId) continue;
@@ -4955,6 +5041,7 @@ async function otherRunners(ctx: QueryCtx, runnerId: string) {
       ...(r.updateFailed !== undefined ? { updateFailed: r.updateFailed } : {}),
       ...(r.screen !== undefined ? { screen: r.screen } : {}),
       ...(r.box ? { box: await boxSummary(ctx, r) } : {}),
+      ...(!r.box && grant?.runnerId === r.runnerId && await canWake(ctx, grant) ? { wakeUntil: grant.expiresAt } : {}),
     });
   }
   return runners;
@@ -5144,8 +5231,9 @@ async function makeRunnerKey(ctx: MutationCtx, runnerId: string, name: string, o
     if (!row.revokedAt) await ctx.db.patch(row._id, { revokedAt: now });
   }
   // A new key shares no logins until the owner says (tb runner logins), as
-  // it may be a different Mac under the same id.
+  // it may be a different Mac under the same id. It gets no memory either.
   await dropRunnerLogins(ctx, runnerId);
+  await clearMemoryAccess(ctx, runnerId);
   await ctx.db.insert('runnerKeys', { runnerId, keyHash: await sha256(key), name: label, createdAt: now });
   // It's no longer the main key's runner: off the phone's default at once,
   // not when it next heartbeats (phone.ts mainRunner).
@@ -5191,8 +5279,9 @@ export const revokeRunnerKey = mutation({
       await ctx.db.patch(row._id, { revokedAt: Date.now() });
       n++;
     }
-    // What it shared goes with it (dropRunnerLogins).
+    // What it shared goes with it (dropRunnerLogins), and its memory switch.
     await dropRunnerLogins(ctx, runnerId);
+    await clearMemoryAccess(ctx, runnerId);
     return n;
   },
 });
@@ -5369,6 +5458,8 @@ export const auditRemove = mutation({
         } else if (r.kind === 'key') {
           await ctx.db.patch(row._id, { revokedAt: Date.now() });
           await dropRunnerLogins(ctx, row.runnerId);
+          // As revokeRunnerKey does: a key made for that id later starts from never chosen.
+          await clearMemoryAccess(ctx, row.runnerId);
           n++;
         } else {
           await ctx.db.delete(row._id);

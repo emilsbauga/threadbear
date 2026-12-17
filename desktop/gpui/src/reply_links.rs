@@ -421,9 +421,7 @@ impl ThreadPane {
 
     /// Whether the pane beside the transcript is this thread's: it is for
     /// the selected thread, but a sub-agent's transcript or a thread in a
-    /// panel of its own has none showing. On a project's page it's the
-    /// coordinator's (`pane_thread`): a PR link in its conversation went to
-    /// the browser until 26 Nov.
+    /// panel of its own has none showing.
     fn owns_pane(&self, cx: &App) -> bool {
         let Some(app) = self.composer.read(cx).app.upgrade() else {
             return false;

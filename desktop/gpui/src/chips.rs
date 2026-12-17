@@ -242,6 +242,10 @@ enum ChipKind {
         title: String,
         url: String,
     },
+    Task {
+        title: String,
+        id: String,
+    },
     Thread {
         title: String,
         id: String,
@@ -257,7 +261,9 @@ impl ChipKind {
     fn label(&self) -> String {
         match self {
             ChipKind::Picture(index) => format!("Picture {}", index + 1),
-            ChipKind::Card { title, .. } | ChipKind::Thread { title, .. } => title.clone(),
+            ChipKind::Task { title, .. }
+            | ChipKind::Card { title, .. }
+            | ChipKind::Thread { title, .. } => title.clone(),
             ChipKind::File { name, .. } => name.clone(),
         }
     }
@@ -268,6 +274,7 @@ impl ChipKind {
         match self {
             ChipKind::Picture(_) => "photo",
             ChipKind::Card { .. } => "square.text.square",
+            ChipKind::Task { .. } => "checklist",
             ChipKind::Thread { .. } => "bubble.left",
             ChipKind::File { name, .. } => crate::composer_inline::file_symbol(name),
         }
@@ -279,6 +286,7 @@ impl ChipKind {
         let kind = match self {
             ChipKind::Picture(_) => "picture",
             ChipKind::Card { .. } => "card",
+            ChipKind::Task { .. } => "task",
             ChipKind::Thread { .. } => "thread",
             ChipKind::File { .. } => "file",
         };
@@ -297,6 +305,10 @@ fn chip_kind(mention: &Mention) -> ChipKind {
         (MentionKind::Thread, Some(id)) => ChipKind::Thread {
             title: mention.title.clone(),
             id: id.to_owned(),
+        },
+        (MentionKind::Task, _) => ChipKind::Task {
+            title: mention.title.clone(),
+            id: mention.url.trim_start_matches("task:").to_owned(),
         },
         (MentionKind::File, _) => ChipKind::File {
             name: mention.title.clone(),
@@ -663,6 +675,12 @@ impl ThreadPane {
                     .on_click(move |_, _, cx| open_gate::open_file(&path, origin, cx))
                     .children(shown)
             }
+            ChipKind::Task { id, .. } => {
+                if let Some(task) = crate::task_pills::Pill::find_task_pill(&id, cx) {
+                    return crate::task_pills::pill(key.to_string(), &task, cx).into_any_element();
+                }
+                chip.cursor_default().tip("Task unavailable")
+            }
             ChipKind::Thread { id, .. } => {
                 let shown = card_shown(&key, QUICK)
                     .then(|| self.thread_card_for(&id, cx))
@@ -781,7 +799,7 @@ pub(crate) fn peek_command(
                     .map(|image| format!("{}={}", kind.label(), image.path)),
                 ChipKind::Card { url, .. } => Some(format!("{}={url}", kind.label())),
                 ChipKind::File { path, .. } => Some(format!("{}={path}", kind.label())),
-                ChipKind::Thread { .. } => None,
+                ChipKind::Task { .. } | ChipKind::Thread { .. } => None,
             })
             .collect();
         return Ok(json!(if lines.is_empty() {

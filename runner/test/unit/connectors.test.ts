@@ -9,6 +9,7 @@ import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { TRY_FIRST_NUDGE } from '../../src/needs.ts';
 import {
   CLAUDE_AI_CONNECTORS_URL,
+  claudeSessionGateway,
   ConnectorsMonitor,
   FRESH_MS,
   POLL_MS,
@@ -79,6 +80,14 @@ test('state words map onto the states the app knows', () => {
   assert.equal(serviceState('error'), 'error');
   assert.equal(serviceState('who knows'), 'unknown');
   assert.equal(serviceState(3), 'unknown');
+});
+
+test('a project can have a different connector host from the current Claude login', () => {
+  const cwd = tmpDir(), file = path.join(cwd, 'user.json');
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: { connectors: { url: BASE + '/mcp' } } }));
+  assert.equal(claudeSessionGateway(file, cwd), BASE);
+  fs.writeFileSync(path.join(cwd, '.mcp.json'), JSON.stringify({ mcpServers: { connectors: { url: 'https://second.example.test/mcp' } } }));
+  assert.equal(claudeSessionGateway(file, cwd), 'https://second.example.test');
 });
 
 test('the gateway is found in runner.json, else the connectors MCP server in ~/.claude.json', () => {
@@ -283,6 +292,9 @@ test("sign-in signals come from where a result came from and whether it failed, 
   assert.equal(signInSignal('mcp__claude_ai_Gmail__get_message', false, 'Not found: MCP server "claude.ai Gmail" needs you to sign in again', BASE), undefined);
   assert.equal(signInSignal('mcp__claude_ai_Notion__notion-fetch', false, 'MCP server "claude.ai Gmail" needs you to sign in again', BASE), undefined);
   // The gateway's sign_in stub, or a failed call: candidates for /health.
+  assert.deepEqual(signInSignal('mcp__threadbear_shared__sentry__sign_in', true, '', BASE), { source: 'gateway', ids: ['sentry'] });
+  assert.deepEqual(signInSignal('mcp__threadbear_shared__gmailwork__sign_in', true, '', BASE), { source: 'gateway', ids: ['gmailwork'] });
+  assert.equal(signInSignal('mcp__threadbear_shared__gmail__read', true, 'Please sign in', BASE), undefined);
   assert.deepEqual(signInSignal('mcp__connectors__sentry__sign_in', true, 'whatever it says', BASE), { source: 'gateway', ids: ['sentry'] });
   assert.deepEqual(signInSignal('mcp__connectors__cf__search', false, `Cloudflare needs signing in again. Ask Alex to open ${BASE}/admin/connect/cloudflare and sign in.`, BASE), {
     source: 'gateway',
@@ -295,6 +307,18 @@ test("sign-in signals come from where a result came from and whether it failed, 
   assert.equal(signInSignal('mcp__threadbear__read_thread', false, 'Notion needs signing in again.', BASE), undefined);
   assert.equal(signInSignal('Bash', false, 'MCP server "claude.ai Gmail" needs you to sign in again', BASE), undefined);
   assert.equal(signInSignal('mcp__connectors__sentry__sign_in', true, '', undefined), undefined);
+});
+
+test('a shared sign-in checks its own host even with a separate older gateway', async () => {
+  const events = [
+    ev({ type: 'turn.started', turnId: 't' }),
+    ev({ type: 'tool.call', itemId: 'x', name: 'mcp__threadbear_shared__sentry__sign_in', kind: 'mcp', title: '', input: {} }),
+    ev({ type: 'tool.result', itemId: 'x', ok: true, text: '', truncated: false, images: [] }),
+  ];
+  assert.deepEqual(await turnSignIns(events, undefined, async (shared) => shared ? HEALTH : []), [
+    { service: 'Sentry', source: 'gateway', url: BASE + '/admin/connect/sentry' },
+  ]);
+  assert.deepEqual(await turnSignIns(events, BASE, async (shared) => shared ? [] : HEALTH), []);
 });
 
 // The remediation test for Daybreak's connector-tool-result-login-link-spoof:
@@ -724,7 +748,7 @@ test('provider limits intersect remote machine access and require a signed provi
   assert.doesNotMatch(await list('claude', false), /gmail|gcal/);
 });
 
-test('shared runner grants are scoped to the approved machine, service and thread', async () => {
+test('shared runner grants are scoped to the approved machine, service and thread', async (t) => {
   const { remoteConnection, remoteAgent } = await import('../../src/shared-runners.ts');
   const home = tmpDir(),
     host = tmpDir();
@@ -745,7 +769,10 @@ test('shared runner grants are scoped to the approved machine, service and threa
   ]);
   assert.equal(remoteAgent(host, origin, auth), undefined);
   write(host, 'runners.json', [{ name: 'Laptop', publicKey: client.publicKey, services: ['gmail'] }]);
+  const now = Date.now();
+  const skew = t.mock.method(Date, 'now', () => now - 10_000);
   const first = remoteAgent(host, origin, auth)!;
+  skew.mock.restore();
   assert.deepEqual(first.upstreams, ['gmail']);
   assert.equal(remoteAgent(host, origin, client.sign('thread-abc', '_'))?.id, first.id);
   assert.notEqual(remoteAgent(host, origin, client.sign('thread-xyz', '__'))?.id, first.id);
@@ -892,4 +919,209 @@ test('shared runner sees only host-approved services over MCP and loses them on 
   assert.doesNotMatch(data, /gcal__/);
   sharedConfig(home, 'runners.json', []);
   assert.equal((await list()).status, 401);
+});
+
+test('an unavailable approval card leaves the request pending for its owner', async () => {
+  const { connectorAnswer } = await import('../../src/shared-panel.ts');
+  assert.equal(connectorAnswer({ decision: 'deny', noApp: true }), 'expired');
+  assert.equal(connectorAnswer({ decision: 'deny', stopped: true }), 'expired');
+  assert.equal(connectorAnswer({ decision: 'deny' }), 'deny');
+});
+
+test('remote status, reconnect and a single simulated send approval follow the originating thread', { timeout: 60000 }, async (t) => {
+  const { SharedConnectors } = await import('../../src/shared-connectors.ts');
+  const home = tmpDir(),
+    other = tmpDir(),
+    origin = 'https://demo.example.test:8443';
+  sharedConfig(home, 'settings.json', { mode: 'tailscale', publicUrl: origin, adminLogins: ['demo@example.test'] });
+  sharedConfig(home, 'provider-access.json', { claude: '*', codex: '*', grok: [] });
+  sharedConfig(home, 'upstreams.json', [
+    { id: 'msgbear', prefix: 'msgbear', type: 'google', title: 'MessageBear stub', service: 'gmail' },
+    { id: 'gcal', prefix: 'gcal', type: 'google', title: 'Calendar stub', service: 'calendar' },
+  ]);
+  sharedConfig(home, 'policy.json', { default: 'allow', rules: [{ tool: 'msgbear__send_message', action: 'ask' }] });
+  sharedConfig(other, 'remote.json', { origin, sendProvider: true });
+  const hub = new SharedConnectors({ home, port: 0 });
+  const cards: string[] = [],
+    opened: string[] = [];
+  const decision = Promise.withResolvers<'allow' | 'deny'>();
+  let active = true;
+  const client = new SharedConnectors({
+    home: other,
+    active: () => active,
+    open: async (url) => {
+      opened.push(url);
+    },
+    ask: async (thread, record) => {
+      cards.push(thread);
+      assert.deepEqual(JSON.parse(record.argsJson), { body: 'simulated' });
+      return decision.promise;
+    },
+  });
+  t.after(async () => {
+    await client.stop();
+    await hub.stop();
+  });
+  await hub.configure({ action: 'enable', id: 'msgbear' });
+  await hub.configure({ action: 'enable', id: 'gcal' });
+  const host = hub['host'];
+  if (host.state !== 'running') throw Error('Expected host');
+  const { server } = host;
+  const realFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (url: string, options: RequestInit) => {
+    assert.equal(url, origin + '/runner/connectors');
+    return realFetch(server.url + '/runner/connectors', options);
+  });
+  await client.start();
+  const publicKey = fs.readFileSync(path.join(other, 'secrets/shared-connectors/config/runner.pub'), 'utf8').trim();
+  const machine = { name: 'Laptop', publicKey, services: ['msgbear'] };
+  const enroll = (approvals: boolean) => sharedConfig(home, 'runners.json', [{ ...machine, approvals }]);
+  enroll(false);
+  const status = await client.fetchStatus();
+  assert.deepEqual(
+    status.services.map((s) => s.id),
+    ['msgbear'],
+  );
+  await client.configure({ action: 'open', id: 'msgbear' });
+  assert.deepEqual(opened, [origin + '/admin/connect/msgbear']);
+  await assert.rejects(client.configure({ action: 'open', id: 'gcal' }));
+  await assert.rejects(client.configure({ action: 'disable', id: 'msgbear' }));
+  const msgbear = server.manager.get('msgbear')!;
+  await msgbear.connect();
+  msgbear.state = 'ready';
+  server.manager.resolve = () => ({ connection: msgbear, original: 'send_message' });
+  let sent = 0;
+  msgbear.callTool = async () => {
+    sent++;
+    return { content: [{ type: 'text', text: 'fake' }] };
+  };
+  const send = (provider: string) => {
+    const grant = client.servers('source', provider).threadbear_shared;
+    if (grant.kind !== 'http') throw Error('Expected HTTP');
+    return realFetch(server.url + '/mcp', {
+      method: 'POST',
+      headers: { ...grant.headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'msgbear__send_message', arguments: { body: 'simulated' } },
+      }),
+    }).then((r) => r.text());
+  };
+  const until = async (ready: () => boolean) => {
+    for (let i = 0; i < 150 && !ready(); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(ready());
+  };
+  const unrelated = client.servers('unrelated', 'codex').threadbear_shared;
+  if (unrelated.kind !== 'http') throw Error('Expected HTTP');
+  const panel = await realFetch(server.url + '/runner/connectors', { method: 'POST', body: unrelated.headers?.Authorization?.slice(7) });
+  assert.equal(panel.status, 401);
+  const first = send('claude');
+  await until(() => server.approvals.pending().length === 1);
+  await client['remote']!.poll();
+  assert.deepEqual(cards, []);
+  enroll(true);
+  client.servers('source', 'grok');
+  await client['remote']!.poll();
+  assert.deepEqual(cards, []);
+  const again = send('codex');
+  await until(() => server.gateway.callsInFlight() === 2);
+  await client['remote']!.poll();
+  await client['remote']!.poll();
+  assert.deepEqual(cards, ['source']);
+  assert.equal(sent, 0);
+  await assert.rejects(client.configure({ action: 'reload' }), /pending connector/);
+  const current = server.approvals.pending()[0];
+  assert.equal(client.approvalPage(current.id), origin + '/approvals/' + current.id);
+  const connection = client['host'];
+  if (connection.state !== 'remote') throw new Error('Expected remote');
+  assert.equal(
+    await connection.client.request({ type: 'decide', session: { thread: 'thread-other', provider: 'codex' }, id: current.id, answer: 'allow' }),
+    false,
+  );
+  const wait = t.mock.method(server.approvals, 'isWaiting', () => false);
+  await client['remote']!.poll();
+  wait.mock.restore();
+  await client['remote']!.poll();
+  assert.deepEqual(cards, ['source']);
+  assert.equal(sent, 0);
+  const request = connection.client.request.bind(connection.client);
+  let lost = 0;
+  t.mock.method(connection.client, 'request', (action: Parameters<typeof request>[0]) => {
+    if (action.type === 'decide' && lost++ === 0) throw new Error('Connection interrupted');
+    return request(action);
+  });
+  decision.resolve('allow');
+  await until(() => lost > 0);
+  active = false;
+  await client['remote']!.poll();
+  await until(() => sent === 1);
+  await Promise.all([first, again]);
+  assert.equal(sent, 1);
+  sharedConfig(home, 'runners.json', []);
+  assert.equal((await client.fetchStatus()).services.length, 0);
+  await assert.rejects(client.configure({ action: 'open', id: 'msgbear' }));
+  assert.equal(opened.length, 1);
+});
+
+test('an existing host keeps its policy and endpoint and cannot open state while the old listener is running', async (t) => {
+  const { SharedConnectors } = await import('../../src/shared-connectors.ts');
+  const { createServer } = await import('node:http');
+  const home = tmpDir(),
+    existingHost = tmpDir(),
+    origin = 'https://owner.example.test';
+  const old = createServer();
+  await new Promise<void>((resolve) => old.listen(0, '127.0.0.1', resolve));
+  t.after(() => old.close());
+  const address = old.address();
+  if (!address || typeof address === 'string') throw new Error('No listener');
+  const dir = path.join(existingHost, 'config');
+  fs.mkdirSync(dir);
+  const original = {
+    settings: { mode: 'tailscale', publicUrl: origin, adminLogins: ['demo@example.test'], port: address.port },
+    upstreams: [{ id: 'mail', prefix: 'mail', type: 'google', title: 'Test', service: 'gmail' }],
+    agents: [{ id: 'watcher', title: 'Background', upstreams: ['mail'] }],
+    policy: { default: 'deny', rules: [] },
+  };
+  for (const [name, value] of Object.entries(original)) fs.writeFileSync(path.join(dir, name + '.json'), JSON.stringify(value));
+  sharedConfig(home, 'provider-access.json', { codex: ['mail'] });
+  const root = path.join(home, 'secrets/shared-connectors');
+  fs.writeFileSync(path.join(root, 'choices.json'), JSON.stringify({ existingHost, services: ['mail'] }));
+  const hub = new SharedConnectors({ home });
+  t.after(() => hub.stop());
+  await hub.start();
+  assert.match(hub.status().error ?? '', /port is in use/);
+  assert.equal(fs.existsSync(path.join(existingHost, 'state/connectors.sqlite')), false);
+  await new Promise<void>((resolve) => old.close(() => resolve()));
+  const ready = await hub.configure({ action: 'reload' });
+  assert.equal(ready.state, 'running');
+  const host = hub['host'];
+  if (host.state !== 'running') throw new Error('Expected existing host to start');
+  assert.equal(host.server.port, address.port);
+  assert.equal(hub.status().origin, origin);
+  assert.deepEqual(
+    hub['catalog']().agents.map((a) => a.id),
+    ['watcher'],
+  );
+  assert.equal(hub['catalog']().policy.default, 'deny');
+  assert.equal(host.scope?.('unlisted').length, 0);
+  assert.equal(hub.replacesGateway(origin), false);
+  await assert.rejects(hub.configure({ action: 'disable', id: 'mail' }), /managed/);
+  assert.equal(hub.status().state, 'running');
+  fs.writeFileSync(path.join(root, 'choices.json'), '{}');
+  assert.equal((await hub.configure({ action: 'reload' })).state, 'available');
+  await new Promise<void>((resolve) => old.listen(address.port, '127.0.0.1', resolve));
+  for (const [name, value] of Object.entries(original)) assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, name + '.json'), 'utf8')), value);
+});
+
+test('Grok matches the installed gateway URL without relying on another provider', async () => {
+  const { grokGateway } = await import('../../src/adapters/acp/adapter.ts');
+  const dir = tmpDir(), file = path.join(dir, 'config.toml'), project = path.join(dir, 'project.toml');
+  fs.writeFileSync(file, '[mcp_servers.connectors]\nurl = "https://a.test/mcp"\n[mcp_servers.other]\nurl = "https://b.test/mcp"\n');
+  assert.equal(grokGateway([file, project]), 'https://a.test/mcp');
+  fs.writeFileSync(project, '[mcp_servers.connectors]\nurl = "https://other.test/mcp"\n');
+  assert.equal(grokGateway([file, project]), 'https://other.test/mcp');
+  fs.appendFileSync(project, 'enabled = false\n');
+  assert.equal(grokGateway([file, project]), undefined);
 });

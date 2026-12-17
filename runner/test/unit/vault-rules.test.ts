@@ -857,7 +857,7 @@ test('Codex and the injected providers get every approved topic whole; Claude an
   const cwd = path.join(t.home, 'app');
   fs.mkdirSync(cwd);
   const hooks = runnerVaultHooks(t.vault, { on: () => true, home: t.home, rules: (rec) => rulesForThread({ vaultRules: t.rules, vault: t.vault, home: t.home, provider: rec.provider ?? 'claude', env: {} }) });
-  const brief = (provider: string, projectsOnly = false) => hooks.memoryBrief({ cwd, provider }, { role: 'normal', projectIds: projectsOnly ? ['p_1'] : [], ...(projectsOnly ? { projectsOnly } : {}) })?.text ?? '';
+  const brief = (provider: string, projectsOnly = false) => hooks.memoryBrief({ cwd, provider }, { projectIds: projectsOnly ? ['p_1'] : [], ...(projectsOnly ? { projectsOnly } : {}) })?.text ?? '';
   const topics = /## Rule Topic: ~\/\.claude\/rule-topics\/deploy\.md\n- Never on Fridays\.\n\n## Rule Topic: ~\/\.claude\/rule-topics\/testing\.md\n- Test first\./;
 
   // Codex: the core natively, every topic whole, once.

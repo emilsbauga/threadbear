@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FakeAccounts, FakeAdapter, makeHarness, tick, tmpDir, withCodex } from '../helpers/fakes.ts';
+import { nullLogger } from '../../src/log.ts';
 import { checkSequence, checkSummary } from '../helpers/protocol-check.ts';
 import { makePng } from '../helpers/png.ts';
 import { AGENT_MESSAGE_PREFIX, RpcError, type ModelChoice } from '../../src/protocol.ts';
@@ -1277,6 +1278,29 @@ test("a model list that couldn't be read is read again a while later, and again 
   await tick();
   assert.equal(calls, 3, 'its install changed');
   assert.deepEqual(models(), [opus, sonnet]);
+});
+
+test("Antigravity refusing its sign-in on a locked Mac isn't a warning; unlocked it still is", async () => {
+  const agy = new FakeAdapter('antigravity');
+  const warned: string[] = [];
+  const told: string[] = [];
+  let locked = true;
+  agy.models = async () => {
+    throw Object.assign(new Error('Authentication required'), { name: 'AcpRpcError' });
+  };
+  const h = makeHarness(undefined, {}, {
+    adapters: { antigravity: agy },
+    accounts: new FakeAccounts([{ id: 'antigravity-main', provider: 'antigravity', title: 'Gemini', configDir: '/tmp/agy' }]),
+    log: { ...nullLogger, warn: (m) => warned.push(m), info: (m) => told.push(m) },
+    screenLocked: async () => locked,
+  });
+  await h.runner.probeModels();
+  assert.deepEqual(warned, []);
+  assert.ok(told.some((m) => /model list/.test(m)));
+  locked = false;
+  h.clock.advance(MODEL_LIST_RETRY_MS);
+  await h.runner.probeModels();
+  assert.deepEqual(warned, ['could not read the model list']);
 });
 
 test("a login's model list is read again an hour on, so a model the lab adds turns up without a restart", async () => {
@@ -3374,4 +3398,31 @@ test('OpenCode choices reach the picker while the same probe is still reading ef
   assert.equal(h.runner.checkSettings(login(), choice.id, 'low').effort, undefined);
   // The probe ended before checking the other model's cached options.
   assert.equal(h.runner.checkSettings(login(), later.id, 'high').effort, 'high');
+});
+
+// Project coordinators were removed on 16 Dec 2026. What they left in the
+// data dir still loads: a coordinator's own thread as an ordinary one, with
+// the fields only they wrote ignored, and a hidden helper's not at all.
+test("threads left by project coordinators: the coordinator's is an ordinary thread, a hidden helper's stays on disk unloaded", () => {
+  const h = makeHarness();
+  const coordinator = h.runner.create({ text: 'Keep the project moving', accountId: 'claude-3' }).thread;
+  h.adapter.last.init();
+  h.adapter.last.result('completed');
+  const helper = h.runner.create({ text: 'Check pantry stock', accountId: 'claude-3' }).thread;
+  h.adapter.last.init();
+  h.adapter.last.result('completed');
+  h.runner.flush();
+  const file = (id: string) => path.join(h.store.threadDir(id), 'thread.json');
+  const edit = (id: string, extra: Record<string, unknown>) => fs.writeFileSync(file(id), JSON.stringify({ ...JSON.parse(fs.readFileSync(file(id), 'utf8')), ...extra }));
+  edit(coordinator.id, { carriedFrom: 3, queue: [], coordinatorProjectId: 'p_pantry' });
+  edit(helper.id, { coordinatorHelperFor: 'p_pantry' });
+  fs.writeFileSync(path.join(h.home, 'coordinators.json'), '{"coordinators":[]}');
+  const back = h.restart();
+  assert.deepEqual(back.runner.list(['inbox', 'snoozed', 'archived']).map((t) => t.id), [coordinator.id]);
+  assert.equal('coordinatorProjectId' in back.runner.get(coordinator.id), false);
+  back.runner.send(coordinator.id, 'still there?');
+  assert.equal(back.adapter.last.sent.at(-1)!.text.endsWith('still there?'), true, 'it takes a message like any thread');
+  assert.throws(() => back.runner.get(helper.id));
+  assert.equal(JSON.parse(fs.readFileSync(file(helper.id), 'utf8')).coordinatorHelperFor, 'p_pantry', 'left as it was');
+  assert.equal(fs.readFileSync(path.join(h.home, 'coordinators.json'), 'utf8'), '{"coordinators":[]}', 'nothing reads or clears it');
 });

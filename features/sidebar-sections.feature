@@ -154,14 +154,6 @@ Feature: Section headings in the sidebar
     And the row "Add dark mode to the dashboard" says "Waiting for the app update" on the right
 
   # The Swift app is frozen (AGENTS.md, "The GPUI port"), so only the GPUI app has these.
-  @sidebar.sections @coordinators
-  Scenario: Starred appears above Inbox and quiet idle coordinators rest under Hibernating
-    When I hover the row "Morning brief"
-    And I press the row button "Star: keep at the top"
-    Then the "Starred" section lists "Morning brief"
-    And the "Starred" section comes before the "Inbox" section
-    And the "Inbox" section comes before the "Hibernating" section
-
   @sidebar.sections
   Scenario: Dragging a section heading folds open sections, reorders them live, and remembers the order
     When I hover the row "Morning brief"

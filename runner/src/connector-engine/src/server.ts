@@ -4,6 +4,7 @@
 import type { AddressInfo } from "node:net";
 import type { Server as HttpServer } from "node:http";
 
+import { bodyLimit } from "hono/body-limit";
 import { serve } from "@hono/node-server";
 
 import { Approvals, HOLD_MS } from "./approvals.ts";
@@ -32,6 +33,7 @@ const DRAIN_MS = 3_000;
 
 export type ServerOptions = {
   localAgent?: (token: string) => import("./config.ts").AgentConfig | undefined;
+  panel?: (token: string, manager: UpstreamManager, approvals: Approvals) => Response;
   canResume?: GatewayDeps["canResume"];
   onHeld?: (record: import("./db.ts").ApprovalRecord) => void;
   layout: Layout;
@@ -72,9 +74,7 @@ export type RunningServer = {
 };
 
 export async function startServer(options: ServerOptions): Promise<RunningServer> {
-  const log = options.log ?? consoleLogger;
   const layout = options.layout;
-  ensureLayout(layout);
   const config =
     options.config ??
     loadConfig(layout, { allowLoopbackHttp: options.allowLoopbackUpstreams });
@@ -88,9 +88,40 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       adminLogins: options.adminLogins,
       ownerName: options.ownerName,
     });
-  const { publicUrl, host, mode } = settings;
+  // Own the configured socket before opening the profile. This also protects
+  // an in-place upgrade from opening a still-running gateway's database.
+  let app: ReturnType<typeof createApp> | undefined;
+  const server = await new Promise<HttpServer>((resolve, reject) => {
+    const created = serve(
+      {
+        fetch: (req, env) => app ? app.fetch(req, env) : new Response(null, { status: 503 }),
+        port: settings.port, hostname: settings.host,
+        // The MCP SDK checks instanceof Response on upstream OAuth replies.
+        overrideGlobalObjects: false,
+      },
+      () => resolve(created as HttpServer),
+    ) as HttpServer;
+    created.once("error", reject);
+  });
+  let store: Store | undefined;
+  try {
+    ensureLayout(layout);
+    store = new Store(layout.db);
+    return run(options, config, settings, store, server, (ready) => { app = ready; });
+  } catch (error) {
+    server.close();
+    store?.close();
+    throw error;
+  }
+}
 
-  const store = new Store(layout.db);
+function run(
+  options: ServerOptions, config: Config, settings: Settings, store: Store,
+  server: HttpServer, ready: (app: ReturnType<typeof createApp>) => void,
+): RunningServer {
+  const log = options.log ?? consoleLogger;
+  const layout = options.layout;
+  const { publicUrl, host, mode } = settings;
   const approvals = new Approvals(store, { log });
   const fetchGuarded = createGuardedFetch({ allowLoopback: options.allowLoopbackUpstreams });
   const manager = new UpstreamManager(config.upstreams, {
@@ -151,21 +182,14 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     uploadsDir: layout.uploadsDir,
   });
 
-  const server = await new Promise<HttpServer>((resolve, reject) => {
-    // overrideGlobalObjects: false keeps the real global Response. Hono's
-    // replacement breaks the MCP SDK's `instanceof Response` checks on fetch
-    // results (it then misreads OAuth error responses).
-    const created = serve(
-      { fetch: app.fetch, port: settings.port, hostname: host, overrideGlobalObjects: false },
-      () => resolve(created as HttpServer),
-    ) as HttpServer;
-    created.once("error", reject);
-  }).catch(async (error: unknown) => {
-    await mcp.close();
-    await manager.stop();
-    store.close();
-    throw error;
-  });
+  if (options.panel && mode === "tailscale") {
+    const panel = options.panel;
+    app.post("/runner/connectors", bodyLimit({ maxSize: 16384 }), async (c) => {
+      if (closing) return c.body(null, 503);
+      return panel(await c.req.text(), manager, approvals);
+    });
+  }
+
   const port = (server.address() as AddressInfo).port;
   const url = `http://${host}:${port}`;
 
@@ -185,6 +209,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   const expireTimer = setInterval(() => approvals.expireDue(), EXPIRE_INTERVAL_MS);
   expireTimer.unref();
 
+  ready(app);
   manager.start();
   log.info(
     `connectors ${VERSION} listening on ${url} in ${mode} mode, public URL ${publicUrl}, data in ${layout.root}, config in ${layout.configDir}, ` +

@@ -1096,6 +1096,93 @@ final class AppModel {
     /// waits behind any sync it's in the middle of, and on 7 Nov the sheet's
     /// spinner sat there 22 seconds after the M5's runner had restarted.
     private(set) var starting: [StartingThread] = []
+    private var startStore: StartStore?
+    private var receivedTargets = false
+    var canQueueText: Bool { startStore?.supported == true }
+    var startTargets: [PhoneRunner] {
+        receivedTargets || !canQueueText ? runners : startStore?.targets ?? []
+    }
+    var canPickStartTarget: Bool { canChooseRunner || (canQueueText && startTargets.count > 1) }
+
+    private func rememberTargets() {
+        guard let apiVersion, receivedTargets else { return }
+        do { try startStore?.remember(runners, supported: apiVersion >= 142) }
+        catch { report(error) }
+    }
+
+    private func saveStarts() throws {
+        startStore?.pending = starting.compactMap(\.textStart)
+        try startStore?.save()
+    }
+
+    func queueText(_ message: String, draft: NewThreadDraft) throws -> String {
+        let start = TextStart(message: message, runnerId: draft.runnerId, settings: draft.settings)
+        starting.insert(StartingThread(start), at: 0)
+        do { try saveStarts() } catch {
+            starting.removeFirst()
+            startStore?.pending.removeAll { $0.id == start.id }
+            throw error
+        }
+        latestStart = start.id
+        resumeStarts()
+        return start.id
+    }
+
+    private func resumeStarts() {
+        for row in starting.reversed() where row.failed == nil && startingTasks[row.id] == nil {
+            if let start = row.textStart {
+                switch start.delivery {
+                case .accepted(let command): watchStarting(row.id, command: command)
+                case .local, .submitting:
+                    if connected, let client = backend as? ConvexBackend { submitStart(start, client: client) }
+                case .failed: break
+                }
+            } else { watchStarting(row.id) }
+        }
+    }
+
+    private func submitStart(_ start: TextStart, client: ConvexBackend) {
+        var request = start
+        let id = request.id
+        guard let key = request.beginSubmission(), let i = starting.firstIndex(where: { $0.id == id }) else { return }
+        starting[i].textStart = request
+        do { try saveStarts() } catch {
+            starting[i].textStart = start
+            report(error)
+            return
+        }
+        startingTasks[id] = Task { [weak self] in
+            var delay: Duration = .seconds(1)
+            while !Task.isCancelled {
+                do {
+                    let command = try await client.submitStart(request, key: key)
+                    guard !Task.isCancelled, let self, let i = self.starting.firstIndex(where: { $0.id == id }) else { return }
+                    self.starting[i].textStart?.accept(command)
+                    self.persistStarts()
+                    self.watchStarting(id, command: command)
+                    return
+                } catch {
+                    guard !Task.isCancelled, let self, let i = self.starting.firstIndex(where: { $0.id == id }) else { return }
+                    if case TransportError.network = error {
+                        try? await Task.sleep(for: delay)
+                        delay = min(delay * 2, .seconds(30))
+                        continue
+                    }
+                    self.startingTasks[id] = nil
+                    self.starting[i].failed = error.localizedDescription
+                    self.starting[i].textStart?.fail(error.localizedDescription)
+                    self.persistStarts()
+                    self.report(error)
+                    return
+                }
+            }
+        }
+    }
+
+    private func persistStarts() {
+        do { try saveStarts() } catch { report(error) }
+    }
+
     private var startingTasks: [String: Task<Void, Never>] = [:]
     /// A thread that started soon after it was asked for, for the inbox to
     /// open as the sheet used to. One that took longer (its Mac was asleep)
@@ -1117,6 +1204,7 @@ final class AppModel {
     func dropStarting(_ id: String) {
         startingTasks.removeValue(forKey: id)?.cancel()
         starting.removeAll { $0.id == id }
+        if startStore?.pending.contains(where: { $0.id == id }) == true { persistStarts() }
     }
 
     /// A failed one back in the new thread sheet as it was: words, photos,
@@ -1132,10 +1220,10 @@ final class AppModel {
         retryDraft = row.draft
     }
 
-    private func watchStarting(_ id: String) {
+    private func watchStarting(_ id: String, command: String? = nil) {
         guard let backend else { return }
         startingTasks[id]?.cancel()
-        startingTasks[id] = follow(backend.command(id)) { $0.startingChanged(id, $1) }
+        startingTasks[id] = follow(backend.command(command ?? id)) { $0.startingChanged(id, $1) }
     }
 
     private func startingChanged(_ id: String, _ status: CommandStatus?) {
@@ -1146,6 +1234,10 @@ final class AppModel {
             if id == latestStart, Date.now.timeIntervalSince(row.startedAt) < 60 { justStarted = (id, threadId) }
         } else if status?.state == .failed {
             starting[i].failed = status?.note ?? "The runner couldn't start it."
+            if let note = starting[i].failed, starting[i].textStart != nil {
+                starting[i].textStart?.fail(note)
+                persistStarts()
+            }
             for photo in starting[i].draft.photos { photo.upload = nil }
             startingTasks.removeValue(forKey: id)?.cancel()
         } else if status == nil || status?.state == .done {
@@ -2084,6 +2176,8 @@ final class AppModel {
         resetUserPrefsSync()
         clearLocalSyncedPrefs()
         UserDefaults.standard.removeObject(forKey: "syncedPrefsDeploymentURL")
+        startStore = nil
+        do { try StartStore.clear() } catch { report(error) }
         PairingStore.clear()
         // Pairing again keeps the runner keys its link carries afresh.
         KeychainRunnerKeyStore.clearAll()
@@ -2320,6 +2414,23 @@ final class AppModel {
             ?? UserDefaults.standard.string(forKey: "syncedPrefsDeploymentURL")
         let nextURL = pairing?.deploymentURL.absoluteString
         let sameDeployment = !isFake && nextURL != nil && nextURL == previousURL
+        if self.pairing != pairing || (backend is FakeBackend) != isFake {
+            startStore = nil
+            starting = []
+            latestStart = nil
+            retryDraft = nil
+            justStarted = nil
+            runners = []
+            apiVersion = nil
+            receivedTargets = false
+            if let pairing {
+                do {
+                    startStore = try StartStore.load(pairing)
+                    starting = startStore?.pending.map { StartingThread($0) } ?? []
+                } catch { report(error) }
+            }
+        }
+        connected = backend is FakeBackend
         self.pairing = pairing
         isFake = backend is FakeBackend
         authProblem = nil
@@ -2343,6 +2454,8 @@ final class AppModel {
         tasks.append(follow(backend.runners()) { model, list in
             model.liveRunnersEpoch += 1
             model.receiveRunners(list)
+            model.receivedTargets = true
+            model.rememberTargets()
             if !model.isFake { model.watchdog.runnersDelivered(list, at: .now) }
         })
         tasks.append(follow(backend.projects()) { model, list in
@@ -2352,7 +2465,11 @@ final class AppModel {
         followLists()
         tasks.append(follow(backend.accounts()) { $0.accounts = $1 })
         tasks.append(Task { [weak self] in
-            for await up in backend.connectionStates() { self?.connected = up }
+            for await up in backend.connectionStates() {
+                guard !Task.isCancelled else { return }
+                self?.connected = up
+                if up { self?.resumeStarts() }
+            }
         })
         tasks.append(Task { [weak self] in
             guard let identity = try? await backend.me() else {
@@ -2364,8 +2481,10 @@ final class AppModel {
             // asked for phone:wakes, and one since never reads every schedule
             // whole (Backend.wakes says why).
             if !Task.isCancelled, let self { self.followWakes(backend, small: (identity.apiVersion ?? 0) >= BackendCompatibility.wakesAPIVersion) }
+            guard !Task.isCancelled else { return }
             self?.backendProblem = BackendCompatibility.problem(identity)
             self?.apiVersion = identity.apiVersion ?? 0
+            self?.rememberTargets()
             self?.siteSaid = identity.site
             // The inbox started before this was known: over to following its
             // changes. The list on screen stays until the new one answers.
@@ -2405,7 +2524,7 @@ final class AppModel {
                 })
             }
         })
-        for row in starting where row.failed == nil { watchStarting(row.id) }
+        resumeStarts()
         if registerPush, let apnsToken { register(apnsToken) }
     }
 
@@ -2472,7 +2591,7 @@ final class AppModel {
             while !Task.isCancelled {
                 do {
                     for try await value in stream() {
-                        guard let self else { return }
+                        guard !Task.isCancelled, let self else { return }
                         apply(self, value)
                         delay = .seconds(1)
                     }
@@ -2654,7 +2773,7 @@ enum Keychain {
 /// A new thread on its way (AppModel.starting): what was asked, until the
 /// runner has made it, or why it couldn't.
 struct StartingThread: Identifiable {
-    /// The create command's id.
+    /// Stable local id for text, command id for media.
     let id: String
     /// What went to the runner, photos as "Picture 1" chips' text.
     let message: String
@@ -2662,6 +2781,25 @@ struct StartingThread: Identifiable {
     let draft: NewThreadDraft
     let startedAt: Date
     var failed: String?
+    var textStart: TextStart?
+
+    var onPhone: Bool {
+        switch textStart?.delivery {
+        case .local, .submitting: true
+        default: false
+        }
+    }
+}
+
+extension StartingThread {
+    init(_ start: TextStart) {
+        let settings = start.settings
+        let draft = NewThreadDraft(text: start.message, photos: [], runnerId: start.runnerId,
+                                   poolId: settings.poolId, accountId: settings.accountId,
+                                   provider: settings.provider, modelId: settings.model, effort: settings.effort)
+        self.init(id: start.id, message: start.message, draft: draft, startedAt: start.startedAt, textStart: start)
+        if case let .failed(note) = start.delivery { failed = note }
+    }
 }
 
 /// What the new thread sheet had in it when Start was tapped.

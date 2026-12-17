@@ -449,8 +449,10 @@ export class Gateway {
     if (!this.canAccessApproval(ctx.agent, record)) return textResult("That approval isn't available to you.", true);
     switch (record.status) {
       case "pending": {
-        if (this.deps.onHeld && ctx.agent.id.startsWith("thread-")) {
-          return textResult(`Waiting for ${this.owner.name} in Threadbear. Call ${builtinName("await_approval", ctx.agent.toolSeparator)} with id ${record.id} to check the same request, even after a provider change. Do not submit it again.`);
+        if (this.deps.onHeld && (ctx.agent.id.startsWith("thread-") || ctx.agent.inThread)) {
+          const page = this.approvalUrl(record.id);
+          const fallback = page.startsWith("https://") ? ` If the card isn't available, the owner can review this same request at ${page}.` : "";
+          return textResult(`Waiting for ${this.owner.name} in Threadbear. Call ${builtinName("await_approval", ctx.agent.toolSeparator)} with id ${record.id} to check the same request, even after a provider change. Do not submit it again.${fallback}`);
         }
         const others = this.deps.approvals.group(record).length - 1;
         // Agents built a card with an "Approved" answer that did nothing, and

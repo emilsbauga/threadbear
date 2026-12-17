@@ -8,14 +8,14 @@ use crate::sidebar::{MenuAction, MenuRow};
 use crate::style::{self, px};
 use crate::{call, call_action};
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use threadbear_core::chrono::{DateTime, Local};
-use threadbear_core::project_tasks::ProjectTask;
+use threadbear_core::project_tasks::{ProjectTask, Status};
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -35,40 +35,36 @@ pub(crate) struct Page {
     pub(crate) before: Option<String>,
 }
 
-#[derive(Default, Clone, Copy, PartialEq)]
-enum Filter {
-    #[default]
-    Activity,
-    Comments,
-    Everything,
+#[derive(Debug, PartialEq)]
+enum ActivityIcon {
+    State(Status),
+    Symbol(&'static str),
 }
 
-impl Filter {
-    fn shows(self, item: &Change) -> bool {
-        match self {
-            Self::Activity => {
-                item.kind != "updated"
-                    || item.body.split(" · ").any(|part| {
-                        [
-                            "To do →",
-                            "Waiting →",
-                            "In progress →",
-                            "Done →",
-                            "Dropped →",
-                            "Marked done",
-                            "Reopened",
-                            "Linked thread",
-                            "Changed answer",
-                            "Renamed ",
-                        ]
-                        .iter()
-                        .any(|key| part.starts_with(key))
-                    })
-            }
-            Self::Comments => item.kind == "comment",
-            Self::Everything => true,
-        }
+fn get_activity_icon(kind: &str, body: &str) -> ActivityIcon {
+    match kind {
+        "created" => ActivityIcon::Symbol("plus"),
+        "comment" => ActivityIcon::Symbol("bubble.left"),
+        "updated" => find_changed_status(body)
+            .map(ActivityIcon::State)
+            .unwrap_or(ActivityIcon::Symbol("pencil")),
+        _ => ActivityIcon::Symbol("pencil"),
     }
+}
+
+// The runner puts a status transition first, before any other edits.
+// Match both ends so an owner or title can't look like a transition.
+fn find_changed_status(body: &str) -> Option<Status> {
+    let (from, to) = body.split(" · ").next()?.split_once(" → ")?;
+    let states = [
+        Status::Todo,
+        Status::Doing,
+        Status::Waiting,
+        Status::Done,
+        Status::Dropped,
+    ];
+    states.iter().find(|s| s.heading() == from)?;
+    states.into_iter().find(|s| s.heading() == to)
 }
 
 impl Page {
@@ -99,7 +95,6 @@ pub(crate) struct TaskActivityState {
     fetching_earlier_activity: bool,
     error: Option<String>,
     page: Page,
-    filter: Filter,
     drafts: HashMap<String, (Entity<TextareaState>, Subscription)>,
     sending: HashSet<String>,
 }
@@ -306,7 +301,6 @@ impl Threadbear {
         if state.task_id != task.id || state.rev != task.rev {
             if state.task_id != task.id {
                 state.page = Page::default();
-                state.filter = Filter::Activity;
                 state.task_id.clone_from(&task.id);
                 state
                     .drafts
@@ -316,38 +310,6 @@ impl Threadbear {
             self.load_task_activity(false, cx);
         }
         let state = &self.tasks.activity;
-        let hover = style::hover_fill(cx);
-        let mut tabs = h_flex().gap(px(4.)).w_full();
-        for (label, filter) in [
-            ("Activity", Filter::Activity),
-            ("Comments", Filter::Comments),
-            ("Everything", Filter::Everything),
-        ] {
-            let active = state.filter == filter;
-            tabs = tabs.child(
-                tipped(
-                    div()
-                        .id(label)
-                        .cursor_pointer()
-                        .px(px(7.))
-                        .py(px(4.))
-                        .rounded(px(5.))
-                        .when(active, |s| {
-                            s.bg(style::chip_fill(cx)).font_weight(FontWeight::SEMIBOLD)
-                        })
-                        .when(!active, |s| {
-                            s.text_color(style::secondary_text(cx))
-                                .hover(move |s| s.bg(hover))
-                        })
-                        .child(label),
-                    format!("Show {label} for this task"),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.tasks.activity.filter = filter;
-                    cx.notify();
-                })),
-            );
-        }
         let mut col = v_flex()
             .gap(px(10.))
             .w_full()
@@ -355,7 +317,12 @@ impl Threadbear {
             .border_color(style::hairline(cx))
             .pt(px(12.))
             .text_size(px(style::size::SMALL))
-            .child(tabs);
+            .child(
+                div()
+                    .font_semibold()
+                    .text_color(style::secondary_text(cx))
+                    .child("Activity"),
+            );
         if state.loading {
             col = col.child(
                 div()
@@ -386,23 +353,16 @@ impl Threadbear {
                     })),
                 );
         }
-        let mut any = false;
-        for item in state
-            .page
-            .items
-            .iter()
-            .filter(|item| state.filter.shows(item))
-        {
-            col = col.child(self.render_activity_item(item, cx));
-            any = true;
+        let now_ms = crate::now_ms();
+        for item in &state.page.items {
+            col = col.child(self.render_activity_item(item, now_ms, cx));
         }
-        if !any && !state.loading && state.error.is_none() {
-            let empty = if state.filter == Filter::Comments {
-                "No comments yet"
-            } else {
-                "No activity yet"
-            };
-            col = col.child(div().text_color(style::faint_text(cx)).child(empty));
+        if state.page.items.is_empty() && !state.loading && state.error.is_none() {
+            col = col.child(
+                div()
+                    .text_color(style::faint_text(cx))
+                    .child("No activity yet"),
+            );
         }
         Some(
             col.child(self.render_comment_box(task, window, cx))
@@ -410,25 +370,44 @@ impl Threadbear {
         )
     }
 
-    fn render_activity_item(&self, item: &Change, cx: &mut Context<Self>) -> AnyElement {
+    fn render_activity_item(
+        &self,
+        item: &Change,
+        now_ms: i64,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let who = match item.by.as_str() {
             "you" => "You",
             "librarian" => "Librarian",
             _ => "Agent",
         };
         let when = DateTime::parse_from_rfc3339(&item.created_at)
-            .map(|t| {
-                t.with_timezone(&Local)
-                    .format("%-d %b · %-I:%M %p")
-                    .to_string()
-            })
-            .unwrap_or_default();
+            .ok()
+            .map(|at| {
+                let ms = at.timestamp_millis();
+                crate::highlights::tipped_as(
+                    div()
+                        .id(SharedString::from(format!("task-time-{}", item.id)))
+                        .flex_none()
+                        .text_color(style::quiet_text(cx))
+                        .child(threadbear_core::highlights::run_ago(ms, now_ms)),
+                    threadbear_core::schedules::full_time(ms, &Local),
+                    Role::GenericContainer,
+                )
+            });
+        let icon = match get_activity_icon(&item.kind, &item.body) {
+            ActivityIcon::State(status) => crate::project_tasks::status_icon(status, cx),
+            ActivityIcon::Symbol(name) => crate::icons::symbol(name)
+                .with_size(px(13.))
+                .into_any_element(),
+        };
         let comment = item.kind == "comment";
         let mut line = h_flex()
             .items_start()
             .gap(px(6.))
             .w_full()
             .text_color(style::secondary_text(cx))
+            .child(div().flex_none().mt(px(2.)).child(icon))
             .child(
                 div()
                     .flex_1()
@@ -440,12 +419,7 @@ impl Threadbear {
                     })
                     .when(!comment, |s| s.child(format!("{who} · {}", item.body))),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(style::faint_text(cx))
-                    .child(when),
-            );
+            .children(when);
         let mut block = v_flex().w_full().gap(px(6.));
         if let Some(id) = item.thread_id.clone() {
             let when = item.created_at.clone();
@@ -568,24 +542,34 @@ impl Threadbear {
 
 #[cfg(test)]
 mod tests {
-    use super::{open_task_label, Change, Filter, Page};
+    use super::{get_activity_icon, open_task_label, ActivityIcon, Change, Page, Status};
     use serde_json::json;
     use threadbear_core::project_tasks::ProjectTask;
 
     #[test]
-    fn comments_and_major_events_remain_visible_while_minor_edits_fold() {
-        for (kind, body, visible) in [
-            ("comment", "Waiting for the phone", true),
-            ("created", "Added the task", true),
-            ("updated", "Changed priority", false),
-            ("updated", "To do → In progress", true),
-            ("updated", "Marked done", true),
-            ("updated", "Reopened", true),
+    fn activity_icons_follow_the_event_even_after_the_task_changes_again() {
+        use ActivityIcon::{State, Symbol};
+        for (kind, body, icon) in [
+            ("created", "Created a task", Symbol("plus")),
+            ("comment", "Waiting → Done", Symbol("bubble.left")),
+            (
+                "updated",
+                "Changed description · Changed links",
+                Symbol("pencil"),
+            ),
+            (
+                "updated",
+                "Waiting → Done · Changed description",
+                State(Status::Done),
+            ),
+            ("updated", "Done → In progress", State(Status::Doing)),
+            ("updated", "In progress → Waiting", State(Status::Waiting)),
+            ("updated", "Dropped → To do", State(Status::Todo)),
+            ("updated", "To do → Dropped", State(Status::Dropped)),
+            ("updated", "Owner Pat → Done", Symbol("pencil")),
+            ("updated", "To do → Unknown", Symbol("pencil")),
         ] {
-            let item:Change=serde_json::from_value(json!({"id":"a","taskId":"t","kind":kind,"body":body,"by":"agent","createdAt":"2026-01-03T00:00:00Z"})).unwrap();
-            assert_eq!(Filter::Activity.shows(&item), visible);
-            assert_eq!(Filter::Comments.shows(&item), kind == "comment");
-            assert!(Filter::Everything.shows(&item));
+            assert_eq!(get_activity_icon(kind, body), icon, "{kind}: {body}");
         }
     }
 

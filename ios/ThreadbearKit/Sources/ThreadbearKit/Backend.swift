@@ -636,7 +636,16 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
     }
 
     public func create(text: String, runnerId: String?, cwd: String?, images: [String], videos: [PhoneVideoUpload], settings: NewThreadSettings) async throws -> String {
+        try await createThread(text: text, runnerId: runnerId, cwd: cwd, images: images, videos: videos, settings: settings, startKey: nil)
+    }
+
+    public func submitStart(_ start: TextStart, key: String) async throws -> String {
+        try await createThread(text: start.message, runnerId: start.runnerId, cwd: nil, images: [], videos: [], settings: start.settings, startKey: key)
+    }
+
+    private func createThread(text: String, runnerId: String?, cwd: String?, images: [String], videos: [PhoneVideoUpload], settings: NewThreadSettings, startKey: String?) async throws -> String {
         var extra: [String: JSONValue] = ["text": .string(text)]
+        if let startKey { extra["startKey"] = .string(startKey) }
         if let accountId = settings.accountId { extra["accountId"] = .string(accountId) }
         if let poolId = settings.poolId {
             extra["poolId"] = .string(poolId)

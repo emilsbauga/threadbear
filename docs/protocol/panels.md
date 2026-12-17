@@ -489,15 +489,31 @@ taken as it is. Nothing new reaches the app: the ask is an ordinary one.
 ### Shared MCP connections
 
 Desktop-only `connectors.shared` returns `state` (available, starting, running,
-remote, unavailable, error), optional `origin` or `error`, `offered`, `services`
+remote, unavailable, error), optional `origin`, `managed` or `error`, `offered`, `services`
 (id, title, enabled, state, message?, tools?) and `matches` (id, service,
 provider, action, evidence, applied). Older runners return method-not-found.
 `connectors.status` still covers a separate gateway. `connectors.configure`
 returns fresh status for `action` dismiss, enable/disable/open with a service
-`id`, or apply/undo with a match `id`. Open starts sign-in on the host.
+`id`, apply/undo with a match `id`, or reload. Owner-only reload applies the
+on-disk settings without restarting the runner. It takes no path or credentials
+and refuses during local calls or active remote connector sessions. Open starts sign-in on the host.
 Changes affect new sessions. Local held calls use thread approval cards.
-Read-only coordinators get no shared service. On hosts with provider limits,
+On hosts with provider limits,
 each session gets only services allowed for its provider and its runner.
 Clients with `sendProvider` set include the provider ID in the signed `tb1`
 claim. Omit it for older hosts. Missing or unlisted providers get no services
 on a restricted host. See [setup](../shared-connectors.md).
+
+A managed host keeps Add and Remove in its existing profile. Show each
+service once when its ID and host origin match the gateway monitor.
+A remote `connectors.shared` response lists enabled services for the enrolled
+runner. An older host may return only its origin. Remote `open` opens that
+service's sign-in page on the configured host. Add and Remove stay on the host.
+
+The private HTTPS host accepts signed POSTs at `/runner/connectors` for
+`status`, `pending` and `decide`. These use a separate signature over the
+whole request including its origin and expiry. MCP grants cannot sign them.
+Only runners explicitly allowed to handle approvals can request pending
+calls and return a one-time decision. The host checks enrollment, service
+access, provider and thread on each request. The runner uses its existing
+approval card in the originating thread. A decision never starts a new call.

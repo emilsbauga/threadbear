@@ -94,10 +94,9 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    name: 'a coordinator turn stopped by a runner update',
+    name: 'a turn stopped by a runner update',
     shows: ['Use the canvas.', 'I saved your choice.'],
     play: async (p) => {
-      p.coordinate('p_canvas');
       p.endTurn({ needs: 'nothing' });
       p.send('Use the canvas.');
       p.say('I saved your choice.');
@@ -105,10 +104,9 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    name: 'a coordinator asks a new question while a prior decision is still open',
+    name: 'a new question asked while a prior decision is still open',
     shows: ['Which venue should I book?', 'What time works?', 'Town hall', 'Ten'],
     play: (p) => {
-      p.coordinate('p_event');
       const venue = { question: 'Which venue should I book?', options: [{ label: 'Town hall' }, { label: 'Not now' }] };
       p.say('I can book the town hall.');
       p.endTurn({ needs: 'you', asks: [venue] });
