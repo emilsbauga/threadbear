@@ -344,6 +344,7 @@ impl Composer {
                         crate::drafts::Draft {
                             text: self.card.page.to_string(),
                             images: Vec::new(),
+                            ..Default::default()
                         },
                     ));
                 }
