@@ -134,7 +134,7 @@ import { filesMethods } from './files.ts';
 import { devicesMethods } from './devices.ts';
 import { flushSentry, reportException, reportLoggedError, reportLoggedWarning, startSentry, useSentryMask } from './sentry.ts';
 import { ERROR_EXIT_CODE, ERROR_LEAVE_DEADLINE_MS, ERROR_STOP_DEADLINE_MS, decideErrorExit, errorMode, guardHolds, guardNotice, readErrorExits, takeErrorEnv, testThrow, writeErrorExits } from './error-exits.ts';
-import { ALWAYS_ASK_TOOLS, NEVER_ASK_TOOLS, LIVE_PAGES_LINE, RICH_BLOCKS_LINE, WEB_PAGES_LINE, SERVER_NAME, buildThreadbearTools, serverInstructions, taskLines, type RemoteControl } from './threadbear-mcp.ts';
+import { ALWAYS_ASK_TOOLS, NEVER_ASK_TOOLS, LIVE_PAGES_LINE, RICH_BLOCKS_LINE, WEB_PAGES_LINE, SERVER_NAME, buildThreadbearTools, serverInstructions, type RemoteControl } from './threadbear-mcp.ts';
 import { CrossRunner } from './cross-runner.ts';
 import { FAILED_SHOWN_MS, MovePreviews, Moves, moveInfoFrom, movingPacked, previewInfo, stillRunner, type ThreadMoving } from './moves.ts';
 import type { RemoteThreads } from './thread-index.ts';
@@ -608,7 +608,7 @@ async function main(): Promise<void> {
   });
   const pi = new PiAdapter({ registry, log,
     profileFor: id => cfg.piProfiles?.find(profile => piAccountId(profile.id) === id),
-    toolsFor: threadId => buildThreadbearTools(router(), threadId, Date.now, scheduleControl(), projectControl(), appRestarts, { provider: 'pi', coordinators: () => runner.coordinators, bulletReplies: () => cfg.bulletReplies, oneReply: () => cfg.oneReply, gateway: () => cfg.connectorsUrl, gatewayHealth, remote: remoteControl }),
+    toolsFor: threadId => buildThreadbearTools(router(), threadId, Date.now, scheduleControl(), projectControl(), appRestarts, { provider: 'pi', bulletReplies: () => cfg.bulletReplies, oneReply: () => cfg.oneReply, gateway: () => cfg.connectorsUrl, gatewayHealth, remote: remoteControl }),
     instructionsFor: threadId => serverInstructions(threadId, { one: cfg.oneReply, bulletReplies: cfg.bulletReplies, projects: true }),
   });
   // One process per live thread on an installed ACP agent.

@@ -1,8 +1,8 @@
 {
   "claude": {
     "instructions": 3895,
-    "tools": 42133,
-    "total": 46028
+    "tools": 42077,
+    "total": 45972
   },
   "codex": {
     "instructions": 2267,
@@ -26,7 +26,7 @@
     "add_button": 1947,
     "ask_secret": 1320,
     "create_project": 1332,
-    "create_thread": 2636,
+    "create_thread": 2621,
     "delete_schedule": 267,
     "delete_thread": 445,
     "end_turn": 10476,
